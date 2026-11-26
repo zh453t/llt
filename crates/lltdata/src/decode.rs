@@ -52,6 +52,8 @@ pub struct Stop {
     pub display_train: String,
     /// 站台 / 出站口提示（`plat.dat`），没有数据时为空字符串。
     pub platform: String,
+    /// 该站是否为这趟车的调向站（`extra.dat` S4）。
+    pub is_turn: bool,
     pub km: u32,
     pub arrive: String,
     pub depart: String,
@@ -247,6 +249,7 @@ fn build_stops(raw: Vec<RawStop>, display_train: &str) -> Vec<Stop> {
             station: stop.station,
             display_train: display_train.to_owned(),
             platform: String::new(),
+            is_turn: false,
             km: stop.km,
             arrive: hhmm(arrive_min),
             depart: hhmm(depart_min),

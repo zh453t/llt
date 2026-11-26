@@ -91,6 +91,8 @@ pub struct Stop {
     pub display_train: String,
     /// 站台 / 出站口提示（`plat.dat`）；没有数据时为空字符串。
     pub platform: String,
+    /// 该站是这趟车的调向站（`extra.dat` S4）；老库没有该列时为 `false`。
+    pub is_turn: bool,
     pub arrive: String,
     pub depart: String,
     pub dwell_min: i64,
@@ -234,7 +236,7 @@ impl Db {
         // 但没有 `platform`，所以逐列探测。
         let stop_columns = format!(
             "seq, station, station_index, arrive, depart, dwell_min, km, day, \
-             arrive_min, depart_min, {}, {}",
+             arrive_min, depart_min, {}, {}, {}",
             if has_column(&conn, "stops", "display_train") {
                 "display_train"
             } else {
@@ -242,6 +244,11 @@ impl Db {
             },
             if has_column(&conn, "stops", "platform") {
                 "platform"
+            } else {
+                "NULL"
+            },
+            if has_column(&conn, "stops", "is_turn") {
+                "is_turn"
             } else {
                 "NULL"
             },
@@ -601,6 +608,7 @@ impl Db {
                     depart_min: int(row, 9)?,
                     display_train: text(row, 10)?,
                     platform: text(row, 11)?,
+                    is_turn: int(row, 12)? != 0,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -730,6 +738,7 @@ mod tests {
         assert_eq!(detail.stops.len(), 2);
         assert_eq!(detail.stops[0].display_train, "K54");
         assert_eq!(detail.stops[0].platform, "");
+        assert!(!detail.stops[0].is_turn);
         // 没有票价表：算不出票价（不报错）。
         assert!(!db.has_prices());
         assert!(
@@ -861,6 +870,39 @@ mod tests {
         let all = db.search_trains("G1", None).unwrap();
         assert!(all.len() > capped.len(), "None should mean no LIMIT");
         assert!(all.windows(2).all(|w| w[0].date_from != 0));
+    }
+
+    #[test]
+    fn train_detail_marks_turn_stations() {
+        let db = open_fixture();
+        let train = db
+            .search_trains("5815/5818", None)
+            .unwrap()
+            .into_iter()
+            .next()
+            .expect("5815/5818 应在库里");
+        let detail = db.train_detail(train.index).unwrap();
+        let turns: Vec<&str> = detail
+            .stops
+            .iter()
+            .filter(|stop| stop.is_turn)
+            .map(|stop| stop.station.as_str())
+            .collect();
+        assert_eq!(turns, ["若羌", "库尔勒"]);
+
+        // 调向是「车次 × 车站」：襄阳被 70 趟车当调向站，但经过它的车次有 130 趟，
+        // 其余车次在该站不应带标记。
+        let mut found_plain = false;
+        for board in db.station_board("襄阳").unwrap() {
+            let other = db.train_detail(board.train_index).unwrap();
+            if let Some(stop) = other.stops.iter().find(|stop| stop.station == "襄阳")
+                && !stop.is_turn
+            {
+                found_plain = true;
+                break;
+            }
+        }
+        assert!(found_plain, "襄阳应有不调向的车次");
     }
 
     #[test]

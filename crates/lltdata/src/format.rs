@@ -70,6 +70,11 @@ impl<'a> Reader<'a> {
         self.bytes.len().saturating_sub(self.offset)
     }
 
+    /// 已读掉的字节数（用于校验整文件被消费完）。
+    pub fn offset(&self) -> usize {
+        self.offset
+    }
+
     fn take(&mut self, n: usize, what: &str) -> Result<&'a [u8]> {
         if self.remaining() < n {
             bail!(

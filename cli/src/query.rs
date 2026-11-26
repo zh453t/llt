@@ -224,7 +224,8 @@ fn stops(args: &StopsArgs) -> Result<()> {
         .iter()
         .any(|stop| stop.display_train != summary.code);
     let show_platform = detail.stops.iter().any(|stop| !stop.platform.is_empty());
-    let mut table = Table::new(&stop_header(show_display, show_platform));
+    let show_turn = detail.stops.iter().any(|stop| stop.is_turn);
+    let mut table = Table::new(&stop_header(show_display, show_platform, show_turn));
     for (position, stop) in detail.stops.iter().enumerate() {
         let mut row = vec![(position + 1).to_string()];
         if show_display {
@@ -240,6 +241,9 @@ fn stops(args: &StopsArgs) -> Result<()> {
         ]);
         if show_platform {
             row.push(stop.platform.clone());
+        }
+        if show_turn {
+            row.push(if stop.is_turn { "调向" } else { "" }.to_owned());
         }
         table.push(row);
     }
@@ -574,8 +578,8 @@ fn pair_json(pair: &PricePair) -> Value {
 
 // ---------------------------------------------------------------- 车站
 
-/// 停站表的列：有车次变化 / 站台数据时才加列，老库的输出保持原样。
-fn stop_header(display: bool, platform: bool) -> Vec<&'static str> {
+/// 停站表的列：有车次变化 / 站台 / 调向数据时才加列，老库的输出保持原样。
+fn stop_header(display: bool, platform: bool, turn: bool) -> Vec<&'static str> {
     let mut header = vec!["序"];
     if display {
         header.push("车次");
@@ -583,6 +587,9 @@ fn stop_header(display: bool, platform: bool) -> Vec<&'static str> {
     header.extend(["车站", "到达", "发车", "停留(分)", "里程", "第几天"]);
     if platform {
         header.push("站台");
+    }
+    if turn {
+        header.push("调向");
     }
     header
 }
@@ -1222,6 +1229,7 @@ fn stop_json(stop: &Stop) -> Value {
         "station": stop.station,
         "display_train": stop.display_train,
         "platform": stop.platform,
+        "is_turn": stop.is_turn,
         "arrive": stop.arrive,
         "depart": stop.depart,
         "dwell_min": stop.dwell_min,

@@ -39,8 +39,9 @@ pub const SQLITE_FILE: &str = "llt-timetable.sqlite";
 
 /// `meta.schema_version`，表结构变化时 +1
 /// （2 = 经由 / 交路 / 餐车；3 = 经由点标注是否为车站；4 = 同城车站；
-/// 5 = 停站增加 `display_train` / `platform`；6 = 车次增加 `type_id`，票价表）。
-pub const SCHEMA_VERSION: i64 = 6;
+/// 5 = 停站增加 `display_train` / `platform`；6 = 车次增加 `type_id`，票价表；
+/// 7 = 停站增加 `is_turn`（调向站））。
+pub const SCHEMA_VERSION: i64 = 7;
 
 /// SQLite `application_id`：`"LLT"` + 版本 1，用于识别本工具生成的库。
 const APPLICATION_ID: i64 = 0x4C4C_5401;
@@ -131,6 +132,8 @@ CREATE TABLE stops (train_index INTEGER, train TEXT, display_train TEXT, seq INT
     station_index INTEGER, station TEXT, km INTEGER, arrive TEXT, depart TEXT,
     dwell_min INTEGER, day INTEGER, arrive_min INTEGER, depart_min INTEGER,
     platform TEXT,
+    -- extra.dat S4：该站是这趟车的调向站。
+    is_turn INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (train_index, seq));
 CREATE INDEX stops_station ON stops(station_index);
 CREATE INDEX stops_train ON stops(train_index, seq);
@@ -372,6 +375,7 @@ pub fn write_csvs(
         "dwell_min",
         "day",
         "platform",
+        "is_turn",
     ])?;
     for train in &data.trains {
         for (index, stop) in train.stops.iter().enumerate() {
@@ -387,6 +391,7 @@ pub fn write_csvs(
                 stop.dwell.to_string(),
                 stop.day.to_string(),
                 stop.platform.clone(),
+                u8::from(stop.is_turn).to_string(),
             ])?;
         }
     }
@@ -595,6 +600,9 @@ fn write_meta_json(dir: &Path, data: &Dataset, extras: &Extras, meta: &Meta) -> 
         "train_change_count": extras.train_change_count(),
         "price_pair_count": extras.price_pair_count(),
         "price_record_count": extras.price_record_count(),
+        "turn_train_count": extras.turn_train_count(),
+        "turn_station_count": extras.turn_station_count(),
+        "turn_unmatched_count": turn_unmatched(data, extras),
     });
     let text = serde_json::to_string_pretty(&value)?;
     std::fs::write(&path, text).with_context(|| format!("无法写入 {}", path.display()))?;
@@ -721,7 +729,7 @@ fn write_sqlite_at(path: &Path, data: &Dataset, extras: &Extras, meta: &Meta) ->
 
     {
         let mut insert = tx.prepare(
-            "INSERT INTO stops VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            "INSERT INTO stops VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         )?;
         for train in &data.trains {
             for (index, stop) in train.stops.iter().enumerate() {
@@ -740,6 +748,7 @@ fn write_sqlite_at(path: &Path, data: &Dataset, extras: &Extras, meta: &Meta) ->
                     i64::from(stop.arrive_min),
                     i64::from(stop.depart_min),
                     stop.platform,
+                    i64::from(stop.is_turn),
                 ])?;
             }
         }
@@ -947,6 +956,17 @@ fn write_extras(tx: &rusqlite::Transaction<'_>, extras: &Extras) -> Result<()> {
     Ok(())
 }
 
+/// `extra.dat` 的调向站里没能对应到停站的条数（正常应为 0）。
+fn turn_unmatched(data: &Dataset, extras: &Extras) -> i64 {
+    let applied = data
+        .trains
+        .iter()
+        .flat_map(|train| &train.stops)
+        .filter(|stop| stop.is_turn)
+        .count();
+    (extras.turn_station_count() as i64 - applied as i64).max(0)
+}
+
 /// `meta` 表的内容：数据版本、生成时间、来源，以及便于校验的行数。
 fn meta_rows(data: &Dataset, extras: &Extras, meta: &Meta) -> Vec<(&'static str, String)> {
     let mut rows = vec![
@@ -983,6 +1003,15 @@ fn meta_rows(data: &Dataset, extras: &Extras, meta: &Meta) -> Vec<(&'static str,
         (
             "price_record_count",
             extras.price_record_count().to_string(),
+        ),
+        ("turn_train_count", extras.turn_train_count().to_string()),
+        (
+            "turn_station_count",
+            extras.turn_station_count().to_string(),
+        ),
+        (
+            "turn_unmatched_count",
+            turn_unmatched(data, extras).to_string(),
         ),
     ];
     if let Some(version) = &meta.data_version {
@@ -1071,6 +1100,7 @@ mod tests {
             } else {
                 String::new()
             },
+            is_turn: index == 1,
             km: index * 100,
             arrive: arrive.to_owned(),
             depart: depart.to_owned(),
@@ -1129,6 +1159,7 @@ mod tests {
             rules: Vec::new(),
             changes: None,
             platforms: None,
+            extra: None,
             prices: crate::price::Prices::default(),
             routes: Some(routes),
             duties: Some(Duties {
@@ -1325,6 +1356,13 @@ mod tests {
             .unwrap();
         assert_eq!(groups, 2);
 
+        let turns: i64 = conn
+            .query_row("SELECT count(*) FROM stops WHERE is_turn = 1", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(turns, 1);
+
         // 车站组：gid 是车站下标，head 有下标；城市名节点：head 为 NULL。
         let (name, head, is_city): (String, Option<i64>, i64) = conn
             .query_row(
@@ -1422,6 +1460,15 @@ mod tests {
         let duties = std::fs::read_to_string(tmp.path().join("duties.csv")).unwrap();
         assert!(duties.contains("上局上海段"));
         assert!(duties.contains("G1 -> G2"));
+
+        let stops = std::fs::read_to_string(tmp.path().join("stops.csv")).unwrap();
+        assert!(
+            stops.contains("train,display_train,seq,station,station_index,km,arrive,depart,dwell_min,day,platform,is_turn"),
+            "{stops}"
+        );
+        // 第 2 站（乙）是调向站。
+        assert!(stops.contains("G1,G1,2,乙,1,100"), "{stops}");
+        assert!(stops.lines().any(|line| line.ends_with(",1")), "{stops}");
     }
 
     #[test]

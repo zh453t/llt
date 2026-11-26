@@ -20,6 +20,7 @@ pub mod decode;
 pub mod download;
 pub mod duty;
 pub mod export;
+pub mod extra;
 pub mod extras;
 pub mod format;
 pub mod local;

@@ -80,6 +80,12 @@ pub struct Stats {
     pub price_pairs: usize,
     /// 票价分片的记录数（p / rwp / dwp / pk 合计）。
     pub price_records: usize,
+    /// `extra.dat` 里的调向车次数。
+    pub turn_trains: usize,
+    /// 落到停站上的调向站条数（`stops.is_turn = 1`）。
+    pub turn_stations: usize,
+    /// 调向站里没能对应到停站的条数（正常为 0）。
+    pub turn_unmatched: usize,
 }
 
 /// 构建结果。
@@ -277,6 +283,12 @@ pub fn build(opts: &Options, progress: &dyn Progress) -> Result<Report> {
     notes.extend(data.notes.iter().cloned());
     notes.extend(extras.notes.iter().cloned());
 
+    let turn_stations = data
+        .trains
+        .iter()
+        .flat_map(|train| &train.stops)
+        .filter(|stop| stop.is_turn)
+        .count();
     let stats = Stats {
         stations: data.stations.len(),
         trains: data.trains.len(),
@@ -297,7 +309,16 @@ pub fn build(opts: &Options, progress: &dyn Progress) -> Result<Report> {
         train_changes: extras.train_change_count(),
         price_pairs: extras.price_pair_count(),
         price_records: extras.price_record_count(),
+        turn_trains: extras.turn_train_count(),
+        turn_stations,
+        turn_unmatched: extras.turn_station_count().saturating_sub(turn_stations),
     };
+    if stats.turn_unmatched > 0 {
+        notes.push(format!(
+            "调向站有 {} 条不在停站表里，已跳过",
+            stats.turn_unmatched
+        ));
+    }
 
     let output = if opts.csv {
         progress.note("写出 CSV…");

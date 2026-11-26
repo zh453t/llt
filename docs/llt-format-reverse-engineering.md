@@ -304,11 +304,15 @@ cargo run -p llt --release -- query pair 佳木斯 宝林 # 票价表里某站�
 `duties` / `duty_segments`（交路）、`dining_cars`（餐车）、
 `city_nodes` / `same_city_groups` / `same_city_members`（同城车站）、`tele_aliases`（电报码）、
 `price_rates`（普通票价表 113 档）与 `price_pairs` / `price_items`（特殊计价站对及其价目）；
-`stops` 表另带 `display_train`（`xw.dat` 车次变化后该站显示的车次）与 `platform`
-（`plat.dat` 站台 / 出站口）两列，`trains` 另有 `type_id`（票价公式用的车型 id）。
-`query stops` 会直接展示站台与全程票价，`query price` 复刻 `PriceQuery` 的算法。
+`stops` 表另带 `display_train`（`xw.dat` 车次变化后该站显示的车次）、`platform`
+（`plat.dat` 站台 / 出站口）与 `is_turn`（`extra.dat` S4：该站是这趟车的调向站）三列，
+`trains` 另有 `type_id`（票价公式用的车型 id）。
+`query stops` 会直接展示站台、调向与全程票价，`query price` 复刻 `PriceQuery` 的算法。
 解析实现见 `crates/lltdata/src/routes.rs`、`duty.rs`、`spdata.rs`、`samecity.rs`、
-`xw.rs`、`platform.rs`、`price.rs`；票价公式在 `crates/lltdb/src/fare.rs`。
+`xw.rs`、`platform.rs`、`price.rs`、`extra.rs`；票价公式在 `crates/lltdb/src/fare.rs`。
+
+**未移植**：`extra.dat` 的复兴号三色（S3）与市域列车（S5）按项目决定不落库，
+S2 检票口段只做结构化跳过；`extra.rs` 仍然顺序读完整文件并校验字节数，便于发现布局漂移。
 
 ```python
 b255 = lambda b, o: (b[o] & 0xFF) * 255 + (b[o+1] & 0xFF)
@@ -445,6 +449,10 @@ Rust 侧同一算法已落在 `lltdb::fare`：`llt query price T109` 与上表�
 | `D3347` | CR300BF | nA ✓ nB ✓ | 2 | 蓝 | 蓝色复兴号 ✔ |
 
 全库分布：橙色 3,008 / 绿色 784 / 蓝色 332，合计 4,124 个车次带复兴号标记。
+
+Rust 侧只移植了调向站：`extra.rs` 解析 S1 企业表与 S4，写进对应停站的
+`stops.is_turn`（1,196 / 143,397 条），`llt query stops` 有调向站时才加「调向」列。
+复兴号与市域列车不落库，`query` 里没有这两个字段。
 
 ### plat.dat：站台实测
 

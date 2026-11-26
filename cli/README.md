@@ -148,7 +148,8 @@ G5    高速动车    07:40  12:32      4小时52分   1334 km  北京 → 上�
 `{query, train, train_index, count, stops: [...]}`（另有车型、起终站、里程、开行区间）；
 条目字段与表结构同名
 （如 `train`、`first_station`、`arrive_min`、`duration_min`）；`stops` 的条目另有
-`display_train`（该站显示的车次）与 `platform`（站台 / 出站口，没有数据时为空字符串）。
+`display_train`（该站显示的车次）、`platform`（站台 / 出站口，没有数据时为空字符串）
+与 `is_turn`（该站是这趟车的调向站）。
 `query train` / `query stops` 的条目还带三组附加数据：
 
 | 字段 | 内容 |
@@ -211,6 +212,7 @@ G5    高速动车    07:40  12:32      4小时52分   1334 km  北京 → 上�
    `jlb.dat`（交路 / 编组 / 餐车，企业名来自 `extra.dat`）、`sn.dat`（同城车站）、
    `xw.dat`（途中改车次号，写进 `stops.display_train`）、
    `plat.dat`（站台 / 出站口，写进 `stops.platform`）、
+   `extra.dat`（S4 调向站写进 `stops.is_turn`；S1 企业表供交路使用），
    `p0–p4` / `pk0–pk9` / `rwp` / `dwp`（票价，写进 `price_rates` 与 `price_pairs` / `price_items`）。
    缺失或损坏只提示、不中断。
 7. 导出：默认写 `llt-timetable.sqlite`，`--csv` 时写 CSV（3 张主表 + 经由 / 交路 / 餐车 / 同城 / 票价）。
@@ -228,7 +230,7 @@ G5    高速动车    07:40  12:32      4小时52分   1334 km  北京 → 上�
 |---|---|
 | `llt-timetable.sqlite` | 主表 + 附加表 + `meta` 与版本 pragma，`gui/` 可直接读取 |
 | `trains.csv` | 车次、车次号、车型、开行日期区间、起终站、里程、天数 |
-| `stops.csv` | 停站：车次、显示车次、站序、站名、里程、到/发、停留、第几天、站台 |
+| `stops.csv` | 停站：车次、显示车次、站序、站名、里程、到/发、停留、第几天、站台、是否调向 |
 | `stations.csv` | 车站及 `sN.dat` 里的车次数 |
 | `train_routes.csv` | 车次经由：车次、点序、站名、线路、累计里程 |
 | `duties.csv` | 交路：日期区间、担当企业、编组、交路串、拆段 |
@@ -254,6 +256,9 @@ SQLite 里的附加表（`llt build` 写入，`tools/decode_llt.py` 不写）：
 | `price_rates` | `PriceQuery.OooO0O0`：普通票价表 113 档 × 20 列（单位「角」） |
 | `price_pairs` / `price_items` | `p*` / `pk*` / `rwp` / `dwp`：338 个特殊计价站对与价目（`kind` / `item` / `seq` 保持原始顺序） |
 
+`stops` 的 `display_train` / `platform` / `is_turn` 分别来自 `xw.dat` / `plat.dat` / `extra.dat` S4；
+`extra.dat` 的复兴号三色与市域列车按项目决定不落库。
+
 查询示例：
 
 ```sql
@@ -270,6 +275,8 @@ WHERE t.train_index = 6012 ORDER BY d.start_date;
 -- 线路上的车站
 SELECT seq, station, km FROM line_stations
 WHERE line_code = (SELECT line_code FROM lines WHERE line_name = '京沪高速线') ORDER BY seq;
+-- 某趟车的调向站（is_turn 是「车次 × 车站」标记，不是车站属性）
+SELECT seq, station, km FROM stops WHERE train_index = 98 AND is_turn = 1 ORDER BY seq;
 -- 某站的同城组（「模糊站名」候选）：组头 + 成员
 SELECT g.group_id, g.group_name, g.is_city_node,
        COALESCE(g.head_station_index, g.group_id) AS node, g.group_name AS station
@@ -287,7 +294,7 @@ WHERE g.is_city_node = 1 AND g.group_name = '成都' ORDER BY m.seq;
 SQLite 用 bundled SQLite 写入：先写同目录的临时文件，成功后再改名，避免留下半个库；
 若目标文件被占用（例如 `llt-gui` 正开着）会给出明确提示。
 
-CSV 与 Python 版的 BOM / 行尾 / 引号规则相同；`stops.csv` 比 Python 版多一列 `platform`。
+CSV 与 Python 版的 BOM / 行尾 / 引号规则相同；`stops.csv` 比 Python 版多 `platform`、`is_turn` 两列。
 
 ## 数据版本与时间
 
@@ -307,7 +314,7 @@ CSV 与 Python 版的 BOM / 行尾 / 引号规则相同；`stops.csv` 比 Python
 
 | key | 含义 |
 |---|---|
-| `schema_version` | 表结构版本（当前 6） |
+| `schema_version` | 表结构版本（当前 7） |
 | `generator` | 生成工具，如 `llt 0.1.0` |
 | `data_version` / `data_date` | `ver.txt` 原文 / `2026-11-08` |
 | `built_at` | 本库生成时间（UTC，RFC3339，精确到秒） |
@@ -317,6 +324,8 @@ CSV 与 Python 版的 BOM / 行尾 / 引号规则相同；`stops.csv` 比 Python
 | `station_count` / `train_count` / `stop_count` | 行数，便于快速校验 |
 | `platform_record_count` | `plat.dat` 的记录数（97,394） |
 | `train_change_count` | 有分段的车次数（`xw.dat`，4,562） |
+| `turn_train_count` / `turn_station_count` | 调向车次 / 调向站条数（`extra.dat`，1,061 / 1,196） |
+| `turn_unmatched_count` | 调向站里没能对上停站的条数（正常 0） |
 | `price_pair_count` / `price_record_count` | 票价去重站对数（338）/ 记录数（443） |
 
 ```sql

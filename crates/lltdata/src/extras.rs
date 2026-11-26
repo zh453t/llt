@@ -9,7 +9,8 @@ use std::collections::HashMap;
 
 use crate::archive::ShardDir;
 use crate::decode::Train;
-use crate::duty::{self, Duties};
+use crate::duty::Duties;
+use crate::extra::{self, Extra};
 use crate::format::variants;
 use crate::platform::Platforms;
 use crate::price::{self, Prices};
@@ -63,6 +64,8 @@ pub struct Extras {
     pub changes: Option<Changes>,
     /// `plat.dat` 站台 / 出站口提示。
     pub platforms: Option<Platforms>,
+    /// `extra.dat`：企业表（交路担当）与调向站。
+    pub extra: Option<Extra>,
     /// `p*` / `pk*` / `rwp` / `dwp` 票价分片（普通票价表是内置常量，总在）。
     pub prices: Prices,
     pub notes: Vec<String>,
@@ -78,8 +81,10 @@ impl Extras {
 
         // 经由：routes.dat + sp.dat（内部编号）缺一不可。
         let (routes, vias) = load_routes(shards, &mut notes);
+        // extra.dat 只读一次：S1 企业表给交路，S4 调向站给停站。
+        let (extra, companies) = extra::load(shards, &mut notes);
         // 交路：jlb.dat，企业名来自 extra.dat 首段（缺失时显示 ?id）。
-        let (duties, duty_trains) = load_duties(shards, train_codes, &mut notes);
+        let (duties, duty_trains) = load_duties(shards, train_codes, &companies, &mut notes);
         // 同城车站：sn.dat，越界的组会被丢弃并提示。
         let same_city = load_same_city(shards, stations.len(), &mut notes);
         // 开行周期：t.rule，缺了只是没有日历，不影响时刻表。
@@ -106,6 +111,7 @@ impl Extras {
             rules,
             changes,
             platforms,
+            extra,
             prices,
             notes,
         }
@@ -126,6 +132,9 @@ impl Extras {
                         .get(train.index, stop.station_index)
                         .unwrap_or_default()
                         .to_owned();
+                }
+                if let Some(extra) = &self.extra {
+                    stop.is_turn = extra.is_turn(train.index, stop.station_index);
                 }
             }
         }
@@ -151,6 +160,16 @@ impl Extras {
     /// 去重后的票价站对数（只收录特殊计价站对）。
     pub fn price_pair_count(&self) -> usize {
         self.prices.pair_count()
+    }
+
+    /// `extra.dat` 里的调向车次数。
+    pub fn turn_train_count(&self) -> usize {
+        self.extra.as_ref().map_or(0, Extra::turn_train_count)
+    }
+
+    /// `extra.dat` 里的调向站条数（不保证都能对应到停站）。
+    pub fn turn_station_count(&self) -> usize {
+        self.extra.as_ref().map_or(0, Extra::turn_station_count)
     }
 
     /// `station_index` -> 车站名。
@@ -342,6 +361,7 @@ fn load_same_city(
 fn load_duties(
     shards: &ShardDir,
     train_codes: &[String],
+    companies: &[String],
     notes: &mut Vec<String>,
 ) -> (Option<Duties>, Vec<DutyTrain>) {
     let Ok(bytes) = shards.read("jlb.dat") else {
@@ -349,15 +369,7 @@ fn load_duties(
         return (None, Vec::new());
     };
 
-    let companies = match shards.read("extra.dat") {
-        Ok(extra) => duty::read_companies(&extra).unwrap_or_default(),
-        Err(_) => {
-            notes.push("缺少 extra.dat，担当企业显示为编号".to_owned());
-            Vec::new()
-        }
-    };
-
-    let duties = match Duties::parse(&bytes, &companies) {
+    let duties = match Duties::parse(&bytes, companies) {
         Ok(duties) => duties,
         Err(err) => {
             notes.push(format!("jlb.dat 解析失败：{err}"));
@@ -444,6 +456,17 @@ mod tests {
         assert!(stations < extras.route_point_count());
         assert!(extras.duty_count() > 3_000);
         assert!(!extras.duty_trains.is_empty(), "交路应能关联到车次");
+        // extra.dat 的调向站：1,061 趟 / 1,196 站，且全部能对上停站。
+        assert_eq!(extras.turn_train_count(), 1_061);
+        assert_eq!(extras.turn_station_count(), 1_196);
+        let mut trains = data.trains;
+        extras.annotate_stops(&mut trains);
+        let applied = trains
+            .iter()
+            .flat_map(|train| &train.stops)
+            .filter(|stop| stop.is_turn)
+            .count();
+        assert_eq!(applied, 1_196);
         assert!(
             extras.duty_trains.len() > 10_000,
             "{}",
@@ -472,5 +495,7 @@ mod tests {
         assert!(extras.vias.is_empty());
         assert!(extras.notes.iter().any(|note| note.contains("routes.dat")));
         assert!(extras.notes.iter().any(|note| note.contains("jlb.dat")));
+        assert!(extras.notes.iter().any(|note| note.contains("extra.dat")));
+        assert_eq!(extras.turn_train_count(), 0);
     }
 }
