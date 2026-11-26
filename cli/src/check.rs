@@ -11,6 +11,11 @@ use lltdata::update::{self, RemoteVersion};
 use serde_json::json;
 
 use crate::cli::CheckArgs;
+use crate::style::{self, GOOD, LABEL, WARN};
+use crate::table::pad;
+
+/// 标签对齐到多少列（`线上版本` / `下载镜像` 都是 8 列）。
+const LABEL_WIDTH: usize = 8;
 
 /// 已是最新。
 pub const EXIT_OK: i32 = 0;
@@ -75,7 +80,8 @@ fn print_human(local: &Option<LocalState>, remote: &Result<RemoteVersion>) {
     match local {
         Some(state) => {
             println!(
-                "本地库    : {} · 数据 {} · schema {} · 构建于 {}",
+                "{}  {} · 数据 {} · schema {} · 构建于 {}",
+                label("本地库"),
                 state.path.display(),
                 state.data_version.as_deref().unwrap_or("未知"),
                 state
@@ -85,16 +91,21 @@ fn print_human(local: &Option<LocalState>, remote: &Result<RemoteVersion>) {
                 state.built_at.as_deref().unwrap_or("未知"),
             );
             for problem in &state.problems {
-                println!("            ! {problem}");
+                println!("          {}", style::out(format!("! {problem}"), WARN));
             }
         }
-        None => println!("本地库    : 未找到（先运行 `llt build`）"),
+        None => println!(
+            "{}  {}",
+            label("本地库"),
+            style::out("未找到（先运行 llt build）", WARN)
+        ),
     }
 
     match remote {
         Ok(remote) => {
             println!(
-                "线上版本  : data={}  app={}  minSdk={}{}",
+                "{}  data={}  app={}  minSdk={}{}",
+                label("线上版本"),
                 remote.data_version.as_deref().unwrap_or("未知"),
                 remote.app_version.as_deref().unwrap_or("未知"),
                 remote
@@ -109,7 +120,11 @@ fn print_human(local: &Option<LocalState>, remote: &Result<RemoteVersion>) {
             );
             let mirrors = remote.mirrors(None);
             if !mirrors.is_empty() {
-                println!("下载镜像  : {}", mirrors.join(", "));
+                println!(
+                    "{}  {}",
+                    label("下载镜像"),
+                    style::out(mirrors.join(", "), LABEL)
+                );
             }
             if let (Some(local_app), Some(remote_app)) = (
                 local
@@ -119,35 +134,61 @@ fn print_human(local: &Option<LocalState>, remote: &Result<RemoteVersion>) {
             ) && local_app != remote_app
             {
                 println!(
-                    "注意      : 线上 APK 版本从 {local_app} 变为 {remote_app}，解码器可能需要适配"
+                    "{}  {}",
+                    label("注意"),
+                    style::out(
+                        format!(
+                            "线上 APK 版本从 {local_app} 变为 {remote_app}，解码器可能需要适配"
+                        ),
+                        WARN
+                    )
                 );
             }
         }
-        Err(err) => println!("线上版本  : 无法获取（{err}）"),
+        Err(err) => println!(
+            "{}  {}",
+            label("线上版本"),
+            style::out(format!("无法获取（{err}）"), WARN)
+        ),
     }
 
     println!();
-    println!("结论      : {}", conclusion(local, remote));
+    let (text, tone) = conclusion(local, remote);
+    println!("{}  {}", label("结论"), style::out(text, tone));
 }
 
-fn conclusion(local: &Option<LocalState>, remote: &Result<RemoteVersion>) -> String {
+/// 行首的灰色标签，按固定列宽对齐。
+fn label(text: &str) -> String {
+    style::out(pad(text, LABEL_WIDTH), LABEL)
+}
+
+fn conclusion(
+    local: &Option<LocalState>,
+    remote: &Result<RemoteVersion>,
+) -> (String, style::Style) {
     if remote.is_err() {
-        return "无法判断（版本接口不可达）；`llt build` 会照常下载重建。".to_owned();
+        return (
+            "无法判断（版本接口不可达）；`llt build` 会照常下载重建。".to_owned(),
+            WARN,
+        );
     }
     match decide(local.as_ref(), remote.as_ref().ok(), false) {
-        Decision::UpToDate => "已是最新，无需更新。".to_owned(),
-        Decision::Rebuild(reason) => format!("需要构建：{reason}。"),
-        Decision::LocalNewer => format!(
-            "本地数据（{}）比线上（{}）新，默认不覆盖；需要覆盖请加 --force。",
-            local
-                .as_ref()
-                .and_then(|state| state.data_version.as_deref())
-                .unwrap_or("?"),
-            remote
-                .as_ref()
-                .ok()
-                .and_then(|remote| remote.data_version.as_deref())
-                .unwrap_or("?"),
+        Decision::UpToDate => ("已是最新，无需更新。".to_owned(), GOOD),
+        Decision::Rebuild(reason) => (format!("需要构建：{reason}。"), WARN),
+        Decision::LocalNewer => (
+            format!(
+                "本地数据（{}）比线上（{}）新，默认不覆盖；需要覆盖请加 --force。",
+                local
+                    .as_ref()
+                    .and_then(|state| state.data_version.as_deref())
+                    .unwrap_or("?"),
+                remote
+                    .as_ref()
+                    .ok()
+                    .and_then(|remote| remote.data_version.as_deref())
+                    .unwrap_or("?"),
+            ),
+            WARN,
         ),
     }
 }

@@ -20,7 +20,8 @@ use crate::cli::{
     OdArgs, PairArgs, PriceArgs, QueryArgs, QueryCommand, QueryOpts, StationArgs, StopsArgs,
     TrainArgs,
 };
-use crate::table::Table;
+use crate::style::{self, ACCENT, LABEL, MARK, TITLE, WARN};
+use crate::table::{Align, Cell, Fields, Table};
 use lltdata::format::train_no;
 
 /// 站到站查询取候选的上限：先取够，再按日期过滤并自行截断。
@@ -28,6 +29,29 @@ const OD_FETCH_LIMIT: usize = 100_000;
 
 /// `query train` 最多为多少趟车展开附件信息（前缀匹配时可能上百趟）。
 const MAX_DETAIL_TRAINS: usize = 20;
+
+/// 表格里表示「是」的实心点（经由表的停站 / 调向）。
+const BULLET: &str = "●";
+
+/// 一行标题：`主标题 · 说明 · 说明`，主标题加粗高亮，其余用灰色。
+fn banner(main: &str, notes: &[String]) -> String {
+    let mut out = style::err(main, TITLE);
+    for note in notes.iter().filter(|note| !note.is_empty()) {
+        out.push_str(&style::err(" · ", LABEL));
+        out.push_str(&style::err(note, LABEL));
+    }
+    out
+}
+
+/// 灰色的说明行（单独一行时用，不加标题）。
+fn note(text: impl AsRef<str>) -> String {
+    style::err(text, LABEL)
+}
+
+/// 行内强调：参数 / 车次这类要一眼看到的词。
+fn accent(text: impl AsRef<str>) -> String {
+    style::err(text, ACCENT)
+}
 
 pub fn run(args: &QueryArgs) -> Result<()> {
     match &args.command {
@@ -141,27 +165,22 @@ fn train(args: &TrainArgs) -> Result<()> {
         } else {
             ctx.scope()
         };
-        eprintln!("车次「{code}」：{reason}，没有匹配结果");
+        eprintln!(
+            "{}",
+            style::err(format!("车次「{code}」：{reason}，没有匹配结果"), WARN)
+        );
         return Ok(());
     }
 
-    eprintln!(
-        "车次「{code}」· {} · {total} 趟{}",
-        ctx.scope(),
-        if args.prefix {
-            "（前缀匹配）"
-        } else {
-            ""
-        }
-    );
-    let mut table = Table::new(&["车次", "车型", "起 → 终", "里程", "天数", "开行区间"]);
+    // 不再打印车次标题行：一趟车时表格 / 交路 / 经由已经把信息说完了。
+    let mut table = Table::new(&["车次", "车型", "起 → 终", "里程(km)", "天数", "开行区间"]);
     for train in &rows {
         table.push(vec![
             train.code.clone(),
             train.kind.clone(),
             format!("{} → {}", train.first, train.last),
-            format!("{} km", train.total_km),
-            format!("{} 天", train.days),
+            train.total_km.to_string(),
+            train.days.to_string(),
             date_window(train.date_from, train.date_to),
         ]);
     }
@@ -174,7 +193,12 @@ fn train(args: &TrainArgs) -> Result<()> {
     }
     if shown > MAX_DETAIL_TRAINS {
         flush_stdout();
-        eprintln!("· 只展开了前 {MAX_DETAIL_TRAINS} 趟，可用 --limit 收窄");
+        eprintln!(
+            "{}{}{}",
+            note(format!("只展开了前 {MAX_DETAIL_TRAINS} 趟，用 ")),
+            accent("--limit"),
+            note(" 收窄结果")
+        );
     }
     Ok(())
 }
@@ -210,13 +234,16 @@ fn stops(args: &StopsArgs) -> Result<()> {
     }
 
     eprintln!(
-        "{}  {} → {} · {} 站 · {} km · {}",
-        summary.code,
-        summary.first,
-        summary.last,
-        detail.stops.len(),
-        summary.total_km,
-        date_window(summary.date_from, summary.date_to),
+        "{}",
+        banner(
+            &summary.code,
+            &[
+                format!("{} → {}", summary.first, summary.last),
+                format!("{} 站", detail.stops.len()),
+                format!("{} km", summary.total_km),
+                date_window(summary.date_from, summary.date_to),
+            ]
+        )
     );
     // 有车次变化 / 站台数据时才加列，老库的输出保持原样。
     let show_display = detail
@@ -236,8 +263,8 @@ fn stops(args: &StopsArgs) -> Result<()> {
             stop.arrive.clone(),
             stop.depart.clone(),
             stop.dwell_min.to_string(),
-            format!("{} km", stop.km),
-            format!("第 {} 天", stop.day),
+            stop.km.to_string(),
+            stop.day.to_string(),
         ]);
         if show_platform {
             row.push(stop.platform.clone());
@@ -249,9 +276,12 @@ fn stops(args: &StopsArgs) -> Result<()> {
     }
     table.print();
     if let Some(fare) = full_route_fare(&db, summary, &detail.stops) {
-        eprintln!("票价（全程） {}", fare_line(&fare));
+        flush_stdout();
+        let mut fields = Fields::new(0);
+        fields.push("全程票价", fare_line(&fare));
+        fields.print();
     }
-    print_details_for(&db, summary, None, true);
+    print_details_for(&db, summary, None, true, Some(&detail.stops));
     Ok(())
 }
 
@@ -279,9 +309,9 @@ fn price(args: &PriceArgs) -> Result<()> {
     };
     let km = (to.km - from.km).abs();
     let label = if args.from.is_some() {
-        format!("{}→{}", from.station, to.station)
+        format!("{} → {}", from.station, to.station)
     } else {
-        format!("{}→{}（全程）", from.station, to.station)
+        format!("{} → {}（全程）", from.station, to.station)
     };
 
     let fare = db
@@ -312,25 +342,27 @@ fn price(args: &PriceArgs) -> Result<()> {
 
     let Some(fare) = fare else {
         eprintln!(
-            "{}：库里没有票价表或车型信息（用新版 llt build 重建后可用）",
-            summary.code
+            "{}",
+            style::err(
+                format!(
+                    "{}：库里没有票价表或车型信息（用新版 llt build 重建后可用）",
+                    summary.code
+                ),
+                WARN
+            )
         );
         return Ok(());
     };
 
+    let mut notes = vec![summary.kind.clone(), label, format!("{km} km")];
     if let Some(type_id) = summary.type_id {
-        eprintln!(
-            "{}  车型=0x{:02X}（高半字节 {} / 低半字节 {}）  {}  {} km",
-            summary.code,
-            type_id,
+        notes.push(format!(
+            "车型 0x{type_id:02X}（高半字节 {} / 低半字节 {}）",
             type_id >> 4,
-            type_id & 0x0F,
-            label,
-            km
-        );
-    } else {
-        eprintln!("{}  {}  {} km", summary.code, label, km);
+            type_id & 0x0F
+        ));
     }
+    eprintln!("{}", banner(&summary.code, &notes));
     print_fare(&fare);
     Ok(())
 }
@@ -362,30 +394,40 @@ fn pair(args: &PairArgs) -> Result<()> {
         }));
     }
 
-    eprintln!("{name_a}（{a}） ↔ {name_b}（{b}）");
+    eprintln!(
+        "{}",
+        banner(&format!("{name_a}（{a}） ↔ {name_b}（{b}）"), &[])
+    );
     if pair.pairs.is_empty() && pair.pk.is_empty() {
-        eprintln!("  没有特殊计价记录，按普通票价表计算");
+        eprintln!("{}", note("没有特殊计价记录，按普通票价表计算"));
         return Ok(());
     }
     for entry in &pair.pairs {
         eprintln!(
-            "  {:<4}: 默认两价={} / {}",
-            entry.file,
+            "{}  {}  {} / {}",
+            note(format!("{:<4}", entry.file)),
+            note("默认两价"),
             yuan(entry.price_a),
             yuan(entry.price_b)
         );
         for &(type_id, v2, v1) in &entry.overrides {
-            eprintln!("        车型 {type_id:<3} → {} / {}", yuan(v2), yuan(v1));
+            eprintln!(
+                "{}  {}  {} / {}",
+                " ".repeat(6),
+                note(format!("车型 {type_id}")),
+                yuan(v2),
+                yuan(v1)
+            );
         }
     }
     for group in &pair.pk {
         for item in &group.items {
             let values: Vec<String> = item.values.iter().map(|value| yuan(*value)).collect();
             eprintln!(
-                "  {:<5}: 车型 {:<3} flag=0x{:02X} → {}",
-                group.file,
-                item.type_id,
-                item.flag,
+                "{}  {}  {}  →  {}",
+                note(format!("{:<4}", group.file)),
+                note(format!("车型 {:<2}", item.type_id)),
+                note(format!("flag=0x{:02X}", item.flag)),
                 values.join(" / ")
             );
         }
@@ -432,7 +474,7 @@ fn fare_line(fare: &Fare) -> String {
             .iter()
             .map(|value| yuan(*value))
             .collect();
-        parts.push(format!("硬卧{hard_order} {}", values.join("/")));
+        parts.push(format!("硬卧{hard_order} {}", values.join(" / ")));
     }
     if !fare.soft_sleepers.is_empty() {
         let values: Vec<String> = fare
@@ -440,22 +482,26 @@ fn fare_line(fare: &Fare) -> String {
             .iter()
             .map(|value| yuan(*value))
             .collect();
-        parts.push(format!("软卧{soft_order} {}", values.join("/")));
+        parts.push(format!("软卧{soft_order} {}", values.join(" / ")));
     }
     parts.join(" · ")
 }
 
 fn print_fare(fare: &Fare) {
+    let mut fields = Fields::new(0);
     match &fare.source {
         FareSource::Normal {
             row,
             km_from,
             km_to,
         } => {
-            eprintln!("  来源: 普通票价表第 {row} 行（{km_from}–{km_to} km）");
+            fields.push(
+                "来源",
+                format!("普通票价表第 {row} 行（{km_from}–{km_to} km）"),
+            );
         }
         FareSource::Pk { file } => {
-            eprintln!("  来源: {file}.dat（特殊站对覆盖）");
+            fields.push("来源", format!("{file}.dat（特殊站对覆盖）"));
         }
     }
     let (hard_order, soft_order) = match fare.source {
@@ -464,14 +510,15 @@ fn print_fare(fare: &Fare) {
     };
     let hard = fare.hard.map_or_else(|| "－".to_owned(), yuan);
     let soft = fare.soft.map_or_else(|| "－".to_owned(), yuan);
-    eprintln!("  硬座={hard}  软座={soft}");
+    fields.push("硬座", hard);
+    fields.push("软座", soft);
     if !fare.hard_sleepers.is_empty() {
         let values: Vec<String> = fare
             .hard_sleepers
             .iter()
             .map(|value| yuan(*value))
             .collect();
-        eprintln!("  硬卧{hard_order}={}", values.join("/"));
+        fields.push(&format!("硬卧{hard_order}"), values.join(" / "));
     }
     if !fare.soft_sleepers.is_empty() {
         let values: Vec<String> = fare
@@ -479,16 +526,19 @@ fn print_fare(fare: &Fare) {
             .iter()
             .map(|value| yuan(*value))
             .collect();
-        eprintln!("  软卧{soft_order}={}", values.join("/"));
+        fields.push(&format!("软卧{soft_order}"), values.join(" / "));
     }
     for entry in &fare.pairs {
-        eprintln!(
-            "  {}.dat 命中: 默认 {} / {}",
-            entry.file,
-            yuan(entry.price_a),
-            yuan(entry.price_b)
+        fields.push(
+            &format!("{}.dat", entry.file),
+            format!(
+                "命中：默认 {} / {}",
+                yuan(entry.price_a),
+                yuan(entry.price_b)
+            ),
         );
     }
+    fields.print();
 }
 
 fn fare_json(fare: &Fare) -> Value {
@@ -579,12 +629,13 @@ fn pair_json(pair: &PricePair) -> Value {
 // ---------------------------------------------------------------- 车站
 
 /// 停站表的列：有车次变化 / 站台 / 调向数据时才加列，老库的输出保持原样。
+/// 单位写进表头，单元格只留数字，里程 / 停留 / 天数才对齐得起来。
 fn stop_header(display: bool, platform: bool, turn: bool) -> Vec<&'static str> {
     let mut header = vec!["序"];
     if display {
         header.push("车次");
     }
-    header.extend(["车站", "到达", "发车", "停留(分)", "里程", "第几天"]);
+    header.extend(["车站", "到达", "发车", "停留(分)", "里程(km)", "第几天"]);
     if platform {
         header.push("站台");
     }
@@ -631,11 +682,23 @@ fn station(args: &StationArgs) -> Result<()> {
     }
 
     if total == 0 {
-        eprintln!("车站「{name}」：{}，没有经停列车", ctx.scope());
+        eprintln!(
+            "{}",
+            style::err(
+                format!("车站「{name}」：{}，没有经停列车", ctx.scope()),
+                WARN
+            )
+        );
         return Ok(());
     }
 
-    eprintln!("车站「{name}」· {} · {total} 趟", ctx.scope());
+    eprintln!(
+        "{}",
+        banner(
+            &format!("车站「{name}」"),
+            &[ctx.scope(), format!("{total} 趟")]
+        )
+    );
     let mut table = Table::new(&[
         "车次",
         "车型",
@@ -644,7 +707,7 @@ fn station(args: &StationArgs) -> Result<()> {
         "停留(分)",
         "第几天",
         "起 → 终",
-        "里程",
+        "里程(km)",
     ]);
     for stop in &rows {
         table.push(vec![
@@ -653,9 +716,9 @@ fn station(args: &StationArgs) -> Result<()> {
             stop.arrive.clone(),
             stop.depart.clone(),
             stop.dwell_min.to_string(),
-            format!("第 {} 天", stop.day),
+            stop.day.to_string(),
             format!("{} → {}", stop.first, stop.last),
-            format!("{} km", stop.km),
+            stop.km.to_string(),
         ]);
     }
     table.print();
@@ -705,12 +768,32 @@ fn od(args: &OdArgs) -> Result<()> {
     }
 
     if total == 0 {
-        eprintln!("{from} → {to}：{}，没有直达车次", ctx.scope());
+        eprintln!(
+            "{}",
+            style::err(
+                format!("{from} → {to}：{}，没有直达车次", ctx.scope()),
+                WARN
+            )
+        );
         return Ok(());
     }
 
-    eprintln!("{from} → {to} · {} · {total} 趟直达", ctx.scope());
-    let mut table = Table::new(&["车次", "车型", "出发", "到达", "历时", "里程", "起 → 终"]);
+    eprintln!(
+        "{}",
+        banner(
+            &format!("{from} → {to}"),
+            &[ctx.scope(), format!("{total} 趟直达")]
+        )
+    );
+    let mut table = Table::new(&[
+        "车次",
+        "车型",
+        "出发",
+        "到达",
+        "历时",
+        "里程(km)",
+        "起 → 终",
+    ]);
     for hit in &rows {
         table.push(vec![
             hit.code.clone(),
@@ -718,7 +801,7 @@ fn od(args: &OdArgs) -> Result<()> {
             time_with_day(&hit.depart, hit.depart_day),
             time_with_day(&hit.arrive, hit.arrive_day),
             duration_cn(hit.duration_min()),
-            format!("{} km", hit.km()),
+            hit.km().to_string(),
             format!("{} → {}", hit.first, hit.last),
         ]);
     }
@@ -797,12 +880,14 @@ fn print_same_city(db: &Db, station: &str) {
         return;
     }
     flush_stdout();
+    let mut fields = Fields::new(0);
     if names.len() > 1 {
-        eprintln!("同城车站（{} 站）：{}", names.len(), names.join("、"));
+        fields.push(&format!("同城车站({})", names.len()), names.join("、"));
     }
     if let Some(code) = tele {
-        eprintln!("电报码：{code}");
+        fields.push("电报码", code);
     }
+    fields.print();
 }
 
 // ---------------------------------------------------------------- 交路 / 经由
@@ -851,30 +936,58 @@ fn details_for(db: &Db, train: &TrainSummary, date: Option<i64>) -> Details {
     }
 }
 
-/// 交路串渲染：`G1806/7 → [G1] → G1956/7`，方括号表示当前车次。
+/// 交路串渲染：`G1806/7 → [G1] → G1956/7`，方括号表示当前车次，本车次黄色高亮。
 fn chain_line(duty: &Duty) -> String {
+    let arrow = style::err(" → ", LABEL);
     duty.segments
         .iter()
         .map(|segment| {
             if segment.current {
-                format!("[{}]", segment.label)
+                style::err(format!("[{}]", segment.label), MARK)
             } else {
                 segment.label.clone()
             }
         })
         .collect::<Vec<_>>()
-        .join(" → ")
+        .join(&arrow)
+}
+
+/// 交路串 + 生效区间：`N6 → [N5]（2026-11-25 起）`。
+fn duty_summary(duty: &Duty) -> String {
+    format!(
+        "{}（{}）",
+        chain_line(duty),
+        style::err(date_window(duty.start_date, duty.end_date), LABEL)
+    )
+}
+
+/// 交路板块的首行：`交路 N6 → [N5]（2026-11-25 起）`。
+fn duty_line(duty: &Duty) -> String {
+    format!("{} {}", style::err("交路", TITLE), duty_summary(duty))
+}
+
+/// 板块之间空一行（stdout 先刷掉，保证空行落在表格之后）。
+fn section_gap() {
+    flush_stdout();
+    eprintln!();
 }
 
 fn print_details(ctx: &Ctx, train: &TrainSummary, full: bool) {
     let date = ctx.filter_by_date.then_some(ctx.ymd);
-    print_details_for(&ctx.db, train, date, full);
+    print_details_for(&ctx.db, train, date, full, None);
 }
 
 /// 打印交路与经由（数据缺失时静默跳过）。
 ///
 /// `full = false` 时只输出两行摘要，用于一次匹配到多趟车的场景。
-fn print_details_for(db: &Db, train: &TrainSummary, date: Option<i64>, full: bool) {
+/// `stops` 是已经查好的停站表（调用方手头有就传进来，省一次查询）。
+fn print_details_for(
+    db: &Db,
+    train: &TrainSummary,
+    date: Option<i64>,
+    full: bool,
+    stops: Option<&[Stop]>,
+) {
     let details = details_for(db, train, date);
     if details.is_empty() {
         return;
@@ -883,49 +996,44 @@ fn print_details_for(db: &Db, train: &TrainSummary, date: Option<i64>, full: boo
     flush_stdout();
 
     if !full {
+        section_gap();
         if let Some(duty) = details.duties.first() {
             eprintln!(
-                "  {} 交路：{}（{}）",
-                train.code,
-                chain_line(duty),
-                duty.company
+                "  {}  {}  {}",
+                accent(&train.code),
+                note("交路"),
+                duty_summary(duty)
             );
         }
         if let Some(last) = details.via.last() {
             let others = details.via.iter().filter(|point| !point.is_station).count();
-            let note = if others > 0 {
+            let extra = if others > 0 {
                 format!("，其中 {others} 个不是车站")
             } else {
                 String::new()
             };
             eprintln!(
-                "  {} 经由：{} 点 · {} km{note}（llt query stops {} 查看完整经由）",
-                train.code,
+                "  {}  {}  {} 点 · {} km{}（{}）",
+                accent(&train.code),
+                note("经由"),
                 details.via.len(),
                 last.km,
-                train.code
+                note(extra),
+                accent(format!("llt query stops {}", train.code))
             );
         }
         return;
     }
 
+    if !details.duties.is_empty() {
+        section_gap();
+    }
     for (position, duty) in details.duties.iter().enumerate() {
-        let heading = if details.duties.len() > 1 {
-            format!("交路 {} / {}", position + 1, details.duties.len())
-        } else {
-            "交路".to_owned()
-        };
-        let mut meta = vec![duty.company.clone()];
+        eprintln!("{}", duty_line(duty));
+        let mut fields = Fields::new(2);
         if !duty.formation.is_empty() {
-            meta.push(format!("编组 {}", duty.formation));
+            fields.push("编组", duty.formation.clone());
         }
-        eprintln!(
-            "{} · {} · {} · {}",
-            heading,
-            train.code,
-            date_window(duty.start_date, duty.end_date),
-            meta.join(" · ")
-        );
         if position == 0 && !details.dining.is_empty() {
             let cars: Vec<String> = details
                 .dining
@@ -942,37 +1050,122 @@ fn print_details_for(db: &Db, train: &TrainSummary, date: Option<i64>, full: boo
                     }
                 })
                 .collect();
-            eprintln!("  餐车：{}", cars.join("、"));
+            fields.push("餐车", cars.join("、"));
         }
-        println!("  {}", chain_line(duty));
-        flush_stdout();
+        fields.print();
     }
 
     if !details.via.is_empty() {
-        let total = details.via.last().map(|point| point.km).unwrap_or(0);
-        eprintln!(
-            "经由 · {} · {} 点 · {} km",
-            train.code,
-            details.via.len(),
-            total
-        );
-        let mut table = Table::new(&["序", "车站", "类型", "线路", "里程"]);
-        for point in &details.via {
-            table.push(vec![
-                point.seq.to_string(),
-                point.station.clone(),
-                if point.is_station {
-                    "车站"
-                } else {
-                    "非车站"
-                }
-                .to_owned(),
-                point.line.clone(),
-                format!("{} km", point.km),
-            ]);
-        }
-        table.print();
+        section_gap();
+        eprintln!("{}", style::err("经由", TITLE));
+        // 经由是线路上的全部点，停站表只有办客站；只有需要时才多查一次停站。
+        let owned;
+        let stops = match stops {
+            Some(stops) => stops,
+            None => {
+                owned = db
+                    .train_detail(train.index)
+                    .map(|detail| detail.stops)
+                    .unwrap_or_default();
+                &owned
+            }
+        };
+        print_via(&details.via, stops);
     }
+}
+
+/// 经由表：标出这一点是否停站、是否调向站以及站台。
+///
+/// 「停站」是从停站表反推的（经由点里既有办客站也有直接通过的站与线路所）；
+/// 线路所这类搜不到的站名用灰色区分。
+/// 没有调向站 / 没有站台数据时不加那两列，避免整列空白。
+fn print_via(via: &[ViaPoint], stops: &[Stop]) {
+    let matched = match_stops(via, stops);
+    let (show_turn, show_platform) = via_columns(&matched);
+
+    let mut headers = vec!["序", "车站", "停站"];
+    if show_turn {
+        headers.push("调向");
+    }
+    if show_platform {
+        headers.push("站台");
+    }
+    headers.extend(["线路", "里程(km)"]);
+
+    let mut table = Table::new(&headers);
+    table.set_align(2, Align::Center);
+    if show_turn {
+        table.set_align(3, Align::Center);
+    }
+
+    for (point, stop) in via.iter().zip(&matched) {
+        let mut row = vec![
+            Cell::new(point.seq.to_string()),
+            // 线路所 / 信号所不是车站，搜不到，灰掉一句好认。
+            if point.is_station {
+                Cell::new(point.station.clone())
+            } else {
+                Cell::tinted(point.station.clone(), LABEL)
+            },
+            Cell::new(if stop.is_some() { BULLET } else { "" }),
+        ];
+        if show_turn {
+            row.push(if stop.is_some_and(|stop| stop.is_turn) {
+                // 调向是这趟车最值得注意的一点，点也上色。
+                Cell::tinted(BULLET, MARK)
+            } else {
+                Cell::new("")
+            });
+        }
+        if show_platform {
+            row.push(Cell::new(
+                stop.map(|stop| stop.platform.clone()).unwrap_or_default(),
+            ));
+        }
+        row.push(Cell::new(point.line.clone()));
+        row.push(Cell::new(point.km.to_string()));
+        table.push_row(row);
+    }
+    table.print();
+}
+
+/// 经由点 → 该车次在这一点是否真的停站。
+///
+/// 两侧都是按顺序排好的，所以顺序扫描就行（环线车次可能重复经过同名站）。
+fn match_stops<'a>(via: &[ViaPoint], stops: &'a [Stop]) -> Vec<Option<&'a Stop>> {
+    let mut matched = Vec::with_capacity(via.len());
+    let mut cursor = 0;
+    for point in via {
+        match stops[cursor..]
+            .iter()
+            .position(|stop| same_station(point, stop))
+        {
+            Some(offset) => {
+                let index = cursor + offset;
+                matched.push(Some(&stops[index]));
+                cursor = index + 1;
+            }
+            None => matched.push(None),
+        }
+    }
+    matched
+}
+
+fn same_station(point: &ViaPoint, stop: &Stop) -> bool {
+    match point.station_index {
+        Some(index) => index == stop.station_index,
+        None => point.station == stop.station,
+    }
+}
+
+/// 经由表要不要加「调向」「站台」列：没有这类数据就不占宽度。
+fn via_columns(matched: &[Option<&Stop>]) -> (bool, bool) {
+    let turn = matched.iter().flatten().any(|stop| stop.is_turn);
+    let platform = matched
+        .iter()
+        .flatten()
+        .any(|stop| !stop.platform.is_empty());
+    (turn, platform)
 }
 
 fn duties_json(db: &Db, train: &TrainSummary) -> Result<Value> {
@@ -1063,9 +1256,10 @@ fn open_db(explicit: Option<&Path>, strict: bool, quiet: bool) -> Result<Db> {
     if !quiet {
         // 隐式搜索有可能换库，所以把命中的路径和来源打出来。
         eprintln!(
-            "数据库：{}（{}）",
+            "{}  {}（{}）",
+            note("数据库"),
             located.path.display(),
-            located.source.describe()
+            note(located.source.describe())
         );
     }
     Db::open(&located.path).map_err(anyhow::Error::msg)
@@ -1158,12 +1352,12 @@ fn resolve_train_index(db: &Db, code: Option<&str>, index: Option<i64>) -> Resul
     let mut candidates = String::new();
     for train in matches.iter().take(10) {
         candidates.push_str(&format!(
-            "\n  [{}] {:<8} {} → {}  {}",
-            train.index,
+            "\n  {} {:<8} {} → {}  {}",
+            accent(format!("[{}]", train.index)),
             train.code,
             train.first,
             train.last,
-            date_window(train.date_from, train.date_to),
+            note(date_window(train.date_from, train.date_to)),
         ));
     }
     if matches.len() > 10 {
@@ -1186,7 +1380,12 @@ fn print_truncated(total: usize, shown: usize) {
     // stdout 是块缓冲、stderr 不是；重定向到同一文件时先 flush 以免提示插进表格。
     flush_stdout();
     if shown < total {
-        eprintln!("共 {total} 条，只显示前 {shown} 条（--limit 0 显示全部）");
+        eprintln!(
+            "{}{}{}",
+            note(format!("共 {total} 条，只显示前 {shown} 条（")),
+            accent("--limit 0"),
+            note(" 显示全部）")
+        );
     }
 }
 
@@ -1410,6 +1609,65 @@ mod tests {
         let err = resolve_station(&db, "成都").unwrap_err().to_string();
         assert!(err.contains("城市名"), "{err}");
         assert!(err.contains("成都东") && err.contains("犀浦"), "{err}");
+    }
+
+    #[test]
+    fn via_points_are_matched_to_stops() {
+        let Some(db) = fixture_db() else {
+            return;
+        };
+        let Some(train) = db
+            .search_trains("G1", None)
+            .unwrap()
+            .into_iter()
+            .find(|train| train.code == "G1")
+        else {
+            return;
+        };
+        let detail = db.train_detail(train.index).unwrap();
+        let via = db.via_points(train.index).unwrap();
+        if via.is_empty() {
+            return; // 旧库没有经由表
+        }
+        let matched = match_stops(&via, &detail.stops);
+        assert_eq!(matched.len(), via.len(), "每个经由点都要有一对一结果");
+        // 顺序扫描应把停站全部命中，且顺序与停站表一致。
+        let marked: Vec<&str> = matched
+            .iter()
+            .flatten()
+            .map(|stop| stop.station.as_str())
+            .collect();
+        let expected: Vec<&str> = detail
+            .stops
+            .iter()
+            .map(|stop| stop.station.as_str())
+            .collect();
+        assert_eq!(marked, expected);
+        // 经由里绝大多数是「通过」的点，所以标「停站」的只占一小部分。
+        assert!(via.len() > detail.stops.len());
+    }
+
+    #[test]
+    fn via_columns_drop_turn_and_platform_when_absent() {
+        let stop = |is_turn: bool, platform: &str| Stop {
+            seq: 1,
+            station: "甘旗卡".to_owned(),
+            station_index: 1,
+            display_train: "4367".to_owned(),
+            platform: platform.to_owned(),
+            is_turn,
+            arrive: "07:33".to_owned(),
+            depart: "08:06".to_owned(),
+            dwell_min: 33,
+            km: 76,
+            day: 1,
+            arrive_min: 453,
+            depart_min: 486,
+        };
+        let plain = [Some(&stop(false, "")), None];
+        assert_eq!(via_columns(&plain), (false, false));
+        let turn = [Some(&stop(true, "5")), None];
+        assert_eq!(via_columns(&turn), (true, true));
     }
 
     #[test]

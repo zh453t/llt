@@ -11,6 +11,7 @@ mod build;
 mod check;
 mod cli;
 mod query;
+mod style;
 mod table;
 
 use clap::{CommandFactory, Parser};
@@ -19,6 +20,8 @@ use crate::cli::{Cli, Command};
 
 fn main() {
     let cli = Cli::parse();
+    // 先定好要不要上色，后面所有 println!/eprintln! 都依赖它。
+    style::init(cli.color.into());
     let Some(command) = cli.command else {
         // 不带子命令时打印帮助，而不是报错。
         let mut cmd = Cli::command();
@@ -36,7 +39,7 @@ fn main() {
         Ok(code) => std::process::exit(code),
         Err(err) => {
             // `{:#}` 展开 anyhow 的上下文链，便于定位是哪一步失败。
-            eprintln!("错误：{err:#}");
+            eprintln!("{}：{err:#}", style::err("错误", style::BAD));
             std::process::exit(check::EXIT_ERROR);
         }
     }

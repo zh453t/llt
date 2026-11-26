@@ -5,7 +5,9 @@
 
 use std::path::PathBuf;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+
+use crate::style::ColorMode;
 
 /// 官方版本接口（`version.data` 即数据版本，见 `tools/check_update.py`）。
 ///
@@ -38,8 +40,33 @@ const EXAMPLES: &str = "\
     after_help = EXAMPLES
 )]
 pub struct Cli {
+    /// 是否输出颜色：auto（默认，输出到终端才上色）/ always / never
+    #[arg(long, value_name = "WHEN", global = true, default_value = "auto")]
+    pub color: ColorWhen,
+
     #[command(subcommand)]
     pub command: Option<Command>,
+}
+
+/// `--color` 的取值（映射到 `style::ColorMode`，避免让样式模块依赖 clap）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ColorWhen {
+    /// 输出到终端时上色，重定向 / 管道时不上色
+    Auto,
+    /// 总是上色（强制给日志或文件加颜色）
+    Always,
+    /// 从不上色
+    Never,
+}
+
+impl From<ColorWhen> for ColorMode {
+    fn from(value: ColorWhen) -> Self {
+        match value {
+            ColorWhen::Auto => Self::Auto,
+            ColorWhen::Always => Self::Always,
+            ColorWhen::Never => Self::Never,
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]
