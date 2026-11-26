@@ -12,6 +12,7 @@ use crate::decode::Train;
 use crate::duty::{self, Duties};
 use crate::format::variants;
 use crate::platform::Platforms;
+use crate::price::{self, Prices};
 use crate::routes::{self, Routes, ViaPoint};
 use crate::samecity::{self, SameCity};
 use crate::spdata;
@@ -62,6 +63,8 @@ pub struct Extras {
     pub changes: Option<Changes>,
     /// `plat.dat` 站台 / 出站口提示。
     pub platforms: Option<Platforms>,
+    /// `p*` / `pk*` / `rwp` / `dwp` 票价分片（普通票价表是内置常量，总在）。
+    pub prices: Prices,
     pub notes: Vec<String>,
 }
 
@@ -85,6 +88,8 @@ impl Extras {
         let platforms = load_platforms(shards, &mut notes);
         // 车次变化：xw.dat，缺了每站显示车次名的第一段。
         let changes = load_changes(shards, &mut notes);
+        // 票价：p* / pk* / rwp / dwp，缺了只是没有特殊站对票价（普通票价表仍然可用）。
+        let prices = price::load(shards, &mut notes);
 
         Self {
             routes,
@@ -101,6 +106,7 @@ impl Extras {
             rules,
             changes,
             platforms,
+            prices,
             notes,
         }
     }
@@ -135,6 +141,16 @@ impl Extras {
     /// `plat.dat` 的记录数（不等同于实际有站台的停站条数）。
     pub fn platform_record_count(&self) -> usize {
         self.platforms.as_ref().map_or(0, Platforms::len)
+    }
+
+    /// 票价分片的记录数（p/rwp/dwp/pk 合计）。
+    pub fn price_record_count(&self) -> usize {
+        self.prices.record_count()
+    }
+
+    /// 去重后的票价站对数（只收录特殊计价站对）。
+    pub fn price_pair_count(&self) -> usize {
+        self.prices.pair_count()
     }
 
     /// `station_index` -> 车站名。

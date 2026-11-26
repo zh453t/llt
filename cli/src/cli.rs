@@ -135,6 +135,12 @@ pub enum QueryCommand {
 
     /// 站到站直达查询
     Od(OdArgs),
+
+    /// 票价：整车次或指定区间
+    Price(PriceArgs),
+
+    /// 某站对在各票价表里的原始记录（p* / pk* / rwp / dwp）
+    Pair(PairArgs),
 }
 
 #[derive(Debug, Args)]
@@ -182,6 +188,37 @@ pub struct OdArgs {
 
     #[command(flatten)]
     pub opts: QueryOpts,
+}
+
+#[derive(Debug, Args)]
+pub struct PriceArgs {
+    /// 车次（重名时用 --index 指定）
+    pub code: Option<String>,
+
+    /// 出发站（与 TO 一起省略时算全程）
+    pub from: Option<String>,
+
+    /// 到达站
+    pub to: Option<String>,
+
+    /// 直接按 train_index 指定，用于同车次号多区间的情况
+    #[arg(long, value_name = "N")]
+    pub index: Option<i64>,
+
+    #[command(flatten)]
+    pub base: DbOpts,
+}
+
+#[derive(Debug, Args)]
+pub struct PairArgs {
+    /// 站 A
+    pub station_a: String,
+
+    /// 站 B
+    pub station_b: String,
+
+    #[command(flatten)]
+    pub base: DbOpts,
 }
 
 #[derive(Debug, Args)]

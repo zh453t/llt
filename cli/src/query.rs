@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use jiff::civil::Date;
 use serde_json::{Value, json};
 
@@ -13,9 +13,13 @@ use lltdb::date::{
     date_window, date_ymd, duration_cn, origin_ymd, parse_date, today, weekday_cn, ymd,
 };
 use lltdb::extras::{DiningCar, Duty, SameCityGroup, ViaPoint};
+use lltdb::fare::{Fare, FareQuery, FareSource, PricePair, yuan};
 use lltdb::{Db, OdResult, StationStop, Stop, TrainSummary};
 
-use crate::cli::{OdArgs, QueryArgs, QueryCommand, QueryOpts, StationArgs, StopsArgs, TrainArgs};
+use crate::cli::{
+    OdArgs, PairArgs, PriceArgs, QueryArgs, QueryCommand, QueryOpts, StationArgs, StopsArgs,
+    TrainArgs,
+};
 use crate::table::Table;
 use lltdata::format::train_no;
 
@@ -31,6 +35,8 @@ pub fn run(args: &QueryArgs) -> Result<()> {
         QueryCommand::Stops(args) => stops(args),
         QueryCommand::Station(args) => station(args),
         QueryCommand::Od(args) => od(args),
+        QueryCommand::Price(args) => price(args),
+        QueryCommand::Pair(args) => pair(args),
     }
 }
 
@@ -199,6 +205,7 @@ fn stops(args: &StopsArgs) -> Result<()> {
             "duties": duties_json(&db, summary)?,
             "via": via_json(&db, summary.index)?,
             "dining_cars": dining_json(&db, summary.index)?,
+            "fare": full_route_fare(&db, summary, &detail.stops).map(|fare| fare_json(&fare)),
         }));
     }
 
@@ -237,8 +244,332 @@ fn stops(args: &StopsArgs) -> Result<()> {
         table.push(row);
     }
     table.print();
+    if let Some(fare) = full_route_fare(&db, summary, &detail.stops) {
+        eprintln!("票价（全程） {}", fare_line(&fare));
+    }
     print_details_for(&db, summary, None, true);
     Ok(())
+}
+
+// ---------------------------------------------------------------- 票价
+
+fn price(args: &PriceArgs) -> Result<()> {
+    let db = open_db(args.base.db.as_deref(), args.base.strict, args.base.quiet)?;
+    let index = resolve_train_index(&db, args.code.as_deref(), args.index)?;
+    let detail = db.train_detail(index).map_err(anyhow::Error::msg)?;
+    let summary = &detail.summary;
+    if detail.stops.len() < 2 {
+        bail!("{} 没有完整停站，算不出票价", summary.code);
+    }
+
+    let (from, to) = match (&args.from, &args.to) {
+        (Some(from), Some(to)) => (
+            find_stop(&detail.stops, from, &summary.code)?,
+            find_stop(&detail.stops, to, &summary.code)?,
+        ),
+        (None, None) => (
+            detail.stops.first().expect("至少两站"),
+            detail.stops.last().expect("至少两站"),
+        ),
+        _ => bail!("出发站与到达站要一起给（只给一个算不出区间）"),
+    };
+    let km = (to.km - from.km).abs();
+    let label = if args.from.is_some() {
+        format!("{}→{}", from.station, to.station)
+    } else {
+        format!("{}→{}（全程）", from.station, to.station)
+    };
+
+    let fare = db
+        .fare(FareQuery {
+            train_index: index,
+            from_station: from.station_index,
+            to_station: to.station_index,
+        })
+        .map_err(anyhow::Error::msg)?;
+
+    if args.base.json {
+        let fare_json = match &fare {
+            Some(fare) => fare_json(fare),
+            None => Value::Null,
+        };
+        return print_json(&json!({
+            "query": "price",
+            "train": summary.code,
+            "train_index": summary.index,
+            "type": summary.kind,
+            "type_id": summary.type_id,
+            "from": from.station,
+            "to": to.station,
+            "km": km,
+            "fare": fare_json,
+        }));
+    }
+
+    let Some(fare) = fare else {
+        eprintln!(
+            "{}：库里没有票价表或车型信息（用新版 llt build 重建后可用）",
+            summary.code
+        );
+        return Ok(());
+    };
+
+    if let Some(type_id) = summary.type_id {
+        eprintln!(
+            "{}  车型=0x{:02X}（高半字节 {} / 低半字节 {}）  {}  {} km",
+            summary.code,
+            type_id,
+            type_id >> 4,
+            type_id & 0x0F,
+            label,
+            km
+        );
+    } else {
+        eprintln!("{}  {}  {} km", summary.code, label, km);
+    }
+    print_fare(&fare);
+    Ok(())
+}
+
+/// 某站对在各票价表里的原始记录（对应 `tools/decode_price.py --pair`）。
+fn pair(args: &PairArgs) -> Result<()> {
+    let db = open_db(args.base.db.as_deref(), args.base.strict, args.base.quiet)?;
+    let name_a = resolve_station(&db, &args.station_a)?;
+    let name_b = resolve_station(&db, &args.station_b)?;
+    let (Some(a), Some(b)) = (
+        db.station_index(&name_a).map_err(anyhow::Error::msg)?,
+        db.station_index(&name_b).map_err(anyhow::Error::msg)?,
+    ) else {
+        bail!("「{name_a}」或「{name_b}」不在车站表里");
+    };
+    if !db.has_prices() {
+        bail!("库里没有票价表（用新版 llt build 重建后可用）");
+    }
+    let pair = db.price_pair(a, b).map_err(anyhow::Error::msg)?;
+
+    if args.base.json {
+        return print_json(&json!({
+            "query": "pair",
+            "station_a": name_a,
+            "station_b": name_b,
+            "station_a_index": a,
+            "station_b_index": b,
+            "prices": pair_json(&pair),
+        }));
+    }
+
+    eprintln!("{name_a}（{a}） ↔ {name_b}（{b}）");
+    if pair.pairs.is_empty() && pair.pk.is_empty() {
+        eprintln!("  没有特殊计价记录，按普通票价表计算");
+        return Ok(());
+    }
+    for entry in &pair.pairs {
+        eprintln!(
+            "  {:<4}: 默认两价={} / {}",
+            entry.file,
+            yuan(entry.price_a),
+            yuan(entry.price_b)
+        );
+        for &(type_id, v2, v1) in &entry.overrides {
+            eprintln!("        车型 {type_id:<3} → {} / {}", yuan(v2), yuan(v1));
+        }
+    }
+    for group in &pair.pk {
+        for item in &group.items {
+            let values: Vec<String> = item.values.iter().map(|value| yuan(*value)).collect();
+            eprintln!(
+                "  {:<5}: 车型 {:<3} flag=0x{:02X} → {}",
+                group.file,
+                item.type_id,
+                item.flag,
+                values.join(" / ")
+            );
+        }
+    }
+    Ok(())
+}
+
+/// 找停站里的某一站（站名要与数据一致）。
+fn find_stop<'a>(stops: &'a [Stop], name: &str, train: &str) -> Result<&'a Stop> {
+    stops
+        .iter()
+        .find(|stop| stop.station == name)
+        .ok_or_else(|| anyhow!("{train} 不含「{name}」"))
+}
+
+/// 全程票价（首站 → 末站）；没有票价表或车型信息时为 `None`。
+fn full_route_fare(db: &Db, summary: &TrainSummary, stops: &[Stop]) -> Option<Fare> {
+    let (first, last) = (stops.first()?, stops.last()?);
+    db.fare(FareQuery {
+        train_index: summary.index,
+        from_station: first.station_index,
+        to_station: last.station_index,
+    })
+    .ok()
+    .flatten()
+}
+
+/// 一行摘要：`硬座 177.5 · 软座 281.5 · 硬卧上/中/下 …`。
+fn fare_line(fare: &Fare) -> String {
+    let (hard_order, soft_order) = match fare.source {
+        FareSource::Pk { .. } => ("下/中/上", "下/上"),
+        FareSource::Normal { .. } => ("上/中/下", "上/下"),
+    };
+    let mut parts = Vec::new();
+    if let Some(value) = fare.hard {
+        parts.push(format!("硬座 {}", yuan(value)));
+    }
+    if let Some(value) = fare.soft {
+        parts.push(format!("软座 {}", yuan(value)));
+    }
+    if !fare.hard_sleepers.is_empty() {
+        let values: Vec<String> = fare
+            .hard_sleepers
+            .iter()
+            .map(|value| yuan(*value))
+            .collect();
+        parts.push(format!("硬卧{hard_order} {}", values.join("/")));
+    }
+    if !fare.soft_sleepers.is_empty() {
+        let values: Vec<String> = fare
+            .soft_sleepers
+            .iter()
+            .map(|value| yuan(*value))
+            .collect();
+        parts.push(format!("软卧{soft_order} {}", values.join("/")));
+    }
+    parts.join(" · ")
+}
+
+fn print_fare(fare: &Fare) {
+    match &fare.source {
+        FareSource::Normal {
+            row,
+            km_from,
+            km_to,
+        } => {
+            eprintln!("  来源: 普通票价表第 {row} 行（{km_from}–{km_to} km）");
+        }
+        FareSource::Pk { file } => {
+            eprintln!("  来源: {file}.dat（特殊站对覆盖）");
+        }
+    }
+    let (hard_order, soft_order) = match fare.source {
+        FareSource::Pk { .. } => ("下/中/上", "下/上"),
+        FareSource::Normal { .. } => ("上/中/下", "上/下"),
+    };
+    let hard = fare.hard.map_or_else(|| "－".to_owned(), yuan);
+    let soft = fare.soft.map_or_else(|| "－".to_owned(), yuan);
+    eprintln!("  硬座={hard}  软座={soft}");
+    if !fare.hard_sleepers.is_empty() {
+        let values: Vec<String> = fare
+            .hard_sleepers
+            .iter()
+            .map(|value| yuan(*value))
+            .collect();
+        eprintln!("  硬卧{hard_order}={}", values.join("/"));
+    }
+    if !fare.soft_sleepers.is_empty() {
+        let values: Vec<String> = fare
+            .soft_sleepers
+            .iter()
+            .map(|value| yuan(*value))
+            .collect();
+        eprintln!("  软卧{soft_order}={}", values.join("/"));
+    }
+    for entry in &fare.pairs {
+        eprintln!(
+            "  {}.dat 命中: 默认 {} / {}",
+            entry.file,
+            yuan(entry.price_a),
+            yuan(entry.price_b)
+        );
+    }
+}
+
+fn fare_json(fare: &Fare) -> Value {
+    let sleepers =
+        |values: &[i64]| -> Vec<Value> { values.iter().map(|value| json!(yuan(*value))).collect() };
+    let source = match &fare.source {
+        FareSource::Normal {
+            row,
+            km_from,
+            km_to,
+        } => json!({
+            "source": "normal",
+            "row": row,
+            "km_from": km_from,
+            "km_to": km_to,
+        }),
+        FareSource::Pk { file } => json!({"source": "pk", "file": file}),
+    };
+    let pairs: Vec<Value> = fare
+        .pairs
+        .iter()
+        .map(|entry| {
+            json!({
+                "file": entry.file,
+                "price_a": yuan(entry.price_a),
+                "price_b": yuan(entry.price_b),
+            })
+        })
+        .collect();
+    let mut value = source;
+    if let Some(object) = value.as_object_mut() {
+        object.insert("hard".to_owned(), json!(fare.hard.map(yuan)));
+        object.insert("soft".to_owned(), json!(fare.soft.map(yuan)));
+        object.insert(
+            "hard_sleepers".to_owned(),
+            json!(sleepers(&fare.hard_sleepers)),
+        );
+        object.insert(
+            "soft_sleepers".to_owned(),
+            json!(sleepers(&fare.soft_sleepers)),
+        );
+        object.insert("pairs".to_owned(), json!(pairs));
+    }
+    value
+}
+
+fn pair_json(pair: &PricePair) -> Value {
+    let prices: Vec<Value> = pair
+        .pairs
+        .iter()
+        .map(|entry| {
+            let overrides: Vec<Value> = entry
+                .overrides
+                .iter()
+                .map(|&(type_id, v2, v1)| {
+                    json!({"type_id": type_id, "price_a": yuan(v2), "price_b": yuan(v1)})
+                })
+                .collect();
+            json!({
+                "file": entry.file,
+                "price_a": yuan(entry.price_a),
+                "price_b": yuan(entry.price_b),
+                "overrides": overrides,
+            })
+        })
+        .collect();
+    let pk: Vec<Value> = pair
+        .pk
+        .iter()
+        .map(|group| {
+            let items: Vec<Value> = group
+                .items
+                .iter()
+                .map(|item| {
+                    json!({
+                        "type_id": item.type_id,
+                        "flag": item.flag,
+                        "values": item.values.iter().map(|value| yuan(*value)).collect::<Vec<_>>(),
+                    })
+                })
+                .collect();
+            json!({"file": group.file, "items": items})
+        })
+        .collect();
+    json!({"pairs": prices, "pk": pk})
 }
 
 // ---------------------------------------------------------------- 车站

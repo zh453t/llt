@@ -19,8 +19,8 @@ const REQUIRED: [&str; 22] = [
 ];
 
 /// 可选分片：`sN.dat` 影响车站车次数；其余是经由 / 交路 / 餐车 / 开行周期 /
-/// 站台 / 车次变化等附加数据。
-const OPTIONAL: [&str; 19] = [
+/// 站台 / 车次变化 / 票价等附加数据。
+const OPTIONAL: [&str; 36] = [
     "s0.dat",
     "s1.dat",
     "s2.dat",
@@ -42,6 +42,24 @@ const OPTIONAL: [&str; 19] = [
     // 站台 / 出站口提示；车次变化（途中改车次号）。
     "plat.dat",
     "xw.dat",
+    // 票价：p0–p4（动车组两价）、rwp / dwp（卧铺两价）、pk0–pk9（特殊站对）。
+    "p0.dat",
+    "p1.dat",
+    "p2.dat",
+    "p3.dat",
+    "p4.dat",
+    "rwp.dat",
+    "dwp.dat",
+    "pk0.dat",
+    "pk1.dat",
+    "pk2.dat",
+    "pk3.dat",
+    "pk4.dat",
+    "pk5.dat",
+    "pk6.dat",
+    "pk7.dat",
+    "pk8.dat",
+    "pk9.dat",
 ];
 
 /// 数据分片所在目录，文件名大小写不敏感。

@@ -68,6 +68,14 @@ fn print_report(report: &Report) {
             stats.platform_stops, stats.train_changes
         );
     }
+    if stats.price_records > 0 {
+        println!(
+            "票价 {} 站对 / {} 条  普通票价表 {}",
+            stats.price_pairs,
+            stats.price_records,
+            lltdata::price::NORMAL_RATES.len()
+        );
+    }
     println!("sqlite  {}", describe(&report.output));
 }
 

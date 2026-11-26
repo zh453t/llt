@@ -16,6 +16,7 @@
 
 pub mod date;
 pub mod extras;
+pub mod fare;
 pub mod path;
 
 use std::path::Path;
@@ -23,11 +24,24 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params, params_from_iter};
 
-/// 车次行的列。老库（`tools/decode_llt.py` 或旧版 `llt build`）没有 `rule_index` 列，
-/// 那时用下面那份清单，`map_train` 读到的就是 NULL。
-const TRAIN_COLUMNS: &str = "train_index, train, type, first_station, last_station, \
-                             total_km, days, date_from, date_to, rule_index";
-const TRAIN_COLUMNS_LEGACY: &str = "train_index, train, type, first_station, last_station, \n                                    total_km, days, date_from, date_to, NULL";
+/// 车次行的列。老库（`tools/decode_llt.py` 或旧版 `llt build`）没有 `rule_index` /
+/// `type_id` 列，那时用 `NULL` 占位，`map_train` 读到的就是 NULL。
+fn train_columns(conn: &Connection) -> String {
+    format!(
+        "train_index, train, type, first_station, last_station, total_km, days, \
+         date_from, date_to, {}, {}",
+        if has_column(conn, "trains", "rule_index") {
+            "rule_index"
+        } else {
+            "NULL"
+        },
+        if has_column(conn, "trains", "type_id") {
+            "type_id"
+        } else {
+            "NULL"
+        },
+    )
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DbStats {
@@ -63,12 +77,16 @@ pub struct TrainSummary {
     pub date_to: i64,
     /// `train_rules` 的行号；老数据没有这一列时是 `None`。
     pub rule_index: Option<i64>,
+    /// 车型 id（`t.i` 头里的第 1 字节）；老数据没有这一列时是 `None`（算不出票价）。
+    pub type_id: Option<i64>,
 }
 
 #[derive(Clone, Debug)]
 pub struct Stop {
     pub seq: i64,
     pub station: String,
+    /// `s.i` 下标（算票价、跳转用）。
+    pub station_index: i64,
     /// 这一站显示的车次号（车次变化之后的写法）；老库没有该列时为车次名的第一段。
     pub display_train: String,
     /// 站台 / 出站口提示（`plat.dat`）；没有数据时为空字符串。
@@ -170,12 +188,14 @@ impl OdResult {
 
 pub struct Db {
     conn: Connection,
-    /// 车次列清单：老库没有 `rule_index` 列时换成 `NULL` 占位。
-    train_columns: &'static str,
+    /// 车次列清单：老库没有 `rule_index` / `type_id` 列时换成 `NULL` 占位。
+    train_columns: String,
     /// 停站列清单：`display_train` / `platform` 依库里有哪几列逐个换。
     stop_columns: String,
     /// 车站 / 站站查询里取 `rule_index` 的那一段，同上。
     rule_column: &'static str,
+    /// 库里有没有票价表（`llt build` schema ≥ 6 才有）。
+    has_prices: bool,
 }
 
 impl Db {
@@ -205,21 +225,16 @@ impl Db {
         conn.prepare_cached("SELECT count(*) FROM stops")
             .map_err(|e| format!("数据库不兼容：{e}"))?;
 
-        // 老库没有 rule_index 列：查一次 PRAGMA 决定用哪份列清单。
-        let has_rule = conn
-            .prepare("SELECT rule_index FROM trains LIMIT 1")
-            .is_ok();
-        let train_columns = if has_rule {
-            TRAIN_COLUMNS
-        } else {
-            TRAIN_COLUMNS_LEGACY
-        };
+        // 老库没有 rule_index / type_id 列：逐列探测后拼出清单。
+        let has_rule = has_column(&conn, "trains", "rule_index");
+        let train_columns = train_columns(&conn);
         let rule_column = if has_rule { "t.rule_index" } else { "NULL" };
 
         // 停站的两个新列是分开加的：`tools/decode_llt.py` 的老库有 `display_train`
         // 但没有 `platform`，所以逐列探测。
         let stop_columns = format!(
-            "seq, station, arrive, depart, dwell_min, km, day, arrive_min, depart_min, {}, {}",
+            "seq, station, station_index, arrive, depart, dwell_min, km, day, \
+             arrive_min, depart_min, {}, {}",
             if has_column(&conn, "stops", "display_train") {
                 "display_train"
             } else {
@@ -231,11 +246,14 @@ impl Db {
                 "NULL"
             },
         );
+        let has_prices = has_column(&conn, "price_rates", "km_from")
+            && has_column(&conn, "price_pairs", "pair_id");
         Ok(Self {
             conn,
             train_columns,
             stop_columns,
             rule_column,
+            has_prices,
         })
     }
 
@@ -573,15 +591,16 @@ impl Db {
                 Ok(Stop {
                     seq: int(row, 0)?,
                     station: text(row, 1)?,
-                    arrive: text(row, 2)?,
-                    depart: text(row, 3)?,
-                    dwell_min: int(row, 4)?,
-                    km: int(row, 5)?,
-                    day: int(row, 6)?,
-                    arrive_min: int(row, 7)?,
-                    depart_min: int(row, 8)?,
-                    display_train: text(row, 9)?,
-                    platform: text(row, 10)?,
+                    station_index: int(row, 2)?,
+                    arrive: text(row, 3)?,
+                    depart: text(row, 4)?,
+                    dwell_min: int(row, 5)?,
+                    km: int(row, 6)?,
+                    day: int(row, 7)?,
+                    arrive_min: int(row, 8)?,
+                    depart_min: int(row, 9)?,
+                    display_train: text(row, 10)?,
+                    platform: text(row, 11)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -613,6 +632,7 @@ fn map_train(row: &Row<'_>) -> rusqlite::Result<TrainSummary> {
         date_to: int(row, 8)?,
         // 老数据的 trains 表没有这一列：查询语句里有，值就是 NULL。
         rule_index: row.get::<_, Option<i64>>(9)?,
+        type_id: row.get::<_, Option<i64>>(10)?,
     })
 }
 
@@ -710,6 +730,17 @@ mod tests {
         assert_eq!(detail.stops.len(), 2);
         assert_eq!(detail.stops[0].display_train, "K54");
         assert_eq!(detail.stops[0].platform, "");
+        // 没有票价表：算不出票价（不报错）。
+        assert!(!db.has_prices());
+        assert!(
+            db.fare(crate::fare::FareQuery {
+                train_index: 7,
+                from_station: 0,
+                to_station: 1,
+            })
+            .unwrap()
+            .is_none()
+        );
         let _ = std::fs::remove_file(&path);
     }
 

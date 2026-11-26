@@ -24,6 +24,7 @@ pub mod extras;
 pub mod format;
 pub mod local;
 pub mod platform;
+pub mod price;
 pub mod progress;
 pub mod routes;
 pub mod samecity;

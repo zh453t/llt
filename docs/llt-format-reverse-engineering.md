@@ -59,6 +59,67 @@ S2 int32 n;  n×{i32 车次编号, i32 起, i32 止, 1B len+UTF8 餐车}
 命中规则是把每段拆开后用「段首车次号 == 查询车次」匹配，并用 `起<=查询日<=止` 过滤。
 企业 id 指向 `extra.dat` 首段的企业/担当段表（373 条）。
 
+**票价四个文件**（`PriceQuery`）：`p0–p4` / `pk0–pk9` / `rwp` / `dwp`
+
+两套记录布局，键都是「站对」（正反向均可命中）：
+
+```
+LAYOUT_P : [a 2B base128][b 2B base128][n 1B] + (6n−1) B
+           内容 = [n][pA 2B][pB 2B] + (n−1) × {车型 2B, v1 2B, v2 2B}      ← p*/rwp/dwp
+LAYOUT_PK: [a 2B base255][b 2B base255][n 1B] + n × {车型 2B, flag 1B, 值...}
+           flag 位 1=硬座 2=软座 4=硬卧(3 值) 8=软卧(2 值) 16/32=保留        ← pk*
+```
+
+* `p0–p4`（5 分片）→ `get_price_gt`，动车组两价；`rwp`→`OooO0oO`、`dwp`→`OooO0o`，同样是两价
+* `pk0–pk9`（10 分片）→ `get_price_pk`，给出硬座/软座/硬卧下中上/软卧下上，**命中即覆盖** normal 公式
+* 这批表只收录**特殊计价**站对（八达岭/延庆、杭甬、金温、集通、林区、广深等），共 338 个站对；
+  其余车站按 `get_price_normal(type, km)` 用里程查表算
+
+**普通票价表**（`PriceQuery.OooO0O0`，113 行 × 20 列，按里程分档 1–6000 km）
+
+```
+[0][1] 里程下/上限  [2]硬座(非空调) [3]软座(非空调) [4]快速加价基数
+[5..7] 硬卧上/中/下 [8..9] 软卧上/下 [10]未用
+[11]硬座(空调) [12]软座(空调) [13]快速加价基数 [14..16] 硬卧上/中/下
+[17..18] 软卧上/下 [19] 空调费
+```
+
+`get_price_normal` 的算法（价格单位是**角**，输出时 `v` 偶数为 `v/10`、奇数为 `v/10.5` 形式）：
+
+```
+hi = type & 0xF0, lo = type & 0x0F
+新空调 = (hi == 0 or hi == 32)；快速 = (lo == 1)；普快 = (lo == 0)
+非新空调: add = 快速 ? 2×r[4] : (普快 ? r[4] : 0)
+          硬座=r[2]+add  软座=r[3]+add  硬卧上中下=r[2]+add+r[5..7]  软卧上下=r[3]+add+r[8..9]
+新空调  : ac = r[19] + (快速 ? 2×r[13] : 0)
+          硬座=r[11]+ac  软座=r[12]+ac 硬卧上中下=r[11]+ac+r[14..16] 软卧上下=r[12]+ac+r[17..18]
+```
+
+源码里 3 个格子被混淆成 `BuildConfig.VERSION_CODE`（20261030），已按相邻行插值为
+`(行9,列12)=185`、`(行15,列3)=195`、`(行25,列2)=205`（均属非空调软座/硬座，影响极小）。
+
+**`extra.dat`**（`ExtraDataMgr`，99,454 B）：五段，全部 base255 / 大端 int
+
+```
+S1 base255 n; n×(1B len+UTF8)                          企业/担当段表（373）
+S2 base255 n; n×{ base255 trainIndex; base255 qiyeId; 1B nSt;
+      nSt×{ base255 stationIndex; 1B nJpk;
+            nJpk×{ u32 start; u32 end; 1B len+UTF8 检票口 } } }    15,020 条，检票口段本版为空
+S3 base255 nA; nA×base255 → type1                      全部复兴号（默认，橙色/CR400）
+   base255 nB; nB×base255 → type2                       CR300 系列（蓝色），nB ⊆ nA
+   base255 nC; nC×base255 → type3                       CR200J 系列（绿色），nC ⊆ nA，nB∩nC=∅
+S4 base255 n; n×{ base255 trainIndex; 1B k; k×base255 站号 }      调向站（1,061 车次 / 1,196 站）
+S5 base255 n; n×base255                                市域列车（122，全部 S 车次）
+```
+
+**复兴号三色**：三份列表写入同一个 map，后写覆盖前写，所以最终 type 为
+「默认 1 → CR300 改 2 → CR200J 改 3」。颜色取自 `ZZResultLayout`：
+`type1 → shape_circle_red`（橙）、`type2 → shape_circle_blue`（蓝）、`type3 → shape_circle_green`（绿）。
+实测：`D41`→type3 绿（CR200J1）、`G2512`→type1 橙（CR400AF-S）、`D3347`→type2 蓝（CR300BF），与界面一致。
+
+**调向站**：`QueryCC` 用它在停站行上打「调向」标记；1,196 个调向站全部命中对应车次的停站记录，
+111 个车次有多个调向站（如 `5815/5818`：若羌、库尔勒）。
+
 **`plat.dat`**（`PlatformMgr`，990,087 B）：车次 × 车站 → 站台 / 出站口提示
 
 ```
@@ -218,6 +279,13 @@ python tools/decode_xw.py --dump out/timetable/xw
 python tools/decode_plat.py 1461               # plat.dat：逐站站台
 python tools/decode_plat.py --dump out/timetable/plat
 python tools/decode_plat.py --sqlite out/timetable/llt-timetable.sqlite   # 合并进 stops.platform
+python tools/decode_extra.py D41 G2512 D3347          # extra.dat：复兴号标记/调向站/检票口
+python tools/decode_extra.py --dump out/timetable/extra
+python tools/decode_extra.py --sqlite out/timetable/llt-timetable.sqlite
+python tools/decode_price.py T109                      # 普速车票价（复刻 get_price_normal）
+python tools/decode_price.py Z132/Z133 北京丰台 广州白云   # 指定区间
+python tools/decode_price.py --pair 八达岭 延庆          # 票价表的原始记录
+python tools/decode_price.py T109 --dump out/timetable/price
 ```
 
 Rust 版（`cli/`）把上述全部内容一次写入同一个 SQLite：
@@ -227,15 +295,20 @@ cargo run -p llt --release -- build -i out/data/an -o out/timetable
 cargo run -p llt --release -- query train G1        # 车次 + 交路 + 经由
 cargo run -p llt --release -- query stops G1        # 停站表 + 交路 + 逐点经由
 cargo run -p llt --release -- query station 北京    # 车站时刻表 + 同城车站（sn.dat）
+cargo run -p llt --release -- query price T109      # 票价（普通票价表 + pk 覆盖）
+cargo run -p llt --release -- query price Z132/Z133 北京丰台 广州白云
+cargo run -p llt --release -- query pair 佳木斯 宝林 # 票价表里某站对的原始记录
 ```
 
 对应的附加表为 `lines` / `line_stations`（线路）、`train_routes`（车次经由展开）、
 `duties` / `duty_segments`（交路）、`dining_cars`（餐车）、
-`city_nodes` / `same_city_groups` / `same_city_members`（同城车站）、`tele_aliases`（电报码）；
+`city_nodes` / `same_city_groups` / `same_city_members`（同城车站）、`tele_aliases`（电报码）、
+`price_rates`（普通票价表 113 档）与 `price_pairs` / `price_items`（特殊计价站对及其价目）；
 `stops` 表另带 `display_train`（`xw.dat` 车次变化后该站显示的车次）与 `platform`
-（`plat.dat` 站台 / 出站口）两列，`query stops` 会直接展示。
+（`plat.dat` 站台 / 出站口）两列，`trains` 另有 `type_id`（票价公式用的车型 id）。
+`query stops` 会直接展示站台与全程票价，`query price` 复刻 `PriceQuery` 的算法。
 解析实现见 `crates/lltdata/src/routes.rs`、`duty.rs`、`spdata.rs`、`samecity.rs`、
-`xw.rs`、`platform.rs`。
+`xw.rs`、`platform.rs`、`price.rs`；票价公式在 `crates/lltdb/src/fare.rs`。
 
 ```python
 b255 = lambda b, o: (b[o] & 0xFF) * 255 + (b[o+1] & 0xFF)
@@ -349,6 +422,29 @@ t.rule 每行 "<周期 j> <位掩码 mask>"，第 k 行即 ruleIndex=k（131 行
 验证：`G531` = ruleIndex 89 → `7 15`（位 0..3）；起日 2026-07-03 是**周五**，故开行日 = 五六日一。
 App 中 11/2（周一）有 G531、11/3（周二）无 → 与「相对起日」一致；若按「位=星期」解释应为一~四开行，与 App 矛盾。
 
+
+### 票价实测
+
+| 车次 / 区间 | 里程 | 硬座 | 软座 | 硬卧上/中/下 | 软卧上/下 | 对照 |
+|---|---:|---:|---:|---|---|---|
+| `T109` 北京→上海 | 1463 | 177.5 | 281.5 | 304.5/315.5/325.5 | 476.5/497.5 | 与 12306 一致 |
+| `Z132/Z133` 北京丰台→广州白云 | 2280 | **251** | 400 | **426/441/456** | 673/703 | 硬座与硬卧三项与提问给的 251、426/441/456 完全一致；软卧 与 12306 的 750/784 差 77/81，属本地表与线上数据的差异 |
+
+结论：**硬座/硬卧由本地公式逐角吻合**；普通车（C7001 广深城际 72/90 这类）不在 338 个特殊站对内，
+本地表算不出 72/90，说明界面此时用的是在线票价，本地表只是离线兜底。
+
+Rust 侧同一算法已落在 `lltdb::fare`：`llt query price T109` 与上表逐项一致，
+`llt query stops T109` 末尾也会给一行全程票价。
+
+### extra.dat：复兴号三色与调向站实测
+
+| 车次 | 编组（jlb.dat） | 三份列表归属 | 最终 type | 颜色 | 界面 |
+|---|---|---|---|---|---|
+| `D41` | CR200J1 | nA ✓ nC ✓ | 3 | 绿 | 绿色复兴号 ✔ |
+| `G2512` | CR400AF-S | nA ✓ | 1 | 橙 | 橙色复兴号 ✔ |
+| `D3347` | CR300BF | nA ✓ nB ✓ | 2 | 蓝 | 蓝色复兴号 ✔ |
+
+全库分布：橙色 3,008 / 绿色 784 / 蓝色 332，合计 4,124 个车次带复兴号标记。
 
 ### plat.dat：站台实测
 

@@ -76,6 +76,10 @@ pub struct Stats {
     pub platform_stops: usize,
     /// 途中改用车次号的车次数（`xw.dat` 里有分段的记录）。
     pub train_changes: usize,
+    /// 票价分片里去重后的特殊计价站对数。
+    pub price_pairs: usize,
+    /// 票价分片的记录数（p / rwp / dwp / pk 合计）。
+    pub price_records: usize,
 }
 
 /// 构建结果。
@@ -291,6 +295,8 @@ pub fn build(opts: &Options, progress: &dyn Progress) -> Result<Report> {
             .filter(|stop| !stop.platform.is_empty())
             .count(),
         train_changes: extras.train_change_count(),
+        price_pairs: extras.price_pair_count(),
+        price_records: extras.price_record_count(),
     };
 
     let output = if opts.csv {

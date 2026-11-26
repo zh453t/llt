@@ -6382,6 +6382,7 @@ mod tests {
             date_from,
             date_to,
             rule_index: None,
+            type_id: None,
         }
     }
 

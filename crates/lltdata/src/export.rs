@@ -17,6 +17,10 @@
 //! same_city_groups(group_id, group_name, head_station_index, is_city_node)
 //! same_city_members(group_id, station_index, station, seq)
 //! tele_aliases (station, tele_code)                    站名-电报码
+//! price_rates  (km_from, km_to, ...)                    普通票价表（113 档）
+//! price_pairs  (pair_id, file, station_a, station_b)     特殊计价站对
+//! price_items  (pair_id, kind, type_id, flag, item, seq, value)
+//!              站对的默认 / 车型覆盖 / pk 四组价（item 保持原始顺序）
 //! ```
 
 use std::fs::{self, File};
@@ -28,14 +32,15 @@ use rusqlite::{Connection, params};
 
 use crate::decode::Dataset;
 use crate::extras::Extras;
+use crate::price::{self, Prices};
 use crate::samecity;
 
 pub const SQLITE_FILE: &str = "llt-timetable.sqlite";
 
 /// `meta.schema_version`，表结构变化时 +1
 /// （2 = 经由 / 交路 / 餐车；3 = 经由点标注是否为车站；4 = 同城车站；
-/// 5 = 停站增加 `display_train` / `platform`）。
-pub const SCHEMA_VERSION: i64 = 5;
+/// 5 = 停站增加 `display_train` / `platform`；6 = 车次增加 `type_id`，票价表）。
+pub const SCHEMA_VERSION: i64 = 6;
 
 /// SQLite `application_id`：`"LLT"` + 版本 1，用于识别本工具生成的库。
 const APPLICATION_ID: i64 = 0x4C4C_5401;
@@ -105,6 +110,7 @@ const DINING_CARS_CSV: &str = "dining_cars.csv";
 const SAME_CITY_CSV: &str = "same_city.csv";
 const CITY_NODES_CSV: &str = "city_nodes.csv";
 const TELE_ALIASES_CSV: &str = "tele_aliases.csv";
+const PRICES_CSV: &str = "prices.csv";
 pub const META_JSON: &str = "meta.json";
 
 const DDL: &str = "
@@ -115,7 +121,9 @@ CREATE TABLE trains (train_index INTEGER PRIMARY KEY, train TEXT NOT NULL,
     date_from INTEGER, date_to INTEGER, total_km INTEGER, days INTEGER,
     first_station TEXT, last_station TEXT,
     -- t.rule 的行号：配合 date_from 推出每一天开不开行。
-    rule_index INTEGER);
+    rule_index INTEGER,
+    -- 车型 id（t.i 头里第 1 字节）：票价公式用它分空调/非空调、快速/普快。
+    type_id INTEGER);
 -- 开行周期（t.rule）：period 天一轮，mask 的第 k 位为 1 表示第 k 天开行。
 CREATE TABLE train_rules (rule_index INTEGER PRIMARY KEY,
     period INTEGER NOT NULL, mask INTEGER NOT NULL);
@@ -163,7 +171,135 @@ CREATE TABLE same_city_members (group_id INTEGER NOT NULL, station_index INTEGER
 CREATE INDEX same_city_members_station ON same_city_members(station_index);
 CREATE TABLE tele_aliases (station TEXT NOT NULL, tele_code TEXT NOT NULL,
     PRIMARY KEY (station, tele_code)) WITHOUT ROWID;
+-- 普通票价表（PriceQuery.OooO0O0，113 档，单位「角」）。
+CREATE TABLE price_rates (km_from INTEGER PRIMARY KEY, km_to INTEGER NOT NULL,
+    hard INTEGER, soft INTEGER, express_add INTEGER,
+    hw_up INTEGER, hw_mid INTEGER, hw_down INTEGER, sw_up INTEGER, sw_down INTEGER,
+    unused INTEGER, ac_hard INTEGER, ac_soft INTEGER, ac_express INTEGER,
+    ac_hw_up INTEGER, ac_hw_mid INTEGER, ac_hw_down INTEGER, ac_sw_up INTEGER,
+    ac_sw_down INTEGER, ac_fee INTEGER);
+-- 特殊计价站对：p0–p4 / rwp / dwp / pk0–pk9 里出现的 (站 A, 站 B)。
+CREATE TABLE price_pairs (pair_id INTEGER PRIMARY KEY, file TEXT NOT NULL,
+    station_a INTEGER NOT NULL, station_b INTEGER NOT NULL);
+CREATE INDEX price_pairs_pair ON price_pairs(station_a, station_b);
+-- 站对的价目：kind = default（seq 0 = pA，1 = pB）/ override（车型覆盖）
+-- / pk（flag 见 price.rs，seq 依次为各档价）。单位一律「角」。
+CREATE TABLE price_items (pair_id INTEGER NOT NULL, kind TEXT NOT NULL,
+    type_id INTEGER, flag INTEGER, item INTEGER NOT NULL, seq INTEGER NOT NULL,
+    value INTEGER NOT NULL);
+CREATE INDEX price_items_pair ON price_items(pair_id, item, seq);
 ";
+
+/// 统一后的「站对 + 价目」视图，CSV 与 SQLite 共用。
+struct PriceRecord {
+    file: String,
+    station_a: u32,
+    station_b: u32,
+    items: Vec<PriceItem>,
+}
+
+struct PriceItem {
+    /// `default` / `override`（LAYOUT_P）/ `pk`（LAYOUT_PK）。
+    kind: &'static str,
+    type_id: Option<u32>,
+    flag: Option<u8>,
+    /// 记录内第几个条目（默认两价是 0，车型覆盖 / pk 条目按原始顺序递增）。
+    item: i64,
+    seq: i64,
+    /// 单位「角」。
+    value: u32,
+}
+
+/// 把 LAYOUT_P（默认两价 + 车型覆盖）与 LAYOUT_PK（四组价）摊平成逐条价目。
+fn price_records(prices: &Prices) -> Vec<PriceRecord> {
+    let mut out = Vec::new();
+    let mut push_pair = |file: String, record: &price::PairRecord| {
+        let mut items = vec![
+            PriceItem {
+                kind: "default",
+                type_id: None,
+                flag: None,
+                item: 0,
+                seq: 0,
+                value: record.price_a,
+            },
+            PriceItem {
+                kind: "default",
+                type_id: None,
+                flag: None,
+                item: 0,
+                seq: 1,
+                value: record.price_b,
+            },
+        ];
+        for (position, &(type_id, first, second)) in record.items.iter().enumerate() {
+            let item = position as i64 + 1;
+            items.push(PriceItem {
+                kind: "override",
+                type_id: Some(type_id),
+                flag: None,
+                item,
+                seq: 0,
+                value: first,
+            });
+            items.push(PriceItem {
+                kind: "override",
+                type_id: Some(type_id),
+                flag: None,
+                item,
+                seq: 1,
+                value: second,
+            });
+        }
+        out.push(PriceRecord {
+            file,
+            station_a: record.station_a,
+            station_b: record.station_b,
+            items,
+        });
+    };
+
+    for (index, table) in prices.p.iter().enumerate() {
+        for record in table {
+            push_pair(format!("p{index}"), record);
+        }
+    }
+    for (file, table) in [("rwp", &prices.rwp), ("dwp", &prices.dwp)] {
+        for record in table {
+            push_pair(file.to_owned(), record);
+        }
+    }
+
+    for (index, table) in prices.pk.iter().enumerate() {
+        for record in table {
+            out.push(PriceRecord {
+                file: format!("pk{index}"),
+                station_a: record.station_a,
+                station_b: record.station_b,
+                items: record
+                    .items
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(position, item)| {
+                        item.values
+                            .iter()
+                            .enumerate()
+                            .map(move |(seq, value)| PriceItem {
+                                kind: "pk",
+                                type_id: Some(item.type_id),
+                                flag: Some(item.flag),
+                                item: position as i64,
+                                seq: seq as i64,
+                                value: *value,
+                            })
+                    })
+                    .collect(),
+            });
+        }
+    }
+
+    out
+}
 
 /// 写 CSV（3 张主表 + 经由 / 交路 / 餐车），返回文件路径。
 pub fn write_csvs(
@@ -172,7 +308,7 @@ pub fn write_csvs(
     extras: &Extras,
     meta: &Meta,
 ) -> Result<Vec<PathBuf>> {
-    let mut written = Vec::with_capacity(9);
+    let mut written = Vec::with_capacity(10);
 
     let mut csv = CsvFile::create(&dir.join(STATIONS_CSV))?;
     csv.header(&["station_index", "station", "trains_in_station_shard"])?;
@@ -329,6 +465,50 @@ pub fn write_csvs(
         written.push(csv.finish()?);
     }
 
+    // ---- 票价（与 tools/decode_price.py --dump 同源，值按「元」输出）----
+    if extras.price_record_count() > 0 {
+        let mut csv = CsvFile::create(&dir.join(PRICES_CSV))?;
+        csv.header(&[
+            "file",
+            "station_a",
+            "station_b",
+            "kind",
+            "type_id",
+            "flag",
+            "item",
+            "seq",
+            "value",
+        ])?;
+        for record in price_records(&extras.prices) {
+            let name_a = data
+                .stations
+                .get(record.station_a as usize)
+                .map(String::as_str)
+                .unwrap_or("");
+            let name_b = data
+                .stations
+                .get(record.station_b as usize)
+                .map(String::as_str)
+                .unwrap_or("");
+            for item in &record.items {
+                csv.record(vec![
+                    record.file.clone(),
+                    name_a.to_owned(),
+                    name_b.to_owned(),
+                    item.kind.to_owned(),
+                    item.type_id
+                        .map(|value| value.to_string())
+                        .unwrap_or_default(),
+                    item.flag.map(|value| value.to_string()).unwrap_or_default(),
+                    item.item.to_string(),
+                    item.seq.to_string(),
+                    price::yuan(item.value),
+                ])?;
+            }
+        }
+        written.push(csv.finish()?);
+    }
+
     write_meta_json(dir, data, extras, meta)?;
 
     // ---- 同城车站 / 城市名节点 / 电报码 ----
@@ -413,6 +593,8 @@ fn write_meta_json(dir: &Path, data: &Dataset, extras: &Extras, meta: &Meta) -> 
         "same_city_group_count": extras.same_city_group_count(),
         "platform_record_count": extras.platform_record_count(),
         "train_change_count": extras.train_change_count(),
+        "price_pair_count": extras.price_pair_count(),
+        "price_record_count": extras.price_record_count(),
     });
     let text = serde_json::to_string_pretty(&value)?;
     std::fs::write(&path, text).with_context(|| format!("无法写入 {}", path.display()))?;
@@ -508,8 +690,9 @@ fn write_sqlite_at(path: &Path, data: &Dataset, extras: &Extras, meta: &Meta) ->
     }
 
     {
-        let mut insert =
-            tx.prepare("INSERT INTO trains VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)")?;
+        let mut insert = tx.prepare(
+            "INSERT INTO trains VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        )?;
         for train in &data.trains {
             let last = train.stops.last();
             insert.execute(params![
@@ -524,6 +707,7 @@ fn write_sqlite_at(path: &Path, data: &Dataset, extras: &Extras, meta: &Meta) ->
                 train.stops.first().map(|stop| stop.station.as_str()),
                 last.map(|stop| stop.station.as_str()),
                 i64::from(train.rule_index),
+                i64::from(train.type_id),
             ])?;
         }
     }
@@ -701,6 +885,65 @@ fn write_extras(tx: &rusqlite::Transaction<'_>, extras: &Extras) -> Result<()> {
             insert_alias.execute(params![station, code])?;
         }
     }
+
+    // ---- 票价：普通票价表 + 特殊计价站对 ----
+    {
+        let mut insert = tx.prepare(
+            "INSERT INTO price_rates VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, \
+                        ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+        )?;
+        for row in price::NORMAL_RATES {
+            insert.execute(params![
+                i64::from(row[0]),
+                i64::from(row[1]),
+                i64::from(row[2]),
+                i64::from(row[3]),
+                i64::from(row[4]),
+                i64::from(row[5]),
+                i64::from(row[6]),
+                i64::from(row[7]),
+                i64::from(row[8]),
+                i64::from(row[9]),
+                i64::from(row[10]),
+                i64::from(row[11]),
+                i64::from(row[12]),
+                i64::from(row[13]),
+                i64::from(row[14]),
+                i64::from(row[15]),
+                i64::from(row[16]),
+                i64::from(row[17]),
+                i64::from(row[18]),
+                i64::from(row[19]),
+            ])?;
+        }
+    }
+
+    {
+        let mut insert_pair = tx.prepare("INSERT INTO price_pairs VALUES (?1, ?2, ?3, ?4)")?;
+        let mut insert_item =
+            tx.prepare("INSERT INTO price_items VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")?;
+        for (index, record) in price_records(&extras.prices).into_iter().enumerate() {
+            let pair_id = (index + 1) as i64;
+            insert_pair.execute(params![
+                pair_id,
+                record.file,
+                i64::from(record.station_a),
+                i64::from(record.station_b),
+            ])?;
+            for item in &record.items {
+                insert_item.execute(params![
+                    pair_id,
+                    item.kind,
+                    item.type_id.map(i64::from),
+                    item.flag.map(i64::from),
+                    item.item,
+                    item.seq,
+                    i64::from(item.value),
+                ])?;
+            }
+        }
+    }
+
     Ok(())
 }
 
@@ -735,6 +978,11 @@ fn meta_rows(data: &Dataset, extras: &Extras, meta: &Meta) -> Vec<(&'static str,
         (
             "train_change_count",
             extras.train_change_count().to_string(),
+        ),
+        ("price_pair_count", extras.price_pair_count().to_string()),
+        (
+            "price_record_count",
+            extras.price_record_count().to_string(),
         ),
     ];
     if let Some(version) = &meta.data_version {
@@ -838,6 +1086,7 @@ mod tests {
                 index: 0,
                 code: "G1".to_owned(),
                 train_no: "1".to_owned(),
+                type_id: 0x04,
                 kind: "高速动车".to_owned(),
                 date_from: 20260101,
                 date_to: 20261231,
@@ -880,6 +1129,7 @@ mod tests {
             rules: Vec::new(),
             changes: None,
             platforms: None,
+            prices: crate::price::Prices::default(),
             routes: Some(routes),
             duties: Some(Duties {
                 items: vec![Duty {
@@ -1172,6 +1422,37 @@ mod tests {
         let duties = std::fs::read_to_string(tmp.path().join("duties.csv")).unwrap();
         assert!(duties.contains("上局上海段"));
         assert!(duties.contains("G1 -> G2"));
+    }
+
+    #[test]
+    fn csv_writes_prices() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut extras = sample_extras();
+        extras.prices.p.push(vec![price::PairRecord {
+            station_a: 0,
+            station_b: 1,
+            n: 2,
+            price_a: 100,
+            price_b: 200,
+            items: vec![(1, 300, 400), (1, 500, 600)],
+        }]);
+        let written = write_csvs(tmp.path(), &sample(), &extras, &sample_meta()).unwrap();
+        assert!(
+            written
+                .iter()
+                .any(|path| path.file_name().is_some_and(|name| name == "prices.csv"))
+        );
+        let body = std::fs::read_to_string(tmp.path().join("prices.csv")).unwrap();
+        assert!(
+            body.contains("file,station_a,station_b,kind,type_id,flag,item,seq,value"),
+            "{body}"
+        );
+        assert!(body.contains("p0,甲,乙,default,,,0,0,10"), "{body}");
+        assert!(body.contains("p0,甲,乙,default,,,0,1,20"), "{body}");
+        // 同一车型的两条覆盖要分开保留（item 1 / 2）。
+        assert!(body.contains("p0,甲,乙,override,1,,1,0,30"), "{body}");
+        assert!(body.contains("p0,甲,乙,override,1,,1,1,40"), "{body}");
+        assert!(body.contains("p0,甲,乙,override,1,,2,0,50"), "{body}");
     }
 
     #[test]

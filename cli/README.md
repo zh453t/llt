@@ -4,9 +4,10 @@
 
 - `llt build`：把路路通（`com.lltskb.lltskb`）的离线数据包 `an.db` 变成
   `llt-timetable.sqlite` 或三个 CSV；
-- `llt query`：直接查询已生成的 SQLite（车次 / 停站 / 车站 / 站到站），
+- `llt query`：直接查询已生成的 SQLite（车次 / 停站 / 车站 / 站到站 / 票价），
   `query train` / `query stops` 会同时显示交路、编组、担当与经由，
-  `query stops` 另带逐站「显示车次」（`xw.dat` 车次变化）与站台 / 出站口（`plat.dat`）；
+  `query stops` 另带逐站「显示车次」（`xw.dat` 车次变化）与站台 / 出站口（`plat.dat`），
+  并给出全程票价；`query price` / `query pair` 复刻 `PriceQuery` 的票价算法与原始站对表；
 - 不带子命令时打印帮助。
 
 `an.db` 的名字有误导：它其实是个 **zip 容器**（未加密、deflate 压缩），里面是
@@ -38,6 +39,10 @@ llt query station 北京 --limit 0             # 北京当天经停列车
 llt query station 北京 --date 2026-11-08     # 指定日期
 llt query od 北京 上海                       # 站到站直达
 llt query od 北京 上海 --json                # JSON 输出，便于脚本处理
+llt query price T109                         # 票价（硬座/软座/硬卧/软卧）
+llt query price Z132/Z133 北京丰台 广州白云   # 指定区间
+llt query price T109 --json                  # 票价 JSON
+llt query pair 佳木斯 宝林                   # 票价表里某站对的原始记录
 ```
 
 ### `build` 参数
@@ -87,6 +92,8 @@ llt query od 北京 上海 --json                # JSON 输出，便于脚本处
 | `stops <CODE>` | 完整停站表；`--index <N>` 直接按 `train_index` 指定 |
 | `station <NAME>` | 某车站的经停列车，按本站发车时间排序 |
 | `od <FROM> <TO>` | 站到站直达车次，含历时、里程、跨天 |
+| `price <CODE> [FROM TO]` | 票价：不给站点算全程，给了站名算区间；`--index <N>` 指定车次 |
+| `pair <A> <B>` | 某站对在 `p*` / `pk*` / `rwp` / `dwp` 里的原始记录（对应 `decode_price.py --pair`） |
 
 公共参数：
 
@@ -149,6 +156,7 @@ G5    高速动车    07:40  12:32      4小时52分   1334 km  北京 → 上�
 | `duties` | 交路：`company`（担当）、`formation`（编组）、`chain`、`segments`（`label` / `code` / `current`） |
 | `via` | 经由：`seq`、`station`、`line`（线路名，跨线 `A/B`）、`km`（累计里程）、`is_station`（是否车站）、`station_index`（车站下标，非车站为 `null`） |
 | `dining_cars` | 餐车：`coach` 与生效区间 |
+| `fare` | 全程票价：`hard` / `soft` / `hard_sleepers` / `soft_sleepers`（元字符串）、`source`（普通票价表行号或 `pk` 文件）、`pairs`；库里没有票价表时为 `null` |
 
 数据缺失（例如用旧版工具建的库）时这三个字段是空数组，其余查询不受影响。
 
@@ -202,8 +210,10 @@ G5    高速动车    07:40  12:32      4小时52分   1334 km  北京 → 上�
 6. 解码附加数据：`routes.dat`（线路 + 车次经由，key 是 `sp.dat` 的内部编号）、
    `jlb.dat`（交路 / 编组 / 餐车，企业名来自 `extra.dat`）、`sn.dat`（同城车站）、
    `xw.dat`（途中改车次号，写进 `stops.display_train`）、
-   `plat.dat`（站台 / 出站口，写进 `stops.platform`）。缺失或损坏只提示、不中断。
-7. 导出：默认写 `llt-timetable.sqlite`，`--csv` 时写 CSV（3 张主表 + 经由 / 交路 / 餐车 / 同城）。
+   `plat.dat`（站台 / 出站口，写进 `stops.platform`）、
+   `p0–p4` / `pk0–pk9` / `rwp` / `dwp`（票价，写进 `price_rates` 与 `price_pairs` / `price_items`）。
+   缺失或损坏只提示、不中断。
+7. 导出：默认写 `llt-timetable.sqlite`，`--csv` 时写 CSV（3 张主表 + 经由 / 交路 / 餐车 / 同城 / 票价）。
 8. 删除临时目录（`--keep-temp` 除外），打印统计与产物路径。
 
 正常结束（包括任何错误返回）都会清理临时目录；只有 Ctrl-C、关窗口等强制中断可能留下
@@ -226,6 +236,7 @@ G5    高速动车    07:40  12:32      4小时52分   1334 km  北京 → 上�
 | `same_city.csv` | 同城组：组 id / 组名 / 节点下标 / 站名 / 是否组头 |
 | `city_nodes.csv` | 城市名虚拟节点及其下属车站 |
 | `tele_aliases.csv` | 站名-电报码别名 |
+| `prices.csv` | 票价站对：文件、站名、kind（default/override/pk）、车型、flag、条目序号、值序号、元 |
 | `meta.json` | `--csv` 的版本标记：数据版本 / schema / 构建时间 / 来源 / 行数 |
 
 SQLite 里的附加表（`llt build` 写入，`tools/decode_llt.py` 不写）：
@@ -240,6 +251,8 @@ SQLite 里的附加表（`llt build` 写入，`tools/decode_llt.py` 不写）：
 | `city_nodes` | `sn.dat` S1：城市名虚拟节点（73 条，id ≥ 10000） |
 | `same_city_groups` / `same_city_members` | `sn.dat` S2：同城组（658 组）与成员（1,026 条） |
 | `tele_aliases` | `sn.dat` S3：站名-电报码别名（364 条） |
+| `price_rates` | `PriceQuery.OooO0O0`：普通票价表 113 档 × 20 列（单位「角」） |
+| `price_pairs` / `price_items` | `p*` / `pk*` / `rwp` / `dwp`：338 个特殊计价站对与价目（`kind` / `item` / `seq` 保持原始顺序） |
 
 查询示例：
 
@@ -294,7 +307,7 @@ CSV 与 Python 版的 BOM / 行尾 / 引号规则相同；`stops.csv` 比 Python
 
 | key | 含义 |
 |---|---|
-| `schema_version` | 表结构版本（当前 5） |
+| `schema_version` | 表结构版本（当前 6） |
 | `generator` | 生成工具，如 `llt 0.1.0` |
 | `data_version` / `data_date` | `ver.txt` 原文 / `2026-11-08` |
 | `built_at` | 本库生成时间（UTC，RFC3339，精确到秒） |
@@ -304,6 +317,7 @@ CSV 与 Python 版的 BOM / 行尾 / 引号规则相同；`stops.csv` 比 Python
 | `station_count` / `train_count` / `stop_count` | 行数，便于快速校验 |
 | `platform_record_count` | `plat.dat` 的记录数（97,394） |
 | `train_change_count` | 有分段的车次数（`xw.dat`，4,562） |
+| `price_pair_count` / `price_record_count` | 票价去重站对数（338）/ 记录数（443） |
 
 ```sql
 PRAGMA user_version;                               -- 20261108

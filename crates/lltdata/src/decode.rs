@@ -30,6 +30,8 @@ pub struct Train {
     pub index: u32,
     pub code: String,
     pub train_no: String,
+    /// 车型 id（`t.i` 头里的第 1 字节）：票价公式用它分空调/非空调、快速/普快。
+    pub type_id: u8,
     pub kind: String,
     pub date_from: u32,
     pub date_to: u32,
@@ -46,7 +48,7 @@ pub struct Train {
 pub struct Stop {
     pub station_index: u32,
     pub station: String,
-    /// 这一站显示的䘥次号（`xw.dat` 的车次变化；无分段时是 `t.i` 车次名的第一段）。
+    /// 这一站显示的车次号（`xw.dat` 的车次变化；无分段时是 `t.i` 车次名的第一段）。
     pub display_train: String,
     /// 站台 / 出站口提示（`plat.dat`），没有数据时为空字符串。
     pub platform: String,
@@ -196,6 +198,7 @@ fn parse_train_shard(bytes: &[u8], stations: &[String], codes: &[String]) -> Res
         out.push(Train {
             index,
             train_no: train_no(&code).to_owned(),
+            type_id: header[0],
             kind: type_name(&code, header[0]),
             code,
             date_from: b128(header, 3, 4),
