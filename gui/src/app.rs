@@ -1601,11 +1601,11 @@ impl LltApp {
             |row, column, index| {
                 let stop = rows[index];
                 let running = index < running_count;
-                let route = format!("{} → {}", stop.first, stop.last);
+                let route = format!("{} → {} · 全程车次 {}", stop.first, stop.last, stop.code);
                 let day_offset = stop.day - 1;
                 row.col(|ui| match column {
                     Col::Status => status_cell(ui, running),
-                    Col::Code => train_code_cell(ui, &stop.code, Some(route.as_str())),
+                    Col::Code => train_code_cell(ui, &stop.display_train, Some(route.as_str())),
                     Col::Station => station_name_cell(ui, &stop.station),
                     Col::Arrive => time_cell(ui, &stop.arrive, day_offset),
                     Col::Depart => time_cell(ui, &stop.depart, day_offset),

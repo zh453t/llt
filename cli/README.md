@@ -214,6 +214,10 @@ N5    新空调特快  北京西 → 南宁      2495     3  2026-11-25 起
 
 数据缺失（例如用旧版工具建的库）时这三个字段是空数组，其余查询不受影响。
 
+`query station` 的表格「车次」列显示**该站的车次**（`stops.display_train`，如
+`Z322/Z323` 在广元显示 `Z323`）；JSON 条目里 `train` 仍是 `trains.train` 全名，
+另带 `display_train`，需要全名时取前者。
+
 `query station` 的 JSON 另外带 `same_city`：
 
 ```json

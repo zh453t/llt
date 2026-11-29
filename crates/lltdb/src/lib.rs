@@ -99,61 +99,102 @@ pub struct Stop {
     pub platform: String,
     /// 该站是这趟车的调向站（`extra.dat` S4）；老库没有该列时为 `false`。
     pub is_turn: bool,
+    /// 到达时刻（`HH:MM`）。
     pub arrive: String,
+    /// 发车时刻（`HH:MM`）。
     pub depart: String,
+    /// 停留分钟数。
     pub dwell_min: i64,
+    /// 从始发站算起的累计里程，用于算票价。
     pub km: i64,
+    /// 始发后的第几天（1 起）。
     pub day: i64,
+    /// 到达时刻换算成分钟数（从始发当天 0 点起，跨天已累加）。
     pub arrive_min: i64,
+    /// 发车时刻换算成分钟数。
     pub depart_min: i64,
 }
 
+/// 车次详情：概要 + 全部停站。
 #[derive(Clone, Debug)]
 pub struct TrainDetail {
+    /// 车次概要（与 [`Db::search_trains`] 的一行相同）。
     pub summary: TrainSummary,
+    /// 全部停站，按站序。
     pub stops: Vec<Stop>,
 }
 
+/// 车站时刻表的一行（某趟车经停某个车站）。
 #[derive(Clone, Debug)]
 pub struct StationStop {
     /// 乘车站（同城查询时一屏里可能有多个车站）。
     pub station: String,
+    /// 车次下标（跳详情用）。
     pub train_index: i64,
+    /// `trains.train` 全名（可能带 `/`，如 `Z322/Z323`）。
     pub code: String,
+    /// 该站显示的车次（`xw.dat` 车次变化后）；老库回落为 `code` 的 `/` 前第一段。
+    pub display_train: String,
+    /// 车型名。
     pub kind: String,
+    /// 始发站名。
     pub first: String,
+    /// 终到站名。
     pub last: String,
+    /// 到达时刻（`HH:MM`；始发站与发车时刻相同）。
     pub arrive: String,
+    /// 本站发车时刻（`HH:MM`）。
     pub depart: String,
+    /// 停留分钟数。
     pub dwell_min: i64,
+    /// 这是始发后的第几天（1 起）。
     pub day: i64,
+    /// 本站的累计里程。
     pub km: i64,
+    /// 开行区间首日（`YYYYMMDD`）。
     pub date_from: i64,
+    /// 开行区间末日（`YYYYMMDD`）。
     pub date_to: i64,
     /// `train_rules` 的行号；老数据没有这一列时是 `None`。
     pub rule_index: Option<i64>,
 }
 
+/// 站到站查询的一行（同一趟车的直达区间）。
 #[derive(Clone, Debug)]
 pub struct OdResult {
+    /// 车次下标（跳详情 / 算票价用）。
     pub train_index: i64,
+    /// `trains.train` 全名（可能带 `/`）。
     pub code: String,
+    /// 车型名。
     pub kind: String,
+    /// 始发站名。
     pub first: String,
+    /// 终到站名。
     pub last: String,
+    /// 出发站的发车时刻（`HH:MM`）。
     pub depart: String,
+    /// 出发站发车时刻换算成分钟数。
     pub depart_min: i64,
+    /// 出发站在始发后的第几天（1 起）。
     pub depart_day: i64,
+    /// 出发站的累计里程。
     pub from_km: i64,
+    /// 到达站的到达时刻（`HH:MM`）。
     pub arrive: String,
+    /// 到达站到达时刻换算成分钟数。
     pub arrive_min: i64,
+    /// 到达站在始发后的第几天（1 起）。
     pub arrive_day: i64,
+    /// 到达站的累计里程。
     pub to_km: i64,
     /// 实际出发站（同城查询时是集合中的具体车站）。
     pub from_station: String,
     /// 实际到达站。
     pub to_station: String,
+    /// 开行区间首日（`YYYYMMDD`）。
     pub date_from: i64,
+    /// 开行区间末日（`YYYYMMDD`）。
     pub date_to: i64,
     /// `train_rules` 的行号；老数据没有这一列时是 `None`。
     pub rule_index: Option<i64>,
@@ -192,6 +233,12 @@ impl OdResult {
     }
 }
 
+/// 只读数据库句柄。
+///
+/// 打开时一次性探测老库缺哪几列（`rule_index` / `type_id` / `display_train` /
+/// `platform` / `is_turn` / 票价表），拼成 SQL 片段存起来；之后的查询都直接用，
+/// 不再逐次探测。所有查询在附加表（经由 / 交路 / 同城…）缺失时返回空结果，
+/// 不会因此报错。
 pub struct Db {
     conn: Connection,
     /// 车次列清单：老库没有 `rule_index` / `type_id` 列时换成 `NULL` 占位。
@@ -200,6 +247,8 @@ pub struct Db {
     stop_columns: String,
     /// 车站 / 站站查询里取 `rule_index` 的那一段，同上。
     rule_column: &'static str,
+    /// 车站时刻表的「该站显示车次」：老库没有 `stops.display_train` 时取 `NULL`。
+    stop_display: &'static str,
     /// 库里有没有票价表（`llt build` schema ≥ 6 才有）。
     has_prices: bool,
 }
@@ -238,10 +287,11 @@ impl Db {
 
         // 停站的两个新列是分开加的：`tools/decode_llt.py` 的老库有 `display_train`
         // 但没有 `platform`，所以逐列探测。
+        let has_display_train = has_column(&conn, "stops", "display_train");
         let stop_columns = format!(
             "seq, station, station_index, arrive, depart, dwell_min, km, day, \
              arrive_min, depart_min, {}, {}, {}",
-            if has_column(&conn, "stops", "display_train") {
+            if has_display_train {
                 "display_train"
             } else {
                 "NULL"
@@ -264,10 +314,16 @@ impl Db {
             train_columns,
             stop_columns,
             rule_column,
+            stop_display: if has_display_train {
+                "s.display_train"
+            } else {
+                "NULL"
+            },
             has_prices,
         })
     }
 
+    /// 主表行数（`trains` / `stations` / `stops`）。
     pub fn stats(&self) -> rusqlite::Result<DbStats> {
         Ok(DbStats {
             trains: self
@@ -397,6 +453,7 @@ impl Db {
         })
     }
 
+    /// 某车站的经停列车，按本站发车时间排序。
     pub fn station_board(&self, station: &str) -> rusqlite::Result<Vec<StationStop>> {
         let Some(index) = self.station_index(station)? else {
             return Ok(Vec::new());
@@ -415,12 +472,12 @@ impl Db {
         let sql = format!(
             "SELECT s.station, t.train_index, t.train, t.type, t.first_station, t.last_station,
                     s.arrive, s.depart, s.dwell_min, s.day, s.km, t.date_from, t.date_to,
-                    {}
+                    {}, {}
              FROM stops s
              JOIN trains t ON t.train_index = s.train_index
              WHERE s.station_index IN ({placeholders})
              ORDER BY s.depart, s.depart_min, t.train",
-            self.rule_column
+            self.rule_column, self.stop_display
         );
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(params_from_iter(indices.iter()), |row| {
@@ -428,6 +485,7 @@ impl Db {
                 station: text(row, 0)?,
                 train_index: row.get(1)?,
                 code: text(row, 2)?,
+                display_train: text(row, 14)?,
                 kind: text(row, 3)?,
                 first: text(row, 4)?,
                 last: text(row, 5)?,
@@ -441,7 +499,14 @@ impl Db {
                 rule_index: row.get::<_, Option<i64>>(13)?,
             })
         })?;
-        rows.collect()
+        let mut rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        // 老库没有 `display_train`（或旧数据为空）：用 `/` 前第一段兜底。
+        for row in &mut rows {
+            if row.display_train.is_empty() {
+                row.display_train = row.code.split('/').next().unwrap_or(&row.code).to_owned();
+            }
+        }
+        Ok(rows)
     }
 
     /// 站到站直达查询：找出同一趟车先经停 `from`、后经停 `to` 的所有车次。
@@ -736,6 +801,8 @@ mod tests {
         let board = db.station_board_multi(&[0]).unwrap();
         assert_eq!(board.len(), 1);
         assert_eq!(board[0].rule_index, None);
+        // 老库没有 display_train：车站时刻表回落成车次名第一段。
+        assert_eq!(board[0].display_train, "K54");
         let (od, _) = db.od_search_multi(&[0], &[1], 10).unwrap();
         assert_eq!(od.len(), 1);
         assert_eq!(od[0].rule_index, None);
@@ -790,6 +857,10 @@ mod tests {
         let detail = db.train_detail(7).unwrap();
         assert_eq!(detail.stops[0].display_train, "Z322");
         assert_eq!(detail.stops[0].platform, "");
+        // 车站时刻表也读 display_train，而不是 trains.train 全名。
+        let board = db.station_board("北京").unwrap();
+        assert_eq!(board[0].code, "Z322/Z323");
+        assert_eq!(board[0].display_train, "Z322");
         let _ = std::fs::remove_file(&path);
     }
 
@@ -876,6 +947,22 @@ mod tests {
         let all = db.search_trains("G1", None).unwrap();
         assert!(all.len() > capped.len(), "None should mean no LIMIT");
         assert!(all.windows(2).all(|w| w[0].date_from != 0));
+    }
+
+    #[test]
+    fn station_board_uses_the_station_display_train() {
+        let db = open_fixture();
+        // Z322/Z323 在成都西显示 Z322、到广元起显示 Z323。
+        for (station, shown) in [("成都西", "Z322"), ("广元", "Z323")] {
+            let rows = db.station_board(station).unwrap();
+            let hit = rows
+                .iter()
+                .find(|row| row.code == "Z322/Z323")
+                .unwrap_or_else(|| panic!("{station} 应有 Z322/Z323"));
+            assert_eq!(hit.display_train, shown, "{station}");
+            // 全名仍保留，界面/JSON 可以拿它做悬停或二次查询。
+            assert_eq!(hit.code, "Z322/Z323");
+        }
     }
 
     #[test]

@@ -711,7 +711,7 @@ fn station(args: &StationArgs) -> Result<()> {
     ]);
     for stop in &rows {
         table.push(vec![
-            stop.code.clone(),
+            stop.display_train.clone(),
             stop.kind.clone(),
             stop.arrive.clone(),
             stop.depart.clone(),
@@ -1444,6 +1444,7 @@ fn station_json(stop: &StationStop) -> Value {
         "station": stop.station,
         "train_index": stop.train_index,
         "train": stop.code,
+        "display_train": stop.display_train,
         "type": stop.kind,
         "first_station": stop.first,
         "last_station": stop.last,
@@ -1522,11 +1523,20 @@ mod tests {
         let Some(db) = fixture_db() else {
             return;
         };
-        let err = resolve_train_index(&db, Some("54"), None)
+        // 数据更新会改车次（K54 这类可能不再重号），所以从候选里挑一个
+        // 当前确实匹配到多趟的数字，避免测试跟着数据版本碎。
+        let number = ["54", "9785", "382", "125", "126", "101"]
+            .into_iter()
+            .find(|number| select_trains(&db, number, false).is_ok_and(|trains| trains.len() > 1));
+        let Some(number) = number else {
+            return;
+        };
+        let err = resolve_train_index(&db, Some(number), None)
             .unwrap_err()
             .to_string();
         assert!(err.contains("--index"), "{err}");
-        assert!(err.contains("K54"), "{err}");
+        let first = select_trains(&db, number, false).unwrap();
+        assert!(err.contains(&first[0].code), "{err}");
     }
 
     #[test]
