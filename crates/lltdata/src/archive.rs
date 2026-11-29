@@ -70,6 +70,9 @@ pub struct ShardDir {
 }
 
 impl ShardDir {
+    /// 扫一遍目录，记下「小写文件名 → 真实文件名」。
+    ///
+    /// 数据包在 Windows / Linux / Android 上的大小写不一致，之后一律按不区分大小写取。
     pub fn new(root: impl Into<PathBuf>) -> Result<Self> {
         let root = root.into();
         let entries =
@@ -88,20 +91,24 @@ impl ShardDir {
         Ok(Self { root, names })
     }
 
+    /// 分片所在目录。
     pub fn root(&self) -> &Path {
         &self.root
     }
 
+    /// 目录里有没有这个分片（文件名不区分大小写）。
     pub fn has(&self, name: &str) -> bool {
         self.names.contains_key(&name.to_ascii_lowercase())
     }
 
+    /// 分片的真实路径；目录里没有时返回 `None`（需要报错就用 [`ShardDir::read`]）。
     pub fn path(&self, name: &str) -> Option<PathBuf> {
         self.names
             .get(&name.to_ascii_lowercase())
             .map(|real| self.root.join(real))
     }
 
+    /// 读一个分片的全部字节；缺失时报错并提示用 `-i` 指定输入。
     pub fn read(&self, name: &str) -> Result<Vec<u8>> {
         let path = self.path(name).ok_or_else(|| {
             anyhow::anyhow!(
@@ -120,6 +127,7 @@ impl ShardDir {
         (!text.is_empty()).then(|| text.to_owned())
     }
 
+    /// `names` 里缺了哪些分片；空向量表示齐全（[`unpack`] 用它判完整）。
     pub fn missing(&self, names: &[&str]) -> Vec<String> {
         names
             .iter()

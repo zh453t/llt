@@ -14,6 +14,9 @@
 //!
 //! 附加表（经由 / 交路 / 餐车）见 [`extras`]，旧库缺少它们时相关查询返回空结果。
 
+// 公开项都要有文档：这一层是 GUI / CLI / 数据管线的共同契约，`cargo doc` 应该能直接看。
+#![warn(missing_docs)]
+
 pub mod date;
 pub mod extras;
 pub mod fare;
@@ -43,37 +46,37 @@ fn train_columns(conn: &Connection) -> String {
     )
 }
 
+/// 库里的行数，界面「当前数据」栏显示用。
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DbStats {
+    /// 车次数（同一车次的不同开行区间各算一条）。
     pub trains: i64,
+    /// 车站数。
     pub stations: i64,
+    /// 停站条数。
     pub stops: i64,
 }
 
-/// `20261108` 这样的 8 位数据版本号；位数或月/日不合法时视为无效。
-fn parse_version(value: &str) -> Option<i64> {
-    let value = value.trim();
-    if value.len() != 8 || !value.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    let month: i64 = value[4..6].parse().ok()?;
-    let day: i64 = value[6..8].parse().ok()?;
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
-    value.parse().ok()
-}
-
+/// 车次查询结果的一行（`trains` 表）。
 #[derive(Clone, Debug)]
 pub struct TrainSummary {
+    /// `trains.train_index`（车次详情 / 票价要它）。
     pub index: i64,
+    /// `trains.train` 全名（可能带 `/`，如 `Z322/Z323`）。
     pub code: String,
+    /// 车型名（如「高速动车」「新空调快速」）。
     pub kind: String,
+    /// 始发站名。
     pub first: String,
+    /// 终到站名。
     pub last: String,
+    /// 全程里程。
     pub total_km: i64,
+    /// 全程跑了几天（跨天车为 2 或更多）。
     pub days: i64,
+    /// 开行区间首日（`YYYYMMDD`）。
     pub date_from: i64,
+    /// 开行区间末日（`YYYYMMDD`）。
     pub date_to: i64,
     /// `train_rules` 的行号；老数据没有这一列时是 `None`。
     pub rule_index: Option<i64>,
@@ -81,9 +84,12 @@ pub struct TrainSummary {
     pub type_id: Option<i64>,
 }
 
+/// 一条停站记录（车次详情 / 车站时刻表共用）。
 #[derive(Clone, Debug)]
 pub struct Stop {
+    /// 站序（1 起）。
     pub seq: i64,
+    /// 站名。
     pub station: String,
     /// `s.i` 下标（算票价、跳转用）。
     pub station_index: i64,
@@ -174,9 +180,7 @@ impl OdResult {
     pub fn runs_on(&self, origin_date: i64) -> bool {
         self.date_from <= origin_date && origin_date <= self.date_to
     }
-}
 
-impl OdResult {
     /// 从出发站发车到到达站到达的历时（分钟）。
     pub fn duration_min(&self) -> i64 {
         (self.arrive_min - self.depart_min).max(0)
@@ -294,13 +298,13 @@ impl Db {
     pub fn data_version(&self) -> Option<i64> {
         let from_meta = self
             .meta_value("data_version")
-            .and_then(|value| parse_version(&value));
+            .and_then(|value| date::parse_version(&value));
         from_meta.or_else(|| {
             let pragma: i64 = self
                 .conn
                 .query_row("PRAGMA user_version", [], |row| row.get(0))
                 .ok()?;
-            parse_version(&pragma.to_string())
+            date::parse_version(&pragma.to_string())
         })
     }
 
@@ -368,6 +372,9 @@ impl Db {
         rows.collect()
     }
 
+    /// 站名精确匹配（`stations` 表原文）；没有这个站时返回 `None`。
+    ///
+    /// 需要「同城集合」请用 [`Db::same_city_selection`]。
     pub fn find_station(&self, station: &str) -> rusqlite::Result<Option<String>> {
         self.conn
             .query_row(
@@ -378,7 +385,6 @@ impl Db {
             .optional()
     }
 
-    /// 某车站的经停列车，按本站发车时间排序。
     /// 站名 -> `stations.station_index`（精确匹配）。
     pub fn station_index(&self, station: &str) -> rusqlite::Result<Option<i64>> {
         let mut stmt = self
@@ -521,7 +527,6 @@ impl Db {
         Ok((out, truncated))
     }
 
-    /// 车次详情（含全部停站）。
     /// 整张开行周期表：`rule_index -> (period, mask)`。
     ///
     /// 车站 / 站站查询的每一行都要判「当日开行」，逐行查库太浪费；这里一次读全
@@ -579,6 +584,7 @@ impl Db {
         date::run_state(train.date_from, train.date_to, date, period, mask)
     }
 
+    /// 车次详情（含全部停站）。
     pub fn train_detail(&self, train_index: i64) -> rusqlite::Result<TrainDetail> {
         let summary = self.conn.query_row(
             &format!(

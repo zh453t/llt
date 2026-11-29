@@ -55,14 +55,18 @@ impl Source {
 /// 解析结果：实际路径 + 命中来源。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Located {
+    /// 解析出的数据库路径。
     pub path: PathBuf,
+    /// 这个路径是从哪一条规则命中的。
     pub source: Source,
 }
 
 /// 找不到（或显式路径不存在）时返回的错误，带上尝试过的所有路径。
 #[derive(Debug, Clone)]
 pub struct LocateError {
+    /// 一句话原因（显式路径不存在 / 全部候选都没有）。
     pub message: String,
+    /// 尝试过的路径，按查找顺序；打印错误时一起给出。
     pub searched: Vec<PathBuf>,
 }
 

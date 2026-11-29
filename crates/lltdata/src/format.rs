@@ -62,10 +62,12 @@ pub struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
+    /// 从头开始读一个分片。
     pub fn new(bytes: &'a [u8]) -> Self {
         Self { bytes, offset: 0 }
     }
 
+    /// 还剩多少字节（不足时读操作会报截断）。
     pub fn remaining(&self) -> usize {
         self.bytes.len().saturating_sub(self.offset)
     }
@@ -139,6 +141,7 @@ impl<'a> Reader<'a> {
         Ok(u32::from(slice[0]) * 255 + u32::from(slice[1]))
     }
 
+    /// 跳过 `n` 字节（保留字段 / 不关心的段）。
     pub fn skip(&mut self, n: usize, what: &str) -> Result<()> {
         self.take(n, what).map(|_| ())
     }

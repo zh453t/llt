@@ -35,6 +35,7 @@ use crate::extras::Extras;
 use crate::price::{self, Prices};
 use crate::samecity;
 
+/// SQLite 输出文件名（写在输出目录下）。
 pub const SQLITE_FILE: &str = "llt-timetable.sqlite";
 
 /// `meta.schema_version`，表结构变化时 +1
@@ -72,30 +73,12 @@ pub struct Meta {
 impl Meta {
     /// `20261108` -> `2026-11-08`，格式不对时返回 `None`。
     pub fn data_date(&self) -> Option<String> {
-        let version = self.data_version.as_deref()?;
-        if version.len() != 8 || !version.bytes().all(|byte| byte.is_ascii_digit()) {
-            return None;
-        }
-        let month: u32 = version[4..6].parse().ok()?;
-        let day: u32 = version[6..8].parse().ok()?;
-        if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-            return None;
-        }
-        Some(format!(
-            "{}-{}-{}",
-            &version[0..4],
-            &version[4..6],
-            &version[6..8]
-        ))
+        lltdb::date::parse_version(self.data_version.as_deref()?).map(lltdb::date::date_ymd)
     }
 
     /// 数据版本作为 `PRAGMA user_version` 整数（YYYYMMDD）。
     pub fn data_version_int(&self) -> Option<i64> {
-        let version = self.data_version.as_deref()?;
-        if version.len() != 8 || !version.bytes().all(|byte| byte.is_ascii_digit()) {
-            return None;
-        }
-        version.parse().ok()
+        lltdb::date::parse_version(self.data_version.as_deref()?)
     }
 }
 
@@ -112,7 +95,22 @@ const SAME_CITY_CSV: &str = "same_city.csv";
 const CITY_NODES_CSV: &str = "city_nodes.csv";
 const TELE_ALIASES_CSV: &str = "tele_aliases.csv";
 const PRICES_CSV: &str = "prices.csv";
+/// `--csv` 模式下与 CSV 并排写的元信息文件（内容同 `meta` 表）。
 pub const META_JSON: &str = "meta.json";
+
+/// `--csv` 模式必须存在的文件；缺一个就说明这次构建没写完。
+///
+/// 文件名只在上面的常量里定，[`crate::local`] 检查时直接用这一份，
+/// 改文件名不会漏掉检查。（`dining_cars` / `city_nodes` / `tele_aliases` /
+/// `prices` 只在有数据时才写，不算必须。）
+pub const REQUIRED_CSVS: [&str; 6] = [
+    STATIONS_CSV,
+    TRAINS_CSV,
+    STOPS_CSV,
+    TRAIN_ROUTES_CSV,
+    DUTIES_CSV,
+    SAME_CITY_CSV,
+];
 
 const DDL: &str = "
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);

@@ -33,6 +33,7 @@ pub struct Group {
 }
 
 impl Group {
+    /// 组的 id 是否城市名虚拟节点（`sn.dat` 里没有这个车站，只用名字）。
     pub fn is_city_node(&self) -> bool {
         self.id >= VIRTUAL_BASE
     }
@@ -58,6 +59,7 @@ pub struct SameCity {
 }
 
 impl SameCity {
+    /// 解析整个 `sn.dat`（S1 城市名 / S2 同城组 / S3 电报码别名）。
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         let mut reader = Reader::new(bytes);
 

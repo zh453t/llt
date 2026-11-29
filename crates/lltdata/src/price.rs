@@ -497,11 +497,15 @@ pub fn yuan(tenths: u32) -> String {
 /// `LAYOUT_P` 的一条记录（站对 + 默认两价 + 按车型覆盖）。
 #[derive(Debug, Clone)]
 pub struct PairRecord {
+    /// 站对的一端（`s.i` 下标）。
     pub station_a: u32,
+    /// 站对的另一端（`s.i` 下标）。
     pub station_b: u32,
     /// 记录里的 `n`（含默认两价在内的条目数）。
     pub n: u8,
+    /// 默认两价之一（`p*` 是动车组价）。
     pub price_a: u32,
+    /// 默认两价之二。
     pub price_b: u32,
     /// `(车型, v1, v2)`。
     pub items: Vec<(u32, u32, u32)>,
@@ -510,15 +514,22 @@ pub struct PairRecord {
 /// `LAYOUT_PK` 的一条记录（站对 + 各车型的四组价）。
 #[derive(Debug, Clone)]
 pub struct PkRecord {
+    /// 站对的一端（`s.i` 下标）。
     pub station_a: u32,
+    /// 站对的另一端（`s.i` 下标）。
     pub station_b: u32,
+    /// 每个车型一组价。
     pub items: Vec<PkItem>,
 }
 
+/// `pk*` 里某车型的一组价格。
 #[derive(Debug, Clone)]
 pub struct PkItem {
+    /// 车型 id（`t.i` 头里的第 1 字节）。
     pub type_id: u32,
+    /// 位掩码：1=硬座 2=软座 4=硬卧 8=软卧，`values` 按位序存放。
     pub flag: u8,
+    /// 价格（单位「角」，顺序与 `flag` 一致）。
     pub values: Vec<u32>,
 }
 
@@ -527,7 +538,9 @@ pub struct PkItem {
 pub struct Prices {
     /// `p0`–`p4`（动车组两价），按分片顺序。
     pub p: Vec<Vec<PairRecord>>,
+    /// `rwp`（卧铺两价）。
     pub rwp: Vec<PairRecord>,
+    /// `dwp`（动车组卧铺两价）。
     pub dwp: Vec<PairRecord>,
     /// `pk0`–`pk9`（特殊站对覆盖），按分片顺序。
     pub pk: Vec<Vec<PkRecord>>,

@@ -108,10 +108,12 @@ impl Extra {
             .is_some_and(|stations| stations.contains(&station_index))
     }
 
+    /// `extra.dat` S4 里的调向车次数。
     pub fn turn_train_count(&self) -> usize {
         self.turns.len()
     }
 
+    /// `extra.dat` S4 里的调向站条数（同一条记录里多个站分别计数）。
     pub fn turn_station_count(&self) -> usize {
         self.turns.values().map(Vec::len).sum()
     }

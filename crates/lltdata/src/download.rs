@@ -12,9 +12,11 @@ use crate::progress::Progress;
 /// 下载结果中除文件本身之外还有用的信息（下载时间写进 sqlite 的 meta 表）。
 #[derive(Debug, Default)]
 pub struct DownloadInfo {
+    /// 下载到的字节数。
     pub bytes: u64,
     /// 服务器上的文件时间（HTTP `Last-Modified`），通常就是数据包的发布时间。
     pub last_modified: Option<String>,
+    /// HTTP `ETag`，原样写进 `meta` 表，方便对照镜像。
     pub etag: Option<String>,
 }
 

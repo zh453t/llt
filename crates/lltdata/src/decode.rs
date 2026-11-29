@@ -27,26 +27,35 @@ use crate::xw;
 /// 一趟车的全部信息。
 #[derive(Debug)]
 pub struct Train {
+    /// 车次下标（`t.i` 的行号），后来写入 `trains.train_index`。
     pub index: u32,
+    /// 车次名全名（`t.i` 原文，可能带 `/`，如 `Z322/Z323`）。
     pub code: String,
+    /// 车次号（去掉可选前缀，如 `G1` -> `1`），模糊搜索用。
     pub train_no: String,
     /// 车型 id（`t.i` 头里的第 1 字节）：票价公式用它分空调/非空调、快速/普快。
     pub type_id: u8,
+    /// 车型名（如「高速动车」「新空调快速」）。
     pub kind: String,
+    /// 开行区间首日（`YYYYMMDD`）。
     pub date_from: u32,
+    /// 开行区间末日（`YYYYMMDD`）。
     pub date_to: u32,
     /// `t.rule` 的行号（0 起）：开行周期的「周期 + 掩码」。
     ///
     /// `(rule_index, date_from)` 两个数就能推出每一天开不开行，见
     /// `docs/llt-format-reverse-engineering.md` §12。
     pub rule_index: u32,
+    /// 停站列表，按站序排列。
     pub stops: Vec<Stop>,
 }
 
 /// 一条停站记录（时间已按跨天累加）。
 #[derive(Debug)]
 pub struct Stop {
+    /// 车站下标（`s.i` 的行号）。
     pub station_index: u32,
+    /// 站名（按 `s.i` 解出）。
     pub station: String,
     /// 这一站显示的车次号（`xw.dat` 的车次变化；无分段时是 `t.i` 车次名的第一段）。
     pub display_train: String,
@@ -54,21 +63,30 @@ pub struct Stop {
     pub platform: String,
     /// 该站是否为这趟车的调向站（`extra.dat` S4）。
     pub is_turn: bool,
+    /// 从始发站算起的累计里程。
     pub km: u32,
+    /// 到达时刻（`HH:MM`，始发站等于发车时刻）。
     pub arrive: String,
+    /// 发车时刻（`HH:MM`）。
     pub depart: String,
+    /// 停留分钟数。
     pub dwell: u8,
+    /// 这是始发后的第几天（1 起），夜间车跨天时大于 1。
     pub day: u32,
+    /// 到达时刻换算成「始发当天 0 点起的分钟数」，跨天已累加。
     pub arrive_min: u32,
+    /// 发车时刻换算成「始发当天 0 点起的分钟数」。
     pub depart_min: u32,
 }
 
 /// 解析后的完整数据集。
 #[derive(Debug)]
 pub struct Dataset {
+    /// 站表（`s.i` 原文顺序），下标即 `station_index`。
     pub stations: Vec<String>,
     /// `t.i` 的车次号，下标即 `train_index`。
     pub train_codes: Vec<String>,
+    /// 解出的全部车次（已按 [`Train::index`] 排序）。
     pub trains: Vec<Train>,
     /// 与 `stations` 等长：`sN.dat` 里该站的车次数。
     pub station_train_counts: Vec<usize>,
@@ -77,6 +95,7 @@ pub struct Dataset {
 }
 
 impl Dataset {
+    /// 全部停站条数（写库进度的分母）。
     pub fn stop_count(&self) -> usize {
         self.trains.iter().map(|train| train.stops.len()).sum()
     }

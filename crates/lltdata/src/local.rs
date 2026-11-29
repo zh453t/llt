@@ -6,17 +6,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OpenFlags};
 
-use crate::export::META_JSON;
-
-/// `--csv` 模式必须存在的文件。
-const CSV_FILES: [&str; 6] = [
-    "stations.csv",
-    "trains.csv",
-    "stops.csv",
-    "train_routes.csv",
-    "duties.csv",
-    "same_city.csv",
-];
+use crate::export::{META_JSON, REQUIRED_CSVS};
 
 /// 当前版本写入的全部表；缺任何一张都说明库是旧工具建的或没写完。
 pub const REQUIRED_TABLES: [&str; 15] = [
@@ -37,7 +27,7 @@ pub const REQUIRED_TABLES: [&str; 15] = [
     "tele_aliases",
 ];
 
-/// 与 [`resolve`] 相同，但不存在时返回 `None`。
+/// 与 [`lltdb::path::find_optional`] 相同，但只返回路径（不存在时 `None`）。
 pub fn find(explicit: Option<&Path>, strict: bool) -> Option<PathBuf> {
     lltdb::path::find_optional(explicit, strict).map(|located| located.path)
 }
@@ -45,11 +35,15 @@ pub fn find(explicit: Option<&Path>, strict: bool) -> Option<PathBuf> {
 /// 本地库的状态。
 #[derive(Debug, Clone, Default)]
 pub struct LocalState {
+    /// 库文件（或 `meta.json`）的路径。
     pub path: PathBuf,
     /// `meta.data_version`，缺失时回退到 `PRAGMA user_version`。
     pub data_version: Option<String>,
+    /// `meta.schema_version`；与 [`crate::export::SCHEMA_VERSION`] 不一致时需要重建。
     pub schema_version: Option<i64>,
+    /// `meta.generator`（生成工具与版本，如 `llt 0.1.0`）。
     pub generator: Option<String>,
+    /// `meta.built_at`，生成时间（RFC3339，UTC）。
     pub built_at: Option<String>,
     /// 上次构建时线上声明的 APK 版本。
     pub remote_app_version: Option<String>,
@@ -87,7 +81,7 @@ impl LocalState {
             remote_app_version: field("remote_app_version"),
             problems: Vec::new(),
         };
-        let missing: Vec<&str> = CSV_FILES
+        let missing: Vec<&str> = REQUIRED_CSVS
             .iter()
             .copied()
             .filter(|name| !dir.join(name).is_file())

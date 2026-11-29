@@ -21,15 +21,18 @@
 
 use rusqlite::OptionalExtension;
 
-use crate::{Db, int, text};
+use crate::{Db, has_column, int, text};
 
 /// 经由上的一个点。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ViaPoint {
+    /// 站序（1 起）。
     pub seq: i64,
+    /// 站名。
     pub station: String,
     /// 所在线路名；跨线时用 `/` 合并（如 `京哈线/皇姑屯线`）。
     pub line: String,
+    /// 从始发站算起的累计里程。
     pub km: i64,
     /// 站名是否在 `stations` 表里，也就是能否用 `query station` 查到。
     /// `false` 的多半是线路所 / 信号所（名字常以「所」结尾）或未收录的货运站。
@@ -43,6 +46,7 @@ pub struct ViaPoint {
 pub struct SameCityStation {
     /// 车站下标；城市名节点的 head 为 `None`。
     pub station_index: Option<i64>,
+    /// 站名。
     pub station: String,
     /// 是否是组的 gid 本身（App 查询时会被插到首位）。
     pub is_group_head: bool,
@@ -54,6 +58,7 @@ pub type StationSelection = (String, Vec<(i64, String)>);
 /// 一个同城组（`sn.dat` S2）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SameCityGroup {
+    /// `sn.dat` 里的组 id（车站下标或城市名虚拟 id）。
     pub group_id: i64,
     /// 组名：车站名，或城市名（`is_city_node` 为真时）。
     pub group_name: String,
@@ -66,6 +71,7 @@ pub struct SameCityGroup {
 /// 交路（车底周转交路）里的一段车次。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DutySegment {
+    /// 段的序号（1 起，与 `duty_segments.seq` 一致）。
     pub seq: i64,
     /// 原始写法，如 `G1806/7`。
     pub label: String,
@@ -78,8 +84,11 @@ pub struct DutySegment {
 /// 一条交路记录：同一组车次在某个日期区间内由同一个车底担当。
 #[derive(Clone, Debug)]
 pub struct Duty {
+    /// 交路 id（`duties.duty_id`）。
     pub id: i64,
+    /// 交路有效期首日（`YYYYMMDD`）。
     pub start_date: i64,
+    /// 交路有效期末日（`YYYYMMDD`）。
     pub end_date: i64,
     /// 担当企业（如 `上局上海段`）。
     pub company: String,
@@ -87,6 +96,7 @@ pub struct Duty {
     pub formation: String,
     /// 原始交路串（如 `G1806/7#G82/79#G32#G1`）。
     pub chain: String,
+    /// 拆好的各段，`current` 标出本车次在哪一段。
     pub segments: Vec<DutySegment>,
 }
 
@@ -100,12 +110,16 @@ impl Duty {
 /// 餐车记录。
 #[derive(Clone, Debug)]
 pub struct DiningCar {
+    /// 有效期首日（`YYYYMMDD`）。
     pub start_date: i64,
+    /// 有效期末日（`YYYYMMDD`）。
     pub end_date: i64,
+    /// 餐车车厢位（如 `10`、`餐车`）。
     pub coach: String,
 }
 
 impl DiningCar {
+    /// 该餐车记录在 `date`（YYYYMMDD）是否有效。
     pub fn runs_on(&self, date: i64) -> bool {
         self.start_date <= date && date <= self.end_date
     }
@@ -113,17 +127,6 @@ impl DiningCar {
 
 impl Db {
     /// 表是否存在；旧库缺少附加表时返回 `false`。
-    fn has_column(&self, table: &str, column: &str) -> bool {
-        let sql = format!("PRAGMA table_info({table})");
-        let Ok(mut stmt) = self.conn.prepare(&sql) else {
-            return false;
-        };
-        let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(1)) else {
-            return false;
-        };
-        rows.flatten().any(|name| name == column)
-    }
-
     fn has_table(&self, name: &str) -> bool {
         self.conn
             .query_row(
@@ -143,7 +146,7 @@ impl Db {
             return Ok(Vec::new());
         }
         // 早期版本没有 is_station / station_index 两列，缺列时按 0 / NULL 处理。
-        let annotated = self.has_column("train_routes", "is_station");
+        let annotated = has_column(&self.conn, "train_routes", "is_station");
         let sql = if annotated {
             "SELECT seq, station, line, km, is_station, station_index FROM train_routes
              WHERE train_index = ?1 ORDER BY seq"

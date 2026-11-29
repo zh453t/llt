@@ -18,21 +18,29 @@ use crate::Db;
 /// 一趟车某两个站之间的票价查询。
 #[derive(Clone, Copy, Debug)]
 pub struct FareQuery {
+    /// 车次下标（`trains.train_index`），票价按车次车型 + 里程算。
     pub train_index: i64,
-    /// 出发站 / 到达站的 `station_index`（`s.i` 下标）。
+    /// 出发站的 `station_index`（`s.i` 下标）。
     pub from_station: i64,
+    /// 到达站的 `station_index`。
     pub to_station: i64,
 }
 
 /// 票价来源：普通票价表第几档，或命中的 `pk*` 分片。
 #[derive(Clone, Debug, PartialEq)]
 pub enum FareSource {
+    /// 普通票价表里的第 `row` 档（`km_from`–`km_to`）。
     Normal {
+        /// 档次下标（0 起）。
         row: usize,
+        /// 该档里程下限。
         km_from: i64,
+        /// 该档里程上限。
         km_to: i64,
     },
+    /// 命中的特殊站对分片名（如 `pk3`）。
     Pk {
+        /// 分片名。
         file: String,
     },
 }
@@ -40,8 +48,11 @@ pub enum FareSource {
 /// 一段区间的票价（单位「角」）。
 #[derive(Clone, Debug)]
 pub struct Fare {
+    /// 价从哪来（普通票价表还是 `pk*`）。
     pub source: FareSource,
+    /// 硬座价；没有该席别时 `None`。
     pub hard: Option<i64>,
+    /// 软座价。
     pub soft: Option<i64>,
     /// 硬卧：普通票价表是「上/中/下」，`pk*` 是「下/中/上」。
     pub hard_sleepers: Vec<i64>,
@@ -54,8 +65,11 @@ pub struct Fare {
 /// 一条「两价」记录：默认两价 + 按车型的覆盖值。
 #[derive(Clone, Debug)]
 pub struct PairFare {
+    /// 分片名（`p0`–`p4` / `rwp` / `dwp`）。
     pub file: String,
+    /// 默认两价之一（`p*` 是动车组价）。
     pub price_a: i64,
+    /// 默认两价之二。
     pub price_b: i64,
     /// `(车型, v2, v1)`：与 `tools/decode_price.py --pair` 的打印顺序一致。
     pub overrides: Vec<(i64, i64, i64)>,
@@ -71,16 +85,23 @@ pub struct PricePair {
     pub pk: Vec<PkGroup>,
 }
 
+/// `pk*` 里一个分片的车型价。
 #[derive(Clone, Debug)]
 pub struct PkGroup {
+    /// 分片名（`pk0`–`pk9`）。
     pub file: String,
+    /// 该分片里各车型的一组价。
     pub items: Vec<PkPrice>,
 }
 
+/// 某车型在 `pk*` 里的一组价格。
 #[derive(Clone, Debug)]
 pub struct PkPrice {
+    /// 车型 id（`t.i` 头里的第 1 字节）。
     pub type_id: i64,
+    /// 位掩码：1=硬座 2=软座 4=硬卧 8=软卧。
     pub flag: i64,
+    /// 价格（单位「角」，顺序与 `flag` 一致）。
     pub values: Vec<i64>,
 }
 

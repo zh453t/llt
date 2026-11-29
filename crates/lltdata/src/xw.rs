@@ -24,7 +24,9 @@ use crate::format::Reader;
 /// 一个切换点：从 `km` 起显示车次名的第 `name` 段（0 起）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Segment {
+    /// 从此里程起切换。
     pub km: u32,
+    /// 显示车次名的第几段（0 起，按 `/` 切分）。
     pub name: u8,
 }
 
@@ -67,10 +69,12 @@ impl Changes {
         })
     }
 
+    /// 有记录的车次数（含分段为空的）。
     pub fn record_count(&self) -> usize {
         self.records.len()
     }
 
+    /// 切换点总数。
     pub fn segment_count(&self) -> usize {
         self.segment_count
     }

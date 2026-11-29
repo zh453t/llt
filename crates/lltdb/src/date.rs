@@ -72,6 +72,20 @@ pub fn run_state(date_from: i64, date_to: i64, date: i64, period: i64, mask: i64
     RunState::Running
 }
 
+/// 8 位数据版本号（`20261108`）→ 整数；位数或月/日不合法时 `None`。
+///
+/// 数据包里的 `ver.txt`、库里的 `meta.data_version` / `PRAGMA user_version`、
+/// 线上 `android.ver` 的 `data` 字段都是这个写法：解析口径只这一份，
+/// 否则「是否需要更新」在 CLI 与界面之间会不一致。
+pub fn parse_version(text: &str) -> Option<i64> {
+    let text = text.trim();
+    if text.len() != 8 || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let value: i64 = text.parse().ok()?;
+    to_date(value).map(|_| value)
+}
+
 /// 两个 `YYYYMMDD` 之间的天数差（`to - from`）。
 pub fn days_between(from: i64, to: i64) -> i64 {
     match (to_date(from), to_date(to)) {

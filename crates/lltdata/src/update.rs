@@ -93,8 +93,8 @@ impl RemoteVersion {
     pub fn data_is_newer_than(&self, local: Option<&str>) -> Option<bool> {
         let remote = self.data_version.as_deref()?;
         let local = local?;
-        let remote = version_number(remote)?;
-        let local = version_number(local)?;
+        let remote = lltdb::date::parse_version(remote)?;
+        let local = lltdb::date::parse_version(local)?;
         Some(remote > local)
     }
 }
@@ -121,15 +121,6 @@ pub fn fetch(url: &str, timeout: Duration) -> Result<RemoteVersion> {
         .read_to_string()
         .with_context(|| format!("读取版本接口失败：{url}"))?;
     RemoteVersion::parse(&body, url)
-}
-
-/// `"20261108"` -> `Some(20261108)`；非 8 位数字返回 `None`。
-pub fn version_number(text: &str) -> Option<i64> {
-    let text = text.trim();
-    if text.len() != 8 || !text.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    text.parse().ok()
 }
 
 fn urls(value: Option<&Value>) -> Vec<String> {

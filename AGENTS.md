@@ -45,6 +45,10 @@ cargo build --workspace --release   # -> target\release\llt.exe、llt-gui.exe
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings   # 目前是干净的，提交前跑一遍
 
+# 文档：lltdb / lltdata 开了 #![warn(missing_docs)]，公开项缺注释会在这里报
+cargo doc -p lltdb -p lltdata --no-deps      # 加 --open 直接看
+cargo doc --workspace --no-deps              # 应该零警告
+
 # CLI
 cargo run -p llt -- check
 cargo run -p llt -- build

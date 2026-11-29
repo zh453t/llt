@@ -22,16 +22,20 @@ use crate::xw::Changes;
 /// 一趟车的经由。
 #[derive(Debug)]
 pub struct TrainVia {
+    /// 车次下标（`t.i` 行号）。
     pub train_index: usize,
+    /// 经由点，按站序排列。
     pub points: Vec<ViaPoint>,
 }
 
 /// 交路里的一段与实际车次的对应关系（构建时解析，查询时不必再做字符串匹配）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DutyTrain {
+    /// 交路 id（写库后为 `duties.duty_id`）。
     pub duty_id: usize,
     /// 交路里的第几段（1 起）。
     pub seq: usize,
+    /// 该段解析到的车次下标（`t.i` 行号）。
     pub train_index: usize,
 }
 
@@ -40,15 +44,20 @@ pub struct DutyTrain {
 /// 来自 `t.rule`，第 `k` 行对应车次头里的 `ruleIndex = k`；周期为 1 时恒开行。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RunRule {
+    /// 周期（几天一轮）；`1` 表示区间内天天开行。
     pub period: i64,
+    /// 周期掩码：第 `k` 位为 1 表示一轮里的第 `k` 天开行。
     pub mask: i64,
 }
 
 /// 与主表一起写进 SQLite 的附加数据。
 #[derive(Debug, Default)]
 pub struct Extras {
+    /// 线路表与每趟车的经由（`routes.dat` + `sp.dat`）。
     pub routes: Option<Routes>,
+    /// 交路与餐车（`jlb.dat`）。
     pub duties: Option<Duties>,
+    /// 每趟车展开后的经由（写 `train_routes` 表）。
     pub vias: Vec<TrainVia>,
     /// 交路段 -> `train_index`。
     pub duty_trains: Vec<DutyTrain>,
@@ -68,6 +77,7 @@ pub struct Extras {
     pub extra: Option<Extra>,
     /// `p*` / `pk*` / `rwp` / `dwp` 票价分片（普通票价表是内置常量，总在）。
     pub prices: Prices,
+    /// 读取 / 解析过程中值得告诉用户的提示（缺文件、布局漂移等）。
     pub notes: Vec<String>,
 }
 
@@ -192,10 +202,12 @@ impl Extras {
         }
     }
 
+    /// 同城组数（`sn.dat` S2）。
     pub fn same_city_group_count(&self) -> usize {
         self.same_city.as_ref().map_or(0, |sn| sn.groups.len())
     }
 
+    /// 电报码别名条数（`sn.dat` S3）。
     pub fn tele_alias_count(&self) -> usize {
         self.same_city.as_ref().map_or(0, |sn| sn.aliases.len())
     }
@@ -218,6 +230,7 @@ impl Extras {
         self.station_index.get(name).copied()
     }
 
+    /// 经由点总数（所有车次合计）。
     pub fn route_point_count(&self) -> usize {
         self.vias.iter().map(|via| via.points.len()).sum()
     }
@@ -231,10 +244,12 @@ impl Extras {
             .count()
     }
 
+    /// 交路条数（`jlb.dat` S1）。
     pub fn duty_count(&self) -> usize {
         self.duties.as_ref().map_or(0, |duties| duties.items.len())
     }
 
+    /// 餐车记录数（`jlb.dat` S2，已去重）。
     pub fn dining_count(&self) -> usize {
         self.duties.as_ref().map_or(0, |duties| duties.dining.len())
     }

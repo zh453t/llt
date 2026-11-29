@@ -54,10 +54,12 @@ impl Platforms {
             .filter(|text| !text.is_empty())
     }
 
+    /// 站台记录条数（`(车次, 车站)` 组合数，与停站条数不完全相同）。
     pub fn len(&self) -> usize {
         self.map.len()
     }
 
+    /// 没有任何站台记录。
     pub fn is_empty(&self) -> bool {
         self.map.is_empty()
     }

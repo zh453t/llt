@@ -26,39 +26,53 @@ use crate::format::Reader;
 /// 线路上的一个节点。
 #[derive(Debug, Clone)]
 pub struct LineItem {
+    /// 站名。
     pub station: String,
+    /// 电报码（线路表自己的写法，可能为空）。
     pub tele_code: String,
+    /// 节点标记（`sn.dat` 的同类标记，暂时不用）。
     pub flag: i64,
+    /// 从线路起点算起的累计里程。
     pub km: i64,
 }
 
 /// 一条线路。
 #[derive(Debug, Clone)]
 pub struct Line {
+    /// 线路编号（`routes.dat` 的 `line_code`）。
     pub code: i64,
+    /// 线路名（如「京哈线」）。
     pub name: String,
+    /// 线路上的节点（按顺序）。
     pub items: Vec<LineItem>,
 }
 
 /// 车次经由表里的一条记录。
 #[derive(Debug, Clone)]
 pub struct TrainRoute {
+    /// 终点站（最后一个经由点的后继，取它才是展开的最后一段）。
     pub end_station: String,
+    /// 经由节点，按顺序排列。
     pub points: Vec<RoutePoint>,
 }
 
 /// 车次经由的一个节点：站名 + 所在线路。
 #[derive(Debug, Clone)]
 pub struct RoutePoint {
+    /// 站名。
     pub station: String,
+    /// 所在线路编号（指向 [`Routes`] 里的线路）。
     pub line_code: i64,
 }
 
 /// 展开后的经由点（站名、线路名、累计里程），即 App「经由」页的一行。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ViaPoint {
+    /// 站名；跨线时带「/」合并了重复出现的同站。
     pub station: String,
+    /// 所在线路名（跨线时为 `京哈线/皇姑屯线` 这种写法）。
     pub line: String,
+    /// 累计里程。
     pub km: i64,
 }
 
@@ -70,6 +84,7 @@ pub struct Routes {
 }
 
 impl Routes {
+    /// 解析整个 `routes.dat`。
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         let mut reader = Reader::new(bytes);
 
@@ -118,18 +133,22 @@ impl Routes {
         Ok(Self { lines, trains })
     }
 
+    /// 线路数（`code = 0` 的占位行不算）。
     pub fn line_count(&self) -> usize {
         self.lines.len()
     }
 
+    /// 有经由的车次数。
     pub fn route_count(&self) -> usize {
         self.trains.len()
     }
 
+    /// 全部线路（顺序不定，写库时由调用方排序）。
     pub fn lines(&self) -> impl Iterator<Item = &Line> {
         self.lines.values()
     }
 
+    /// 这个内部编号有没有经由数据。
     pub fn has_route(&self, key: &str) -> bool {
         self.trains.contains_key(key)
     }

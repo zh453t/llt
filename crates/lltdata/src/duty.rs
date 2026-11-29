@@ -32,28 +32,39 @@ pub struct Segment {
 /// 一条交路记录。
 #[derive(Debug, Clone)]
 pub struct Duty {
+    /// 交路有效期首日（`YYYYMMDD`）。
     pub start_date: i64,
+    /// 交路有效期末日（`YYYYMMDD`）。
     pub end_date: i64,
+    /// 担当企业 / 客运段（`extra.dat` S1 的企业名）。
     pub company: String,
+    /// 编组 / 车型，如 `CR400BF-S型重联`。
     pub formation: String,
     /// 原始交路串，如 `DJ5904#G549#G748#G1049`。
     pub chain: String,
+    /// 拆好的各段（[`split_chain`]）。
     pub segments: Vec<Segment>,
 }
 
 /// 一条餐车记录。
 #[derive(Debug, Clone)]
 pub struct DiningCar {
+    /// 车次下标（`t.i` 行号）。
     pub train_index: i64,
+    /// 餐车有效期首日（`YYYYMMDD`）。
     pub start_date: i64,
+    /// 餐车有效期末日（`YYYYMMDD`）。
     pub end_date: i64,
+    /// 餐车车厢位（如 `10`、`餐车`）。
     pub coach: String,
 }
 
 /// 解析后的 `jlb.dat`。
 #[derive(Debug, Clone, Default)]
 pub struct Duties {
+    /// 全部交路。
     pub items: Vec<Duty>,
+    /// 全部餐车记录（已按内容去重）。
     pub dining: Vec<DiningCar>,
 }
 

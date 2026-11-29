@@ -62,15 +62,25 @@ impl Options {
 /// 主表与附加信息的规模，界面「当前数据」栏用它，比读数据库快得多。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Stats {
+    /// 车站数（`stations` 表）。
     pub stations: usize,
+    /// 车次数（`trains` 表，同一车次的不同开行区间各算一条）。
     pub trains: usize,
+    /// 停站条数（`stops` 表）。
     pub stops: usize,
+    /// 有经由的车次数。
     pub vias: usize,
+    /// 经由点总数。
     pub via_points: usize,
+    /// 交路条数。
     pub duties: usize,
+    /// 餐车记录数。
     pub dining: usize,
+    /// 同城组数。
     pub same_city_groups: usize,
+    /// 同城组成员条数。
     pub same_city_stations: usize,
+    /// 电报码别名数（`sn.dat` 里与站名不同的写法）。
     pub tele_aliases: usize,
     /// 有站台信息的停站条数（`plat.dat`）。
     pub platform_stops: usize,
@@ -97,6 +107,7 @@ pub struct Report {
     pub data_version: Option<String>,
     /// 有值表示**没有重建**：已是最新 / 本地更新，内容是人话。
     pub skipped: Option<String>,
+    /// 按表统计的规模，界面「当前数据」栏显示用。
     pub stats: Stats,
     /// 没有致命影响、但值得告诉用户的提示（缺经由、版本与接口声明不一致等）。
     pub notes: Vec<String>,
