@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use eframe::egui::epaint::MarginF32;
-use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, Ui};
+use eframe::egui::{self, Align, Color32, Key, Layout, Modifiers, RichText, Sense, Ui};
 use egui_extras::{Column, DatePickerButton, TableBuilder};
 use jiff::civil::Date;
 
@@ -261,6 +261,9 @@ pub struct LltApp {
     od_message: Option<String>,
 
     selected: Option<i64>,
+    /// 结果表的键盘光标：上下键 / Home / End / PageUp / PageDown / 点行都会动它，
+    /// `Enter` 打开它指向的车次。和 `selected`（已打开详情的那一趟）分开。
+    table_cursor: TableCursor,
     detail: Option<TrainDetail>,
     extras: TrainExtras,
     /// 经由列表是否只看车站（记住用户选择，切换车次时不重置）。
@@ -401,6 +404,7 @@ impl LltApp {
             od_truncated: false,
             od_message: None,
             selected: None,
+            table_cursor: TableCursor::default(),
             detail: None,
             extras: TrainExtras::default(),
             via_stations_only: settings.detail.via_stations_only,
@@ -745,6 +749,7 @@ impl LltApp {
         };
         self.error = error;
         self.train_results = results;
+        self.table_cursor = TableCursor::at(self.train_results.len());
     }
 
     fn refresh_station(&mut self) {
@@ -838,6 +843,7 @@ impl LltApp {
             }
         }
         self.station_board = board;
+        self.table_cursor = TableCursor::at(self.station_board.len());
         if let Some(err) = error {
             self.error = Some(err);
         }
@@ -934,6 +940,7 @@ impl LltApp {
         match db.od_search_multi(&from_indices, &to_indices, OD_RESULT_LIMIT) {
             Ok((rows, truncated)) => {
                 self.od_results = rows;
+                self.table_cursor = TableCursor::at(self.od_results.len());
                 self.od_truncated = truncated;
                 if self.od_results.is_empty() {
                     self.od_message =
@@ -945,10 +952,9 @@ impl LltApp {
     }
 
     fn select_train(&mut self, index: i64) {
-        // 换车次时把日历拨回查询日期那一月，顺手关掉弹窗。
+        // 换车次时把日历拨回查询日期那一月；已经打开的经由 / 开行计划不关，
+        // 内容跟着新选中的车次走（详情与 extras 在本函数末尾整体替换）。
         self.plan_month = 0;
-        self.plan_page_open = false;
-        self.plan_page_size = None;
         if let Some(detail) = &self.detail {
             if detail.summary.index == index {
                 self.selected = Some(index);
@@ -957,9 +963,6 @@ impl LltApp {
             // 记住上一个车次，详情标题旁给一条回头路「← G105」。
             self.train_back = Some((detail.summary.index, detail.summary.code.clone()));
         }
-        self.via_page_open = false;
-        self.via_page_size = None;
-        self.via_side_open = false;
         self.error = None;
         // 新页面从头开始：详情里的滚动区按 `detail_gen` 换 id，上一趟车的滚动位置不继承。
         self.detail_gen = self.detail_gen.wrapping_add(1);
@@ -982,10 +985,38 @@ impl LltApp {
         if let Some(err) = error {
             self.error = Some(err);
         }
+        // 新车上没有经由 / 开行计划数据时，开着的窗口没有内容可替换，只能收起。
+        if extras.via.is_empty() {
+            self.via_page_open = false;
+            self.via_page_size = None;
+            self.via_side_open = false;
+        }
         if let Some(detail) = detail {
             self.selected = Some(index);
             self.detail = Some(detail);
             self.extras = extras;
+        }
+    }
+
+    /// 切标签页：更新当前页、键盘光标与输入框焦点（点击标签页和 ←/→ 共用）。
+    ///
+    /// `focus_input = false` 给键盘切页用：不把焦点吸到搜索框，
+    /// 这样连续按 ←/→ 能一路翻页，接着按 ↑/↓ 也是表格在响应。
+    fn switch_tab(&mut self, tab: Tab, focus_input: bool) {
+        self.tab = tab;
+        self.table_cursor = TableCursor::at(self.row_count_of(tab));
+        if focus_input {
+            self.focus_request = Some(self.focus_field(tab));
+        }
+    }
+
+    /// 某个标签页当前有多少行（切页时给键盘光标用）。
+    fn row_count_of(&self, tab: Tab) -> usize {
+        match tab {
+            Tab::Od => self.od_results.len(),
+            Tab::Train => self.train_results.len(),
+            Tab::Station => self.station_board.len(),
+            Tab::Data => 0,
         }
     }
 
@@ -1074,7 +1105,7 @@ impl LltApp {
                     .clicked()
                 {
                     // 点标签页（含重复点当前页）就把焦点交回该页的输入框。
-                    self.focus_request = Some(self.focus_field(tab));
+                    self.switch_tab(tab, true);
                 }
             }
             if self.tab != entered && self.tab == Tab::Data {
@@ -1104,8 +1135,7 @@ impl LltApp {
                 );
                 let width = column.available_width();
                 if column.add_sized([width, height], button).clicked() {
-                    self.tab = *tab;
-                    self.focus_request = Some(self.focus_field(*tab));
+                    self.switch_tab(*tab, true);
                 }
             }
         });
@@ -1305,12 +1335,12 @@ impl LltApp {
         if !bar {
             show_counts(ui, None, running_count, rows.len() - running_count);
         }
-        let selected = self.selected;
         let clicked = Self::train_rows_table(
             ui,
             &rows,
             running_count,
-            selected,
+            &mut self.table_cursor,
+            self.via_page_open || self.plan_page_open,
             "train_results",
             self.train_columns.as_deref(),
         );
@@ -1320,11 +1350,13 @@ impl LltApp {
     }
 
     /// 车次结果表。列同上，`custom = None` 时按宽度自动挑。
+    #[allow(clippy::too_many_arguments)]
     fn train_rows_table(
         ui: &mut Ui,
         rows: &[&TrainSummary],
         running_count: usize,
-        selected: Option<i64>,
+        cursor: &mut TableCursor,
+        through_modal: bool,
         salt: &str,
         custom: Option<&[columns::TrainColumn]>,
     ) -> Option<i64> {
@@ -1339,9 +1371,10 @@ impl LltApp {
             ResultRows {
                 count: rows.len(),
                 running: running_count,
-                selected,
                 id: &|index| rows[index].index,
             },
+            cursor,
+            through_modal,
             |row, column, index| {
                 let train = rows[index];
                 let running = index < running_count;
@@ -1554,13 +1587,13 @@ impl LltApp {
         if !bar {
             show_counts(ui, None, running_count, rows.len() - running_count);
         }
-        let selected = self.selected;
         let show_station = self.station_selected.len() > 1;
         let clicked = Self::station_rows_table(
             ui,
             &rows,
             running_count,
-            selected,
+            &mut self.table_cursor,
+            self.via_page_open || self.plan_page_open,
             "station_board",
             show_station,
             self.station_columns.as_deref(),
@@ -1570,11 +1603,13 @@ impl LltApp {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn station_rows_table(
         ui: &mut Ui,
         rows: &[&StationStop],
         running_count: usize,
-        selected: Option<i64>,
+        cursor: &mut TableCursor,
+        through_modal: bool,
         salt: &str,
         show_station: bool,
         custom: Option<&[columns::StationColumn]>,
@@ -1595,9 +1630,10 @@ impl LltApp {
             ResultRows {
                 count: rows.len(),
                 running: running_count,
-                selected,
                 id: &|index| rows[index].train_index,
             },
+            cursor,
+            through_modal,
             |row, column, index| {
                 let stop = rows[index];
                 let running = index < running_count;
@@ -1867,12 +1903,12 @@ impl LltApp {
             }
             show_counts(ui, Some(count), running_count, rows.len() - running_count);
         }
-        let selected = self.selected;
         let clicked = Self::od_rows_table(
             ui,
             &rows,
             running_count,
-            selected,
+            &mut self.table_cursor,
+            self.via_page_open || self.plan_page_open,
             "od_results",
             self.od_columns.as_deref(),
         );
@@ -1923,11 +1959,13 @@ impl LltApp {
     /// 列由「设置 → 表格列」决定（`custom = None` 时按窗口宽度自动挑）。
     /// 初始列宽 + 外层两向滚动：手机竖屏六列约 428 点放不下，宁可横向滑，
     /// 也别把站名和时间挤成省略号；桌面端还可以拖动列分隔线微调。
+    #[allow(clippy::too_many_arguments)]
     fn od_rows_table(
         ui: &mut Ui,
         rows: &[&OdResult],
         running_count: usize,
-        selected: Option<i64>,
+        cursor: &mut TableCursor,
+        through_modal: bool,
         salt: &str,
         custom: Option<&[columns::OdColumn]>,
     ) -> Option<i64> {
@@ -1942,9 +1980,10 @@ impl LltApp {
             ResultRows {
                 count: rows.len(),
                 running: running_count,
-                selected,
                 id: &|index| rows[index].train_index,
             },
+            cursor,
+            through_modal,
             |row, column, index| {
                 let hit = rows[index];
                 let running = index < running_count;
@@ -2516,6 +2555,8 @@ impl eframe::App for LltApp {
         }
         self.pump_ime(ui.ctx());
         self.handle_back(ui.ctx());
+        self.handle_tab_keys(ui.ctx());
+        self.handle_escape(ui.ctx());
         // 数据页的后台任务（启动时的版本检查、下载重建）在任何页面都要收尾：
         // 否则用户不打开「设置」就永远看不到结果，库也一直不重开。
         self.poll_data(ui.ctx());
@@ -2984,6 +3025,10 @@ impl LltApp {
         if self.columns_open.is_some() {
             // 触摸屏的表格列弹窗：返回键先收弹窗，再轮到详情/退出。
             self.columns_open = None;
+        } else if self.plan_page_open {
+            // 开行计划是从详情里打开的模态，先于经由 / 详情收。
+            self.plan_page_open = false;
+            self.plan_page_size = None;
         } else if self.via_side_open {
             // 宽屏经由分栏：它比经由弹窗更靠「外」，先收它。
             self.via_side_open = false;
@@ -2993,6 +3038,80 @@ impl LltApp {
             self.close_detail();
         } else if let Some(control) = &self.platform.control {
             control.exit();
+        }
+    }
+
+    /// 桌面键盘：Esc 依次收起列设置 / 开行计划 / 经由 / 车次详情。
+    ///
+    /// 文本输入与日期选择这类 egui 弹窗自己处理 Escape，这里不抢；
+    /// 列设置、经由页、开行计划是应用自己的模态，由这里统一收。
+    fn handle_escape(&mut self, ctx: &egui::Context) {
+        if ctx.text_edit_focused() {
+            return;
+        }
+        // 先看这一下 Esc 有没有「自己的东西」可关；没有就不消费，
+        // 留给 egui 的日期选择 / 下拉（它们只在没被吃掉时才能收到 Esc）。
+        let target = if self.columns_open.is_some() {
+            Some(EscapeTarget::Columns)
+        } else if self.plan_page_open {
+            Some(EscapeTarget::Plan)
+        } else if self.via_page_open {
+            Some(EscapeTarget::ViaPage)
+        } else if self.via_side_open {
+            Some(EscapeTarget::ViaSide)
+        } else if self.detail.is_some() {
+            Some(EscapeTarget::Detail)
+        } else {
+            None
+        };
+        let Some(target) = target else {
+            return;
+        };
+        if !ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
+            return;
+        }
+        match target {
+            EscapeTarget::Columns => self.columns_open = None,
+            EscapeTarget::Plan => {
+                self.plan_page_open = false;
+                self.plan_page_size = None;
+            }
+            EscapeTarget::ViaPage => {
+                self.via_page_open = false;
+                self.via_page_size = None;
+            }
+            EscapeTarget::ViaSide => self.via_side_open = false,
+            EscapeTarget::Detail => self.close_detail(),
+        }
+    }
+
+    /// 桌面键盘：←/→ 切换标签页（站站 / 车次 / 车站 / 设置）。
+    ///
+    /// 输入框里不抢（←/→ 是移光标）；弹窗 / 模态打开时也不抢，避免在弹窗背后换页。
+    fn handle_tab_keys(&mut self, ctx: &egui::Context) {
+        if ctx.text_edit_focused()
+            || ctx.any_popup_open()
+            || ctx.memory(|memory| memory.top_modal_layer().is_some())
+        {
+            return;
+        }
+        let mut direction = 0;
+        ctx.input_mut(|input| {
+            if input.consume_key(Modifiers::NONE, Key::ArrowLeft) {
+                direction -= 1;
+            }
+            if input.consume_key(Modifiers::NONE, Key::ArrowRight) {
+                direction += 1;
+            }
+        });
+        if direction == 0 {
+            return;
+        }
+        let tabs = [Tab::Od, Tab::Train, Tab::Station, Tab::Data];
+        let current = tabs.iter().position(|tab| *tab == self.tab).unwrap_or(0) as isize;
+        let next = (current + direction).clamp(0, tabs.len() as isize - 1) as usize;
+        if tabs[next] != self.tab {
+            self.switch_tab(tabs[next], false);
         }
     }
 
@@ -5484,6 +5603,10 @@ fn candidates_popup(
         // 选完就结束编辑：键盘与列表一起收起（否则新查询又会带出新的候选）。
         ui.ctx().memory_mut(|memory| memory.stop_text_input());
         egui::Popup::close_id(ui.ctx(), popup_id);
+    } else if input.lost_focus() {
+        // 单行输入框按 Enter / Tab 会失焦：候选跟着收起来，
+        // 否则下拉会盖住结果表，把方向键和 Enter 都吃掉。
+        egui::Popup::close_id(ui.ctx(), popup_id);
     }
     picked
 }
@@ -5588,14 +5711,43 @@ fn table_specs<C: Copy>(
 }
 
 /// 结果表的行参数：车次 / 车站 / 站站三张表的行状态是同一套，只有列与每格内容不同。
+/// Esc 一次只关最上面的一层。
+enum EscapeTarget {
+    Columns,
+    Plan,
+    ViaPage,
+    ViaSide,
+    Detail,
+}
+
+/// 结果表的键盘光标。
+#[derive(Default)]
+struct TableCursor {
+    /// 指向结果表里的**第几行**（不是车次下标）：同一趟车可能因为同城 / 多站
+    /// 在站站结果里出现多次，用 train_index 当光标会在重复行之间来回跳。
+    row: Option<usize>,
+    /// 是否已经用方向键 / 点行「接管」了键盘：接管之后 `Enter` 才打开详情。
+    /// 搜索框里按 Enter 只到失焦（或跳到下一个输入框），不会顺手打开第一条。
+    /// 方向键本身就会切详情，所以这里只影响 `Enter`。
+    armed: bool,
+}
+
+impl TableCursor {
+    /// 新结果默认落在第一行（没有结果时为空）。
+    fn at(count: usize) -> Self {
+        Self {
+            row: (count > 0).then_some(0),
+            armed: false,
+        }
+    }
+}
+
 struct ResultRows<'a> {
     /// 数据行数。
     count: usize,
     /// 「当日开行」的行数：它之后的行算不开行（上面加一条横线）。
     running: usize,
-    /// 选中行的车次下标（与 `id` 的返回值比）。
-    selected: Option<i64>,
-    /// 第 `index` 行对应的车次下标：选中与点击都用它，调用方不必再翻译一次。
+    /// 第 `index` 行对应的车次下标：打开详情时交给调用方。
     id: &'a dyn Fn(usize) -> i64,
 }
 
@@ -5606,6 +5758,7 @@ struct ResultRows<'a> {
 ///
 /// 自适应列宽按 [`table_layout_width`]（不含右侧临时面板）算：打开、关闭详情时
 /// 表格只会多出横向滚动，列与列宽都不动。
+#[allow(clippy::too_many_arguments)]
 fn result_table<C: Copy>(
     ui: &mut Ui,
     salt: &str,
@@ -5613,23 +5766,65 @@ fn result_table<C: Copy>(
     key: fn(C) -> &'static str,
     resizable: fn(C) -> bool,
     rows: ResultRows<'_>,
+    cursor: &mut TableCursor,
+    through_modal: bool,
     mut cell: impl FnMut(&mut egui_extras::TableRow<'_, '_>, C, usize),
 ) -> Option<i64> {
     let layout = table_layout_width(ui);
     let spacing = ui.spacing().item_spacing.x;
     let pitch = theme::list_row_height() + ui.spacing().item_spacing.y;
     let height = theme::list_header_height() + rows.count as f32 * pitch + theme::GAP_S;
+    // 键盘光标：上下 / Home / End / PageUp / PageDown 先算好，滚动到它，
+    // `Enter` 当成点行（打开详情）。被文本输入、弹窗或模态吃掉时不抢键。
+    // 结果变少（筛选 / 日期）时把光标夹回最后一行。
+    if cursor.row.is_some_and(|row| row >= rows.count) {
+        cursor.row = rows.count.checked_sub(1);
+    }
+    let page = ((ui.available_height() / pitch).floor() as isize).max(1) - 1;
+    let intent = table_keys(
+        ui,
+        rows.count,
+        cursor.row,
+        cursor.armed,
+        page.max(1),
+        through_modal,
+    );
+    let mut scroll_to = None;
+    let mut opened = None;
+    if let Some(intent) = intent {
+        if intent.moved {
+            scroll_to = Some(intent.index);
+        }
+        cursor.row = Some(intent.index);
+        cursor.armed = true;
+        // 方向键 / Home / End / 翻页都直接切到这一趟（不按 Enter）：
+        // 和点行一样交给调用方 `select_train`，已打开的经由 / 开行计划保持不动。
+        opened = Some((rows.id)(intent.index));
+    }
     let mut clicked = None;
+    let mut clicked_index = None;
     scrollable_table(ui, salt, height, theme::list_header_height(), |ui| {
         let (computed, _) = column_widths(specs, layout, spacing);
         let mut widths = table_widths(ui, salt, specs, computed, key, column_viewport_of(layout));
         apply_resize_drag(ui, salt, specs, &mut widths, resizable);
         let active = table_active_column(ui, salt);
+        // 表格自己不再套滚动区（外面 `scrollable_table` 已经是一层），
+        // 所以把目标行折算成 rect 交给外层滚动区，`scroll_to_row` 在这里不起作用。
+        if let Some(index) = scroll_to {
+            let top = ui.cursor().top() + theme::list_header_height();
+            let rect = egui::Rect::from_min_size(
+                egui::pos2(ui.max_rect().left(), top + index as f32 * pitch),
+                egui::vec2(1.0, pitch),
+            );
+            ui.scroll_to_rect(rect, Some(egui::Align::Center));
+        }
         let table = exact_columns(
             TableBuilder::new(ui)
                 .id_salt(salt)
                 .striped(true)
-                .sense(Sense::click())
+                // 行只要点击、不要键盘焦点：焦点会被 Tab 逐个停住，且和「光标」两套高亮打架；
+                // 键盘上下键统一走 `table_keys`，`Enter` 也由它转成点行。
+                .sense(Sense::CLICK)
                 .drag_to_scroll(egui::scroll_area::DragScroll::Never)
                 .auto_shrink([false, false])
                 .cell_layout(cell_layout()),
@@ -5654,7 +5849,8 @@ fn result_table<C: Copy>(
                 body.rows(theme::list_row_height(), rows.count, |mut row| {
                     let index = row.index();
                     let id = (rows.id)(index);
-                    row.set_selected(rows.selected == Some(id));
+                    // 只高亮光标所在的那一行：同一趟车的重复行不会一起被选中。
+                    row.set_selected(cursor.row == Some(index));
                     if rows.running > 0 && index == rows.running {
                         row.set_overline(true);
                     }
@@ -5666,6 +5862,7 @@ fn result_table<C: Copy>(
                     }
                     if row.response().clicked() {
                         clicked = Some(id);
+                        clicked_index = Some(index);
                     }
                 });
             });
@@ -5683,7 +5880,126 @@ fn result_table<C: Copy>(
             resizable,
         );
     });
-    clicked
+    if let Some(id) = clicked {
+        cursor.row = clicked_index;
+        cursor.armed = true;
+        opened = opened.or(Some(id));
+    }
+    opened
+}
+
+/// 键盘把光标移到哪一行：`delta` 是上下 / 翻页的偏移，`jump` 是 Home / End。
+///
+/// 单独拎出来便于测试：没有光标时向下从第一行开始、向上从最后一行开始；
+/// 越界一律夹到 `0..count`。
+fn keyboard_index(
+    count: usize,
+    current: Option<usize>,
+    delta: isize,
+    jump: Option<usize>,
+) -> Option<usize> {
+    if count == 0 {
+        return None;
+    }
+    if let Some(index) = jump {
+        return Some(index.min(count - 1));
+    }
+    let base = current.map_or(if delta >= 0 { -1 } else { count as isize }, |index| {
+        index as isize
+    });
+    Some((base + delta).clamp(0, count as isize - 1) as usize)
+}
+
+struct TableKey {
+    index: usize,
+    moved: bool,
+}
+
+/// 读一次键盘：返回要移动到的行与是否要打开它。
+///
+/// 只在没有文本输入、没有弹窗 / 模态时接管，避免和搜索框、日期选择、列设置抢键。
+fn table_keys(
+    ui: &Ui,
+    count: usize,
+    cursor: Option<usize>,
+    armed: bool,
+    page: isize,
+    through_modal: bool,
+) -> Option<TableKey> {
+    if count == 0 {
+        return None;
+    }
+    let ctx = ui.ctx();
+    // 经由 / 开行计划这类「详情自己的窗口」打开时仍然允许切车次（内容跟着换）；
+    // 列设置、日期弹窗等其它模态照旧挡住方向键。
+    if ctx.any_popup_open()
+        || (!through_modal && ctx.memory(|memory| memory.top_modal_layer().is_some()))
+    {
+        return None;
+    }
+    let current = cursor.filter(|row| *row < count);
+
+    // 单行搜索框里按 ↑↓：把键盘直接交给结果表（←/→/Home/End 仍归输入框）。
+    // 桌面常见操作——查完直接上下挑车次，不用先 Tab 或点一下表格。
+    if ctx.text_edit_focused() {
+        let mut delta = 0;
+        ctx.input_mut(|input| {
+            if input.consume_key(Modifiers::NONE, Key::ArrowDown) {
+                delta += 1;
+            }
+            if input.consume_key(Modifiers::NONE, Key::ArrowUp) {
+                delta -= 1;
+            }
+        });
+        if delta == 0 {
+            return None;
+        }
+        ctx.memory_mut(|memory| memory.stop_text_input());
+        let index = keyboard_index(count, current, delta, None)?;
+        return Some(TableKey { index, moved: true });
+    }
+
+    let mut delta = 0;
+    let mut jump = None;
+    let mut enter = false;
+    ctx.input_mut(|input| {
+        if input.consume_key(Modifiers::NONE, Key::ArrowDown) {
+            delta += 1;
+        }
+        if input.consume_key(Modifiers::NONE, Key::ArrowUp) {
+            delta -= 1;
+        }
+        if input.consume_key(Modifiers::NONE, Key::PageDown) {
+            delta += page;
+        }
+        if input.consume_key(Modifiers::NONE, Key::PageUp) {
+            delta -= page;
+        }
+        if input.consume_key(Modifiers::NONE, Key::Home) {
+            jump = Some(0);
+        }
+        if input.consume_key(Modifiers::NONE, Key::End) {
+            jump = Some(count - 1);
+        }
+        // 方向键已经会切详情；Enter 只当成「再选一次当前行」，顺手吃掉，
+        // 免得被别的按钮捡走。空表 / 没接管过键盘时不碰。
+        if armed && current.is_some() && input.consume_key(Modifiers::NONE, Key::Enter) {
+            enter = true;
+        }
+    });
+    if delta == 0 && jump.is_none() && !enter {
+        return None;
+    }
+    // 用方向键接管之后，把键盘焦点从按钮 / 链接上收回来：
+    // 否则下一帧的 Enter 会先被那个按钮吃掉（比如 Tab 到「清空」后按 Enter 会清掉查询）。
+    if let Some(focused) = ctx.memory(|memory| memory.focused()) {
+        ctx.memory_mut(|memory| memory.surrender_focus(focused));
+    }
+    let index = keyboard_index(count, current, delta, jump)?;
+    Some(TableKey {
+        index,
+        moved: current != Some(index),
+    })
 }
 
 /// 有「列宽记忆」的四张表：配置里按 od / train / station / stops 分开存，
@@ -6369,6 +6685,27 @@ mod swap_glyph_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keyboard_index_moves_and_clamps() {
+        // 没有光标：向下从第一行开始，向上从最后一行开始。
+        assert_eq!(keyboard_index(5, None, 1, None), Some(0));
+        assert_eq!(keyboard_index(5, None, -1, None), Some(4));
+        // 普通移动与翻页。
+        assert_eq!(keyboard_index(5, Some(2), 1, None), Some(3));
+        assert_eq!(keyboard_index(5, Some(2), -1, None), Some(1));
+        assert_eq!(keyboard_index(50, Some(10), 9, None), Some(19));
+        // 越界夹住，不绕回。
+        assert_eq!(keyboard_index(5, Some(4), 1, None), Some(4));
+        assert_eq!(keyboard_index(5, Some(0), -1, None), Some(0));
+        assert_eq!(keyboard_index(5, Some(1), 99, None), Some(4));
+        // Home / End。
+        assert_eq!(keyboard_index(5, Some(3), 0, Some(0)), Some(0));
+        assert_eq!(keyboard_index(5, Some(1), 0, Some(4)), Some(4));
+        assert_eq!(keyboard_index(5, Some(1), 0, Some(99)), Some(4));
+        // 空表。
+        assert_eq!(keyboard_index(0, None, 1, None), None);
+    }
 
     fn summary(date_from: i64, date_to: i64) -> TrainSummary {
         TrainSummary {

@@ -107,6 +107,21 @@
   （换完序这列会挪到别的格子，用下标拖动会断）。触摸屏要和调宽一样先长按。
   拖动中的列靠 `table_active_column`（读 `resize_active` 与 `head_drag`）加粗变强调色，
   和调宽共用一套提示。
+- **`TableCursor` 记行下标，不记车次下标**：站站 / 车站结果里同一趟车可能出现多次
+  （同城多站、多段），用车次当光标会在重复行之间循环、并让多行同时高亮。高亮只认
+  `cursor.row`，`selected` 只在没有光标时兜底。
+- **结果表的键盘操作统一走 `result_table` + `TableCursor`**：方向键 / Home / End / PageUp /
+  PageDown 移动光标并**立即切详情**（调用方拿返回的 id 走 `select_train`），目标行用
+  `ui.scroll_to_rect` 滚到可视区（表格外层已有滚动区，`TableBuilder::scroll_to_row` 在这里
+  不起作用）。`select_train` 换车次时**不关**经由 / 开行计划窗口，只整体替换 detail 与 extras；
+  新车上没有经由数据时才收起。行只给 `Sense::CLICK`，不要再让它抢键盘焦点；单行搜索框里
+  `↑` / `↓` 会把键盘交给表格（`stop_text_input`），其它键仍归输入框。弹窗 / 模态打开时默认
+  不碰按键，只有经由页 / 开行计划（`through_modal`）允许继续切车次。新增结果表直接复用，
+  不要自己读键。
+- **切页与 Esc 在 `handle_tab_keys` / `handle_escape` 统一处理**：`←/→` 调 `switch_tab(tab, false)`
+  （不抢输入框焦点，便于连续翻页），点击标签页用 `switch_tab(tab, true)`；`Esc` 按
+  「列设置 → 开行计划 → 经由 → 详情」顺序收；没有可关的东西时**不要消费 Esc**，
+  这样日期选择这类 egui 原生弹窗才能自己收到 Esc（消费了它们就关不掉）。
 - **宽度阈值集中**在 `theme`：`WIDE_MIN_WIDTH`、`STACKED_DETAIL_MAX_WIDTH`、
   `INLINE_DATE_MIN_WIDTH`、`TRAIN_COLUMNS_MIN_WIDTH`、`STATION_COLUMNS_MIN_WIDTH`、
   `OD_COLUMNS_MIN_WIDTH`。新增响应式列时从这里取，不要写字面量。
