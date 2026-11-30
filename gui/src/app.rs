@@ -4014,9 +4014,11 @@ fn stops_table_ui(
                                             },
                                         );
                                         if let Some(suffix) = suffix {
+                                            // 用 warn 色（橙）：和站名的深蓝链接分开，
+                                            // 也和经由页「换线」的橙色语义一致。
                                             ui.label(
                                                 RichText::new(suffix)
-                                                    .color(theme::accent(ui))
+                                                    .color(ui.visuals().warn_fg_color)
                                                     .size(theme::FONT_META),
                                             )
                                             .on_hover_text(format!(
