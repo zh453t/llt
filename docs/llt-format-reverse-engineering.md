@@ -486,8 +486,9 @@ Z322/Z323  0 km → Z322      400 km → Z323
 复刻脚本：`python tools/decode_xw.py Z322/Z323`；`llt build` 的 `stops` 表写了
 `display_train` 列（62,306 条停站的显示车次与 `train` 不同、4,623 个车次头），
 `llt query stops` 在这一列与车次名不同时才加一列「车次」。
-车站时刻表（`lltdb::StationStop`）也带 `display_train`：界面/CLI 的车次列显示该站车次，
-`trains.train` 全名保留在 `code` 里给悬停、JSON 与二次查询用。
+车站时刻表（`lltdb::StationStop`）与站到站结果（`lltdb::OdResult`）也带 `display_train`：
+界面/CLI 的车次列显示该站车次（站站取**出发站**的车次），`trains.train` 全名保留在
+`code` 里给悬停、JSON 与二次查询用。
 
 ### 数据库更新推送：只有一条 HTTP 接口
 

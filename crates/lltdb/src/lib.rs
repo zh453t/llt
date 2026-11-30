@@ -166,6 +166,8 @@ pub struct OdResult {
     pub train_index: i64,
     /// `trains.train` 全名（可能带 `/`）。
     pub code: String,
+    /// **出发站**显示的车次（`stops.display_train`）；老库回落为 `code` 的 `/` 前第一段。
+    pub display_train: String,
     /// 车型名。
     pub kind: String,
     /// 始发站名。
@@ -247,8 +249,8 @@ pub struct Db {
     stop_columns: String,
     /// 车站 / 站站查询里取 `rule_index` 的那一段，同上。
     rule_column: &'static str,
-    /// 车站时刻表的「该站显示车次」：老库没有 `stops.display_train` 时取 `NULL`。
-    stop_display: &'static str,
+    /// 库里有没有 `stops.display_train`（车站 / 站站查询的「该站显示车次」）。
+    has_display_train: bool,
     /// 库里有没有票价表（`llt build` schema ≥ 6 才有）。
     has_prices: bool,
 }
@@ -314,11 +316,7 @@ impl Db {
             train_columns,
             stop_columns,
             rule_column,
-            stop_display: if has_display_train {
-                "s.display_train"
-            } else {
-                "NULL"
-            },
+            has_display_train,
             has_prices,
         })
     }
@@ -469,6 +467,11 @@ impl Db {
         let placeholders = std::iter::repeat_n("?", indices.len())
             .collect::<Vec<_>>()
             .join(",");
+        let display = if self.has_display_train {
+            "s.display_train"
+        } else {
+            "NULL"
+        };
         let sql = format!(
             "SELECT s.station, t.train_index, t.train, t.type, t.first_station, t.last_station,
                     s.arrive, s.depart, s.dwell_min, s.day, s.km, t.date_from, t.date_to,
@@ -477,7 +480,7 @@ impl Db {
              JOIN trains t ON t.train_index = s.train_index
              WHERE s.station_index IN ({placeholders})
              ORDER BY s.depart, s.depart_min, t.train",
-            self.rule_column, self.stop_display
+            self.rule_column, display
         );
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(params_from_iter(indices.iter()), |row| {
@@ -548,7 +551,7 @@ impl Db {
                     s1.depart, s1.depart_min, s1.day, s1.km,
                     s2.arrive, s2.arrive_min, s2.day, s2.km,
                     s1.station, s2.station,
-                    t.date_from, t.date_to, {}
+                    t.date_from, t.date_to, {}, {}
              FROM stops s1
              JOIN stops s2 ON s2.train_index = s1.train_index AND s2.seq > s1.seq
              JOIN trains t ON t.train_index = s1.train_index
@@ -556,7 +559,12 @@ impl Db {
                AND s2.station_index IN ({to_marks})
              ORDER BY s1.depart, s1.depart_min, t.train
              LIMIT ?",
-            self.rule_column
+            self.rule_column,
+            if self.has_display_train {
+                "s1.display_train"
+            } else {
+                "NULL"
+            }
         );
         let mut params: Vec<i64> = from_indices.iter().chain(to_indices).copied().collect();
         params.push((limit as i64) + 1);
@@ -568,6 +576,7 @@ impl Db {
             out.push(OdResult {
                 train_index: row.get(0)?,
                 code: text(row, 1)?,
+                display_train: text(row, 18)?,
                 kind: text(row, 2)?,
                 first: text(row, 3)?,
                 last: text(row, 4)?,
@@ -585,6 +594,12 @@ impl Db {
                 date_to: int(row, 16)?,
                 rule_index: row.get::<_, Option<i64>>(17)?,
             });
+        }
+        // 老库没有 display_train：用 `/` 前第一段兜底。
+        for row in &mut out {
+            if row.display_train.is_empty() {
+                row.display_train = row.code.split('/').next().unwrap_or(&row.code).to_owned();
+            }
         }
 
         let truncated = out.len() > limit;
@@ -1071,6 +1086,34 @@ mod tests {
     }
 
     #[test]
+    fn od_uses_the_boarding_station_display_train() {
+        let path = fixture_path();
+        let conn = Connection::open(&path).unwrap();
+        // 找一趟「上车后改车次号」的停站对，数据版本变了也能找到。
+        let (train_index, from_index, from_display, to_index): (i64, i64, String, i64) = conn
+            .query_row(
+                "SELECT s1.train_index, s1.station_index, s1.display_train, s2.station_index
+                 FROM stops s1
+                 JOIN stops s2 ON s2.train_index = s1.train_index AND s2.seq > s1.seq
+                 JOIN trains t ON t.train_index = s1.train_index
+                 WHERE s1.display_train <> t.train
+                 LIMIT 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .expect("fixture 里应有改车次号的停站");
+        drop(conn);
+
+        let db = Db::open(&path).unwrap();
+        let (rows, _) = db.od_search_multi(&[from_index], &[to_index], 50).unwrap();
+        let hit = rows
+            .iter()
+            .find(|hit| hit.train_index == train_index)
+            .expect("站站查询应包含这趟车");
+        assert_eq!(hit.display_train, from_display);
+    }
+
+    #[test]
     fn od_search_returns_direct_trains() {
         let db = open_fixture();
         let (rows, truncated) = db.od_search("北京", "上海", 500).unwrap();
@@ -1085,6 +1128,18 @@ mod tests {
         let first = rows.first().unwrap();
         assert_eq!(first.from_station, "北京");
         assert_eq!(first.to_station, "上海");
+        assert!(!first.display_train.is_empty());
+        if first.code.contains('/') {
+            assert!(
+                first
+                    .code
+                    .split('/')
+                    .any(|part| part == first.display_train),
+                "{} 的显示车次 {} 不在全名里",
+                first.code,
+                first.display_train
+            );
+        }
         assert_eq!(
             first.duration_min(),
             (first.arrive_min - first.depart_min).max(0)

@@ -796,7 +796,7 @@ fn od(args: &OdArgs) -> Result<()> {
     ]);
     for hit in &rows {
         table.push(vec![
-            hit.code.clone(),
+            hit.display_train.clone(),
             hit.kind.clone(),
             time_with_day(&hit.depart, hit.depart_day),
             time_with_day(&hit.arrive, hit.arrive_day),
@@ -1462,6 +1462,7 @@ fn od_json(hit: &OdResult) -> Value {
     json!({
         "train_index": hit.train_index,
         "train": hit.code,
+        "display_train": hit.display_train,
         "type": hit.kind,
         "first_station": hit.first,
         "last_station": hit.last,

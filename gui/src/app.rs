@@ -6511,7 +6511,9 @@ fn od_cell(ui: &mut Ui, column: columns::OdColumn, hit: &OdResult, running: bool
     match column {
         Col::Status => status_cell(ui, running),
         Col::Code => {
-            let tip = format!(
+            // 车次列显示**出发站**的车次（多车次号时如 Z322/Z323 会随上车站变），
+            // 全程全名放进悬停提示。
+            let mut tip = format!(
                 "{} → {} · 历时 {}
 全程：{} → {}",
                 hit.from_station,
@@ -6520,7 +6522,14 @@ fn od_cell(ui: &mut Ui, column: columns::OdColumn, hit: &OdResult, running: bool
                 hit.first,
                 hit.last
             );
-            train_code_cell(ui, &hit.code, Some(tip.as_str()));
+            if hit.display_train != hit.code {
+                tip.push_str(&format!(
+                    "
+全程车次：{}",
+                    hit.code
+                ));
+            }
+            train_code_cell(ui, &hit.display_train, Some(tip.as_str()));
         }
         Col::From => station_name_cell(ui, &hit.from_station),
         // 出发日期就是查询日期，标「+N 天」只会让人以为上车不是当天。
