@@ -3986,9 +3986,45 @@ fn stops_table_ui(
 点击查看该站的时刻表",
                                         stop.station, stop.dwell_min
                                     );
-                                    if link_cell(ui, text, tip) {
-                                        clicked = Some(stop.station.clone());
-                                    }
+                                    // 途中改车次号：只在切换站的车站名后面跟一个小标记，
+                                    // 不新增列，表格宽度与列配置都不变。
+                                    let switched = index > 0
+                                        && stops[index - 1].display_train != stop.display_train;
+                                    let suffix =
+                                        switched.then(|| format!("→{}", stop.display_train));
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+                                        let reserve = suffix.as_ref().map_or(0.0, |suffix| {
+                                            text_width(
+                                                ui,
+                                                suffix,
+                                                egui::FontId::proportional(theme::FONT_BODY),
+                                            ) + theme::GAP_XS
+                                        });
+                                        ui.allocate_ui_with_layout(
+                                            egui::vec2(
+                                                (ui.available_width() - reserve).max(24.0),
+                                                ui.available_height(),
+                                            ),
+                                            Layout::left_to_right(Align::Center),
+                                            |ui| {
+                                                if link_cell(ui, text, tip) {
+                                                    clicked = Some(stop.station.clone());
+                                                }
+                                            },
+                                        );
+                                        if let Some(suffix) = suffix {
+                                            ui.label(
+                                                RichText::new(suffix)
+                                                    .color(theme::accent(ui))
+                                                    .size(theme::FONT_META),
+                                            )
+                                            .on_hover_text(format!(
+                                                "从本站起车次改为 {}",
+                                                stop.display_train
+                                            ));
+                                        }
+                                    });
                                 }
                                 Col::Arrive => {
                                     ui.label(RichText::new(&stop.arrive).monospace());
