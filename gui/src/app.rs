@@ -1270,6 +1270,7 @@ impl LltApp {
             let response = query_field(
                 ui,
                 "train",
+                None,
                 &mut self.train_query,
                 "例如 G1 / K54 / 1461",
                 field_width,
@@ -1279,6 +1280,9 @@ impl LltApp {
             self.take_focus(ui, FocusField::Train, &response);
             if response.changed() {
                 self.refresh_train_search();
+            }
+            if response.has_focus() && enter_pressed(ui) {
+                self.open_first_result(Tab::Train);
             }
             // 触摸屏上「清空 + 计数」在底栏（`train_bar`）。
             if !bar && !self.train_query.trim().is_empty() {
@@ -1414,9 +1418,20 @@ impl LltApp {
             let reserve = 52.0 + 112.0 + theme::GAP_S * 2.0;
             let field_width = (rest - reserve).clamp(90.0, 240.0);
             // 车站输入框不放占位符：候选站就在下面，写例子只是多一层噪音。
-            let response = query_field(ui, "station", &mut self.station_query, "", field_width);
+            let picked = suggestion_keys(ui, "station_candidates", &self.station_suggestions);
+            if let Some(station) = &picked {
+                self.station_query = station.clone();
+            }
+            let response = query_field(
+                ui,
+                "station",
+                Some("station_candidates"),
+                &mut self.station_query,
+                "",
+                field_width,
+            );
             self.take_focus(ui, FocusField::Station, &response);
-            if response.changed() {
+            if response.changed() || picked.is_some() {
                 changed = true;
             }
             input_response = Some(response);
@@ -1483,6 +1498,11 @@ impl LltApp {
             if let Some(station) = picked {
                 self.station_query = station;
                 self.refresh_station();
+            } else if input.has_focus()
+                && !popup_open(ui, "station_candidates")
+                && enter_pressed(ui)
+            {
+                self.open_first_result(Tab::Station);
             }
         }
 
@@ -1682,17 +1702,28 @@ impl LltApp {
             let field_width =
                 ((rest - swap_width - theme::GAP_S * 2.0) / 2.0 - INPUT_CHROME).clamp(96.0, 200.0);
             // 两个框不再带标签：占位符已经说明了是出发站还是到达站，省下的宽度给输入。
-            let from = query_field(ui, "od-from", &mut self.od_from, "出发站", field_width);
+            let picked = suggestion_keys(ui, "od_candidates_from", &self.od_suggestions);
+            if let Some(station) = &picked {
+                self.od_from = station.clone();
+            }
+            let from = query_field(
+                ui,
+                "od-from",
+                Some("od_candidates_from"),
+                &mut self.od_from,
+                "出发站",
+                field_width,
+            );
             self.take_focus(ui, FocusField::OdFrom, &from);
-            if from.changed() {
+            if from.changed() || picked.is_some() {
                 self.od_last = OdField::From;
                 changed = true;
             }
             from_response = Some(from.clone());
             // 在出发框按 Enter 等于「出发填完了」：焦点直接落到到达框。
-            // 单行输入框按 Enter 本来就会失焦，所以判 lost_focus + Enter 两个条件。
-            // 不受宽屏限制：此时键盘已经在这个输入框上，跳一格不会额外弹键盘。
-            let advance = from.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            // 候选列表开着时 Enter 归列表（选中高亮项），不跳格。
+            let advance =
+                !popup_open(ui, "od_candidates_from") && from.has_focus() && enter_pressed(ui);
 
             // 交换放在两个框中间：箭头方向就是「对调」的意思。
             // 字号按「字形行高 + 按钮内边距 ≤ 控件高度」反推，而不是写死 22 点：
@@ -1710,9 +1741,20 @@ impl LltApp {
                 changed = true;
             }
 
-            let to = query_field(ui, "od-to", &mut self.od_to, "到达站", field_width);
+            let picked = suggestion_keys(ui, "od_candidates_to", &self.od_suggestions);
+            if let Some(station) = &picked {
+                self.od_to = station.clone();
+            }
+            let to = query_field(
+                ui,
+                "od-to",
+                Some("od_candidates_to"),
+                &mut self.od_to,
+                "到达站",
+                field_width,
+            );
             self.take_focus(ui, FocusField::OdTo, &to);
-            if to.changed() {
+            if to.changed() || picked.is_some() {
                 self.od_last = OdField::To;
                 changed = true;
             }
@@ -1762,6 +1804,14 @@ impl LltApp {
                 }
             }
             return;
+        }
+
+        // 到达框里按 Enter（且没有候选列表挡着）：直接打开第一条直达车次。
+        if to_response.as_ref().is_some_and(egui::Response::has_focus)
+            && !popup_open(ui, "od_candidates_to")
+            && enter_pressed(ui)
+        {
+            self.open_first_result(Tab::Od);
         }
 
         if self.od_results.is_empty() {
@@ -2555,6 +2605,7 @@ impl eframe::App for LltApp {
         }
         self.pump_ime(ui.ctx());
         self.handle_back(ui.ctx());
+        self.handle_shortcuts(ui.ctx());
         self.handle_tab_keys(ui.ctx());
         self.handle_escape(ui.ctx());
         // 数据页的后台任务（启动时的版本检查、下载重建）在任何页面都要收尾：
@@ -3085,6 +3136,61 @@ impl LltApp {
         }
     }
 
+    /// 桌面快捷键：Ctrl+1..4 直接切页，Ctrl+F（或不在输入框时的 `/`）聚焦搜索框。
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.memory(|memory| memory.top_modal_layer().is_some()) || ctx.any_popup_open() {
+            return;
+        }
+        let mut target = None;
+        ctx.input_mut(|input| {
+            for (key, tab) in [
+                (Key::Num1, Tab::Od),
+                (Key::Num2, Tab::Train),
+                (Key::Num3, Tab::Station),
+                (Key::Num4, Tab::Data),
+            ] {
+                // 物理 Ctrl 在 egui 里是 ctrl:true / command:false，用 COMMAND 匹配不上；
+                // 两个都试，Windows/Linux 与 macOS 的 Cmd 都能用。
+                if input.consume_key(Modifiers::CTRL, key)
+                    || input.consume_key(Modifiers::MAC_CMD, key)
+                {
+                    target = Some(tab);
+                }
+            }
+        });
+        if let Some(tab) = target {
+            self.switch_tab(tab, true);
+            return;
+        }
+
+        let text_focus = ctx.text_edit_focused();
+        let focus = ctx.input_mut(|input| {
+            input.consume_key(Modifiers::CTRL, Key::F)
+                || input.consume_key(Modifiers::MAC_CMD, Key::F)
+                || (!text_focus && input.consume_key(Modifiers::NONE, Key::Slash))
+        });
+        if focus && self.tab != Tab::Data {
+            self.focus_request = Some(self.focus_field(self.tab));
+        }
+    }
+
+    /// Enter 在搜索框里：直接打开当前结果第一条。
+    fn open_first_result(&mut self, tab: Tab) {
+        let id = match tab {
+            Tab::Od => self.od_results.first().map(|hit| hit.train_index),
+            Tab::Train => self.train_results.first().map(|train| train.index),
+            Tab::Station => self.station_board.first().map(|stop| stop.train_index),
+            Tab::Data => None,
+        };
+        if let Some(id) = id {
+            self.table_cursor = TableCursor {
+                row: Some(0),
+                armed: true,
+            };
+            self.select_train(id);
+        }
+    }
+
     /// 桌面键盘：←/→ 切换标签页（站站 / 车次 / 车站 / 设置）。
     ///
     /// 输入框里不抢（←/→ 是移光标）；弹窗 / 模态打开时也不抢，避免在弹窗背后换页。
@@ -3511,11 +3617,13 @@ fn swap_glyph_size(ui: &Ui, button_size: f32) -> f32 {
 fn query_field(
     ui: &mut Ui,
     salt: &'static str,
+    suggestion: Option<&'static str>,
     text: &mut String,
     hint: &str,
     width: f32,
 ) -> egui::Response {
-    let mut response = ui.add(query_input(salt, text, hint, width));
+    let popup_open = suggestion.is_some_and(|salt| popup_open(ui, salt));
+    let mut response = ui.add(query_input(salt, popup_open, text, hint, width));
     if theme::pointer() == theme::Pointer::Touch && response.clicked() && !text.is_empty() {
         text.clear();
         response.mark_changed();
@@ -3525,6 +3633,7 @@ fn query_field(
 
 fn query_input<'a>(
     salt: &'static str,
+    popup_open: bool,
     text: &'a mut String,
     hint: &str,
     width: f32,
@@ -3532,7 +3641,16 @@ fn query_input<'a>(
     let edit = egui::TextEdit::singleline(text)
         .id(egui::Id::unique(salt))
         .hint_text(hint)
-        .desired_width(width);
+        .desired_width(width)
+        // Enter 由页面处理（OD 跳下一格 / 其它页打开第一条）。
+        // 候选开着时上下键算输入框自己的键，避免 egui 焦点导航把焦点挪走；
+        // 按键已在 `suggestion_keys` 里提前消费。没候选时上下键留给结果表。
+        .return_key(None)
+        .event_filter(egui::EventFilter {
+            horizontal_arrows: true,
+            vertical_arrows: popup_open,
+            ..Default::default()
+        });
     if theme::pointer() == theme::Pointer::Touch {
         // 44 点的框里文字贴左上角很难看，居中更像系统输入框。
         edit.align(egui::Align2::CENTER_CENTER)
@@ -5588,6 +5706,66 @@ struct ColumnRow {
 /// 开合交给 egui 的 popup 记忆：点输入框 / 打字时打开，点别处或 Esc 关闭
 /// （`CloseOnClickOutside` 不会因为点列表里的项而关掉，挑选由这里处理）。
 /// 返回用户点中的那个站名。
+/// 候选下拉的稳定 id：输入框和下拉不在同一个 `Ui` 里，不能用 `make_persistent_id`。
+fn candidate_popup_id(salt: &str) -> egui::Id {
+    egui::Id::unique(("llt_candidates", salt))
+}
+
+/// 这个候选下拉现在开着吗。
+fn popup_open(ui: &Ui, salt: &str) -> bool {
+    egui::Popup::is_id_open(ui.ctx(), candidate_popup_id(salt))
+}
+
+/// 在画输入框**之前**消费 ↑/↓/Enter：上下键移候选高亮，Enter 选中。
+///
+/// 必须提前消费：egui 的焦点导航在帧首就把焦点挪走（弹窗会失焦收起），
+/// 而 TextEdit 又会把上下键当成自己的键。返回被选中的站名。
+fn suggestion_keys(ui: &Ui, salt: &str, stations: &[String]) -> Option<String> {
+    if stations.is_empty() {
+        return None;
+    }
+    let popup_id = candidate_popup_id(salt);
+    if !egui::Popup::is_id_open(ui.ctx(), popup_id) {
+        return None;
+    }
+    let highlight_id = popup_id.with("highlight");
+    let mut highlight = ui
+        .data(|data| data.get_temp::<usize>(highlight_id))
+        .unwrap_or(0)
+        .min(stations.len() - 1);
+    let mut moved = false;
+    let mut picked = None;
+    ui.input_mut(|input| {
+        if input.consume_key(Modifiers::NONE, Key::ArrowDown) {
+            highlight = (highlight + 1) % stations.len();
+            moved = true;
+        }
+        if input.consume_key(Modifiers::NONE, Key::ArrowUp) {
+            highlight = (highlight + stations.len() - 1) % stations.len();
+            moved = true;
+        }
+        if input.consume_key(Modifiers::NONE, Key::Enter) {
+            picked = Some(stations[highlight].clone());
+        }
+    });
+    ui.data_mut(|data| {
+        data.insert_temp(highlight_id, highlight);
+        if moved {
+            data.insert_temp(popup_id.with("moved"), true);
+        }
+    });
+    if picked.is_some() {
+        ui.ctx().memory_mut(|memory| memory.stop_text_input());
+        egui::Popup::close_id(ui.ctx(), popup_id);
+    }
+    picked
+}
+
+/// 吃掉一次 Enter（无修饰键）。
+fn enter_pressed(ui: &Ui) -> bool {
+    ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter))
+}
+
 fn candidates_popup(
     ui: &mut Ui,
     input: &egui::Response,
@@ -5598,7 +5776,7 @@ fn candidates_popup(
     if stations.is_empty() {
         return None;
     }
-    let popup_id = ui.make_persistent_id(salt);
+    let popup_id = candidate_popup_id(salt);
     let mut open_command = None;
     if input.clicked() || input.changed() {
         open_command = Some(egui::SetOpenCommand::Bool(true));
@@ -5610,6 +5788,23 @@ fn candidates_popup(
     let max_height =
         (ui.ctx().content_rect().height() * 0.35).clamp(row_height * 4.0, row_height * 8.0);
     let mut picked = None;
+
+    // 键盘高亮由 `suggestion_keys` 提前维护（上下键 / Enter），这里只负责画和滚动。
+    let highlight_id = popup_id.with("highlight");
+    let mut highlight = ui
+        .data(|data| data.get_temp::<usize>(highlight_id))
+        .unwrap_or(0)
+        .min(stations.len() - 1);
+    if open_command.is_some() {
+        highlight = current
+            .and_then(|current| stations.iter().position(|station| station == current))
+            .unwrap_or(0);
+    }
+    let moved = ui.data_mut(|data| {
+        data.remove_temp::<bool>(popup_id.with("moved"))
+            .unwrap_or(false)
+    });
+
     egui::Popup::from_response(input)
         .id(popup_id)
         .open_memory(open_command)
@@ -5623,26 +5818,34 @@ fn candidates_popup(
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
-                    for station in stations {
-                        let selected = current == Some(station.as_str());
+                    for (index, station) in stations.iter().enumerate() {
+                        let selected = index == highlight;
                         // 整行可点、整行高亮：`frame_when_inactive(selected)` 让未选中的
                         // 行平时不画框，悬停/选中才有底色。
                         let row = egui::Button::new(RichText::new(station).size(theme::FONT_BODY))
                             .selected(selected)
                             .frame_when_inactive(selected)
                             .min_size(egui::vec2(ui.available_width(), row_height));
-                        if ui.add(row).clicked() {
+                        let response = ui.add(row);
+                        if response.hovered() {
+                            highlight = index;
+                        }
+                        if moved && index == highlight {
+                            ui.scroll_to_rect(response.rect, None);
+                        }
+                        if response.clicked() {
                             picked = Some(station.clone());
                         }
                     }
                 });
         });
+    ui.data_mut(|data| data.insert_temp(highlight_id, highlight));
     if picked.is_some() {
         // 选完就结束编辑：键盘与列表一起收起（否则新查询又会带出新的候选）。
         ui.ctx().memory_mut(|memory| memory.stop_text_input());
         egui::Popup::close_id(ui.ctx(), popup_id);
     } else if input.lost_focus() {
-        // 单行输入框按 Enter / Tab 会失焦：候选跟着收起来，
+        // 单行输入框按 Tab / Esc 会失焦：候选跟着收起来，
         // 否则下拉会盖住结果表，把方向键和 Enter 都吃掉。
         egui::Popup::close_id(ui.ctx(), popup_id);
     }

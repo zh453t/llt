@@ -122,6 +122,12 @@
   `↑` / `↓` 会把键盘交给表格（`stop_text_input`），其它键仍归输入框。弹窗 / 模态打开时默认
   不碰按键，只有经由页 / 开行计划（`through_modal`）允许继续切车次。新增结果表直接复用，
   不要自己读键。
+- **候选下拉的键盘按键在画输入框之前处理**（`suggestion_keys`）：egui 的焦点导航在帧首就会
+  因 ↑/↓ 挪走焦点，弹窗随之收起；所以要先 `consume_key`，并在弹窗开着时把 TextEdit 的
+  `vertical_arrows` 设成 true（`query_input` 里按 popup 状态动态给）。回车在 `query_input`
+  里用 `return_key(None)`，由页面决定「跳下一格 / 打开第一条 / 选中候选」。
+- **全局快捷键用 `Modifiers::CTRL` / `MAC_CMD`**：物理 Ctrl 在 egui 里是 `ctrl:true,
+  command:false`，用 `Modifiers::COMMAND` 匹配不上。
 - **切页与 Esc 在 `handle_tab_keys` / `handle_escape` 统一处理**：`←/→` 调 `switch_tab(tab, false)`
   （不抢输入框焦点，便于连续翻页），点击标签页用 `switch_tab(tab, true)`；`Esc` 按
   「列设置 → 开行计划 → 经由 → 详情」顺序收；没有可关的东西时**不要消费 Esc**，
