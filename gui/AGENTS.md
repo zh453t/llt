@@ -122,6 +122,10 @@
   `↑` / `↓` 会把键盘交给表格（`stop_text_input`），其它键仍归输入框。弹窗 / 模态打开时默认
   不碰按键，只有经由页 / 开行计划（`through_modal`）允许继续切车次。新增结果表直接复用，
   不要自己读键。
+- **结果表排序**：`od_sort` / `station_sort` 是会话状态；只在「当日开行 / 不开行」两组内部排，
+  不要打乱组间顺序。时间按表上看到的钟点（`clock_minutes`）排，跨天信息在 `day` 里、不参与。
+  排序变化后用 `TableCursor.reveal` 把选中行滚回可视区；如果新增可排序的表，把键加进
+  `SortKey` 和对应的 `sort_*` 函数即可。
 - **候选下拉的键盘按键在画输入框之前处理**（`suggestion_keys`）：egui 的焦点导航在帧首就会
   因 ↑/↓ 挪走焦点，弹窗随之收起；所以要先 `consume_key`，并在弹窗开着时把 TextEdit 的
   `vertical_arrows` 设成 true（`query_input` 里按 popup 状态动态给）。回车在 `query_input`

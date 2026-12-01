@@ -261,6 +261,10 @@ pub struct LltApp {
     od_message: Option<String>,
 
     selected: Option<i64>,
+    /// 站站结果的排序（会话内有效；新一次查询沿用同一选择）。
+    od_sort: SortState,
+    /// 车站结果的排序。
+    station_sort: SortState,
     /// 结果表的键盘光标：上下键 / Home / End / PageUp / PageDown / 点行都会动它，
     /// `Enter` 打开它指向的车次。和 `selected`（已打开详情的那一趟）分开。
     table_cursor: TableCursor,
@@ -405,6 +409,8 @@ impl LltApp {
             od_message: None,
             selected: None,
             table_cursor: TableCursor::default(),
+            od_sort: SortState::default(),
+            station_sort: SortState::default(),
             detail: None,
             extras: TrainExtras::default(),
             via_stations_only: settings.detail.via_stations_only,
@@ -1593,7 +1599,7 @@ impl LltApp {
         }
 
         let date = self.dates.get(self.tab);
-        let (running, not_running): (Vec<&StationStop>, Vec<&StationStop>) =
+        let (mut running, mut not_running): (Vec<&StationStop>, Vec<&StationStop>) =
             self.station_board.iter().partition(|stop| {
                 self.running(
                     origin_ymd(date, stop.day),
@@ -1602,8 +1608,33 @@ impl LltApp {
                     stop.rule_index,
                 )
             });
+        let before: Vec<&StationStop> = running.iter().chain(not_running.iter()).copied().collect();
+        let cursor_row = self
+            .table_cursor
+            .row
+            .and_then(|row| before.get(row))
+            .map(|stop| (stop.train_index, stop.station.clone()));
+        let sort_changed = before.len() > 1
+            && sort_chips(
+                ui,
+                &mut self.station_sort,
+                &[
+                    (SortKey::Depart, "发车"),
+                    (SortKey::Arrive, "到达"),
+                    (SortKey::Km, "里程"),
+                ],
+            );
+        sort_station(&mut running, self.station_sort);
+        sort_station(&mut not_running, self.station_sort);
         let rows: Vec<&StationStop> = running.iter().chain(not_running.iter()).copied().collect();
         let running_count = running.len();
+        if sort_changed {
+            self.table_cursor.reveal = true;
+            self.table_cursor.row = cursor_row.and_then(|(train, station)| {
+                rows.iter()
+                    .position(|stop| stop.train_index == train && stop.station == station)
+            });
+        }
         if !bar {
             show_counts(ui, None, running_count, rows.len() - running_count);
         }
@@ -1928,7 +1959,7 @@ impl LltApp {
         }
 
         let date = self.dates.get(self.tab);
-        let (running, not_running): (Vec<&OdResult>, Vec<&OdResult>) =
+        let (mut running, mut not_running): (Vec<&OdResult>, Vec<&OdResult>) =
             filtered.iter().copied().partition(|hit| {
                 self.running(
                     origin_ymd(date, hit.depart_day),
@@ -1937,8 +1968,42 @@ impl LltApp {
                     hit.rule_index,
                 )
             });
+        // 排序前先记下光标指向的出发站对，排完把光标挪到同一行上。
+        let before: Vec<&OdResult> = running.iter().chain(not_running.iter()).copied().collect();
+        let cursor_row = self
+            .table_cursor
+            .row
+            .and_then(|row| before.get(row))
+            .map(|hit| {
+                (
+                    hit.train_index,
+                    hit.from_station.clone(),
+                    hit.to_station.clone(),
+                )
+            });
+        let sort_changed = before.len() > 1
+            && sort_chips(
+                ui,
+                &mut self.od_sort,
+                &[
+                    (SortKey::Depart, "出发"),
+                    (SortKey::Arrive, "到达"),
+                    (SortKey::Duration, "历时"),
+                    (SortKey::Km, "里程"),
+                ],
+            );
+        sort_od(&mut running, self.od_sort);
+        sort_od(&mut not_running, self.od_sort);
         let rows: Vec<&OdResult> = running.iter().chain(not_running.iter()).copied().collect();
         let running_count = running.len();
+        if sort_changed {
+            self.table_cursor.reveal = true;
+            self.table_cursor.row = cursor_row.and_then(|(train, from, to)| {
+                rows.iter().position(|hit| {
+                    hit.train_index == train && hit.from_station == from && hit.to_station == to
+                })
+            });
+        }
         if !self.bottom_bar() {
             // 触摸屏上这一行在底栏（`od_bar` 的计数），桌面仍留在表格上方。
             let mut count = format!("{} 趟直达", filtered.len());
@@ -3186,6 +3251,7 @@ impl LltApp {
             self.table_cursor = TableCursor {
                 row: Some(0),
                 armed: true,
+                reveal: false,
             };
             self.select_train(id);
         }
@@ -5952,6 +6018,102 @@ fn table_specs<C: Copy>(
 }
 
 /// 结果表的行参数：车次 / 车站 / 站站三张表的行状态是同一套，只有列与每格内容不同。
+/// 结果表可用的排序键。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SortKey {
+    Depart,
+    Arrive,
+    Duration,
+    Km,
+}
+
+/// 排序键 + 升/降序。
+#[derive(Clone, Copy)]
+struct SortState {
+    key: SortKey,
+    desc: bool,
+}
+
+impl Default for SortState {
+    fn default() -> Self {
+        Self {
+            key: SortKey::Depart,
+            desc: false,
+        }
+    }
+}
+
+/// `HH:MM` → 分钟。跨天信息在 `day` 里，排序按表上看到的钟点走。
+fn clock_minutes(text: &str) -> i64 {
+    let mut parts = text.split(':');
+    let hour: i64 = parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
+    let minute: i64 = parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
+    hour * 60 + minute
+}
+
+/// 站站结果排序：开行 / 不开行两组各自排，组间顺序不变。
+fn sort_od(rows: &mut [&OdResult], sort: SortState) {
+    rows.sort_by_key(|hit| {
+        let value = match sort.key {
+            SortKey::Depart => clock_minutes(&hit.depart),
+            SortKey::Arrive => clock_minutes(&hit.arrive),
+            SortKey::Duration => hit.duration_min(),
+            SortKey::Km => hit.km(),
+        };
+        if sort.desc { -value } else { value }
+    });
+}
+
+/// 车站结果排序：到达 / 发车 / 里程。
+fn sort_station(rows: &mut [&StationStop], sort: SortState) {
+    rows.sort_by_key(|stop| {
+        let value = match sort.key {
+            SortKey::Arrive => clock_minutes(&stop.arrive),
+            SortKey::Km => stop.km,
+            _ => clock_minutes(&stop.depart),
+        };
+        if sort.desc { -value } else { value }
+    });
+}
+
+/// 排序 chips：点当前键切换升降序，点别的键切过去（升序）。
+fn sort_chips(ui: &mut Ui, state: &mut SortState, options: &[(SortKey, &str)]) -> bool {
+    let mut changed = false;
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = theme::chip_height();
+        ui.spacing_mut().button_padding = theme::chip_padding();
+        ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(meta("排序").weak());
+            for (key, label) in options {
+                let active = state.key == *key;
+                let text = if active {
+                    format!("{label} {}", if state.desc { "↓" } else { "↑" })
+                } else {
+                    (*label).to_owned()
+                };
+                let response = ui.add(egui::Button::selectable(
+                    active,
+                    RichText::new(text).size(theme::FONT_META),
+                ));
+                if response.clicked() {
+                    if active {
+                        state.desc = !state.desc;
+                    } else {
+                        state.key = *key;
+                        state.desc = false;
+                    }
+                    changed = true;
+                }
+                if active {
+                    response.on_hover_text("再点一次切换升序 / 降序");
+                }
+            }
+        });
+    });
+    changed
+}
+
 /// Esc 一次只关最上面的一层。
 enum EscapeTarget {
     Columns,
@@ -5971,6 +6133,8 @@ struct TableCursor {
     /// 搜索框里按 Enter 只到失焦（或跳到下一个输入框），不会顺手打开第一条。
     /// 方向键本身就会切详情，所以这里只影响 `Enter`。
     armed: bool,
+    /// 下一次渲染把光标行滚到可视区（排序后保持选中行可见）。
+    reveal: bool,
 }
 
 impl TableCursor {
@@ -5979,6 +6143,7 @@ impl TableCursor {
         Self {
             row: (count > 0).then_some(0),
             armed: false,
+            reveal: false,
         }
     }
 }
@@ -6030,7 +6195,8 @@ fn result_table<C: Copy>(
         page.max(1),
         through_modal,
     );
-    let mut scroll_to = None;
+    let mut scroll_to = cursor.reveal.then_some(cursor.row).flatten();
+    cursor.reveal = false;
     let mut opened = None;
     if let Some(intent) = intent {
         if intent.moved {
@@ -6935,6 +7101,15 @@ mod swap_glyph_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clock_minutes_parses_clock_time() {
+        assert_eq!(clock_minutes("00:05"), 5);
+        assert_eq!(clock_minutes("07:40"), 460);
+        assert_eq!(clock_minutes("23:59"), 1439);
+        // 坏数据不 panic，按 0 点处理。
+        assert_eq!(clock_minutes(""), 0);
+    }
 
     #[test]
     fn keyboard_index_moves_and_clamps() {
