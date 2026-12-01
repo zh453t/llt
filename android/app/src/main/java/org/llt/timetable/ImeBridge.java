@@ -51,6 +51,16 @@ public final class ImeBridge extends View {
     /** 输入法当前是否显示：由窗口 insets 的 IME 可见性推出来。 */
     private boolean imeVisible;
 
+    /**
+     * 焦点输入框要的动作键（{@link EditorInfo#IME_ACTION_*}）。
+     *
+     * <p>界面在焦点换到另一个输入框时通过 {@link #setImeAction(int)} 更新；下一次
+     * {@link #onCreateInputConnection} 会用它，于是键盘右下角从「完成」变成
+     * 「下一项 / 搜索」。改完不需要额外 {@code restartInput}：焦点一切换，
+     * {@link #setActive(boolean)} 里本来就会重挂一次连接。
+     */
+    private static volatile int sImeAction = EditorInfo.IME_ACTION_SEARCH;
+
     /** 我们自己刚请求过显示的时刻（见 {@link #CHURN_MS}）。渲染线程也会写，故 volatile。 */
     private volatile long churnUntilMs;
 
@@ -137,6 +147,16 @@ public final class ImeBridge extends View {
     }
 
     /**
+     * 界面焦点换到另一个输入框时调：换掉右下角动作键的语义。
+     *
+     * <p>渲染线程直接调，所以字段用 {@code volatile}；具体的回读发生在接一次
+     * {@link #setActive(boolean)} 的 {@code restartInput} 里。
+     */
+    public static void setImeAction(final int action) {
+        sImeAction = action;
+    }
+
+    /**
      * 焦点没变、用户又点了一下输入框：只把键盘叫回来。
      *
      * <p>不能复用 {@link #setActive(boolean)}：那里有 {@code restartInput}，
@@ -220,7 +240,7 @@ public final class ImeBridge extends View {
     @Override
     public InputConnection onCreateInputConnection(EditorInfo out) {
         out.inputType = InputType.TYPE_CLASS_TEXT;
-        out.imeOptions = EditorInfo.IME_ACTION_DONE
+        out.imeOptions = sImeAction
                 | EditorInfo.IME_FLAG_NO_FULLSCREEN
                 | EditorInfo.IME_FLAG_NO_EXTRACT_UI;
         return connection;
@@ -263,6 +283,9 @@ public final class ImeBridge extends View {
     /** 回车 /「完成」。 */
     private static native void nativeEnter();
 
+    /** 软键盘右下角的动作键：带 {@code EditorInfo.IME_ACTION_*} 值。 */
+    private static native void nativeAction(int action);
+
     /** 用户自己收起了软键盘（见 {@link #onApplyWindowInsets}）。 */
     private static native void nativeImeHidden();
 
@@ -301,8 +324,9 @@ public final class ImeBridge extends View {
 
         @Override
         public boolean performEditorAction(int actionCode) {
-            // IME_ACTION_DONE / IME_ACTION_GO 都当回车：界面拿它触发查询。
-            nativeEnter();
+            // 动作键（下一项 / 搜索 / 完成）单独上报：界面按字段决定是跳下一格
+            // 还是只收键盘，不能像普通回车那样顺手打开第一条。
+            nativeAction(actionCode);
             return true;
         }
 

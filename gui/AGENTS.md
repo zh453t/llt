@@ -139,6 +139,9 @@
   因 ↑/↓ 挪走焦点，弹窗随之收起；所以要先 `consume_key`，并在弹窗开着时把 TextEdit 的
   `vertical_arrows` 设成 true（`query_input` 里按 popup 状态动态给）。回车在 `query_input`
   里用 `return_key(None)`，由页面决定「跳下一格 / 打开第一条 / 选中候选」。
+- **软键盘动作键与普通回车分开**（`ImeAction` / `ImeInput::Action`）：焦点字段变了要
+  `ImeBridge::set_action`（站站「出发」给「下一项」，其余给「搜索」）；动作键在手机上当
+  「回车」用，但**不能**走「打开第一条」——`enter_or_open` 看到 `ime_action` 只收键盘。
 - **触摸屏点输入框是「全选」不是「清空」**（`query_field` + `select_all_text`）：用
   `gained_focus` 判断第一次进入（egui 按下那一帧就给焦点，`clicked()` 要到松手）；
   站站选完出发站会把焦点交给到达框（`focus_query_field`），到达框里已有的字同样全选。

@@ -18,7 +18,7 @@ use jni::sys::jint;
 use jni::{JNIEnv, JavaVM, NativeMethod};
 
 use llt_gui::egui;
-use llt_gui::{ImeBridge as ImeBridgeTrait, ImeInput};
+use llt_gui::{ImeAction, ImeBridge as ImeBridgeTrait, ImeInput};
 
 /// Java 侧的类（`android/app/src/main/java/org/llt/timetable/ImeBridge.java`）。
 const CLASS: &str = "org/llt/timetable/ImeBridge";
@@ -76,6 +76,17 @@ extern "system" fn native_enter(_env: JNIEnv, _this: JObject) {
     push(ImeInput::Enter);
 }
 
+/// 软键盘右下角的动作键。`EditorInfo.IME_ACTION_NEXT = 5`，其余（搜索 / 完成 /
+/// 前往）一律按「搜索」处理——界面再按焦点字段决定具体做什么。
+extern "system" fn native_action(_env: JNIEnv, _this: JObject, action: jint) {
+    let action = if action == 5 {
+        ImeAction::Next
+    } else {
+        ImeAction::Search
+    };
+    push(ImeInput::Action(action));
+}
+
 /// 用户自己收起了软键盘（返回键、键盘上的「收起」）。
 ///
 /// Java 侧从窗口 insets 的 IME 可见性变化里看出来的（见 `ImeBridge.onApplyWindowInsets`）。
@@ -111,6 +122,11 @@ pub fn attach(app: &AndroidApp) -> Option<Arc<Bridge>> {
                 name: "nativeEnter".into(),
                 sig: "()V".into(),
                 fn_ptr: native_enter as *mut c_void,
+            },
+            NativeMethod {
+                name: "nativeAction".into(),
+                sig: "(I)V".into(),
+                fn_ptr: native_action as *mut c_void,
             },
             NativeMethod {
                 name: "nativeImeHidden".into(),
@@ -158,6 +174,10 @@ impl ImeBridgeTrait for Bridge {
         set_active(focused);
     }
 
+    fn set_action(&self, action: ImeAction) {
+        set_ime_action(action);
+    }
+
     fn ensure_shown(&self) {
         call_static("ensureActive", &[]);
     }
@@ -179,6 +199,28 @@ fn call_static(method: &str, args: &[JValue<'_, '_>]) {
     });
     if let Err(err) = result {
         eprintln!("输入法调用 {method} 失败：{err}");
+    }
+}
+
+/// 告诉 Java 侧右下角动作键该显示什么（「下一项 / 搜索」）。
+///
+/// 字段是 static volatile，下一帧重挂输入法连接时自然读到；这里不必再单独
+/// `restartInput`——焦点切换本来就会走一次 [`set_active`]。
+fn set_ime_action(action: ImeAction) {
+    let Some(app) = APP.get() else {
+        return;
+    };
+    let code: jint = match action {
+        // EditorInfo.IME_ACTION_NEXT / IME_ACTION_SEARCH
+        ImeAction::Next => 5,
+        ImeAction::Search => 3,
+    };
+    let result = with_class(app, |env, class| {
+        env.call_static_method(class, "setImeAction", "(I)V", &[JValue::Int(code)])?;
+        Ok(())
+    });
+    if let Err(err) = result {
+        eprintln!("输入法动作键设置失败：{err}");
     }
 }
 

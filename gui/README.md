@@ -199,6 +199,8 @@ Bold 的子集（919 KB，OFL-1.1），标题/表头/车次号的粗体才有字
 系统输入法另有一条通道：`run_with` 的 `ime` 参数由平台侧实现 `ImeBridge`
 （桌面传 `None`，走 egui-winit），界面每帧把上屏 / 合成 / 删除事件转成 `egui::Event`
 推给输入框——Android 的 `NativeActivity` 没有 `InputConnection`，不接这一层中文进不来。
+软键盘右下角的动作键按焦点字段给：站站「出发」是「下一项」（按了跳到到达框），其余是
+「搜索」（按了只收键盘，不打开第一条详情；结果本来就是边打边查）。
 完整方案、环境要求与已知限制见 [`../docs/android.md`](../docs/android.md)。
 
 ## 数据

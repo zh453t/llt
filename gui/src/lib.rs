@@ -75,6 +75,17 @@ impl Insets {
     }
 }
 
+/// 软键盘右下角动作键的语义（对应 Android `EditorInfo.IME_ACTION_*`）。
+///
+/// 与焦点所在的输入框绑定：站站的出发框是「下一项」，其余查询框是「搜索」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImeAction {
+    /// 「下一项」：按了把焦点交给下一个输入框（站站：出发 → 到达）。
+    Next,
+    /// 「搜索」：按了收起键盘。查询本来就是边打边查，结果已经在下面。
+    Search,
+}
+
 /// 系统输入法送进界面的一条输入。
 ///
 /// 桌面根本没有这个枚举：egui-winit 会把 `WindowEvent::Ime` 自己转成
@@ -90,6 +101,8 @@ pub enum ImeInput {
     Delete { before: usize, after: usize },
     /// 回车 /「完成」。
     Enter,
+    /// 软键盘右下角的动作键（下一项 / 搜索 / 完成）。
+    Action(ImeAction),
     /// 用户自己把软键盘收起来了（返回键、键盘上的「收起」）。
     ///
     /// 系统只改窗口 insets，既不会通知输入法客户端，也不会让 egui 知道——输入框会
@@ -118,6 +131,13 @@ pub trait ImeBridge: Send + Sync {
     /// 根本不重绘，中文字要等到下一次别的事件才显示出来（实测约 1 秒）。平台侧
     /// 收到输入法事件后要用这个句柄催一帧。
     fn attach_context(&self, ctx: &egui::Context);
+
+    /// 焦点换到另一个输入框：告诉平台侧动作键该显示「下一项」还是「搜索」。
+    ///
+    /// 默认空实现——桌面没有这条通道，egui-winit 自己处理输入法。
+    fn set_action(&self, action: ImeAction) {
+        let _ = action;
+    }
 }
 
 /// 平台侧的应用级动作：返回键收完自己的页面之后，用它把控制权交回系统。

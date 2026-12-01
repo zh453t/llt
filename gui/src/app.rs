@@ -306,6 +306,9 @@ pub struct LltApp {
     /// 上一帧拿着键盘焦点的控件（而不是「有没有焦点」）：从出发框跳到到达框时
     /// 焦点一直是 `Some`，但输入法连接需要重挂一次。
     ime_focus: Option<egui::Id>,
+    /// 这一帧的软键盘动作键（下一项 / 搜索）。只在 `pump_ime` 里写，下一帧开头清空：
+    /// 动作键不能像普通回车那样顺手打开第一条详情。
+    ime_action: Option<crate::ImeAction>,
     /// 上一帧的可用尺寸（逻辑点），用来发现横竖屏/分屏变化。
     last_screen: egui::Vec2,
     /// 点击输入框后还要补几次「弹键盘」：egui 每次点击都会 interrupt_ime，
@@ -453,6 +456,7 @@ impl LltApp {
             dirty_since: None,
             save_failed: false,
             ime_focus: None,
+            ime_action: None,
             last_screen: egui::Vec2::ZERO,
             ime_reshow: 0,
         };
@@ -569,6 +573,16 @@ impl LltApp {
                     }))
                 }
                 crate::ImeInput::Enter => Some(enter_key()),
+                // 软键盘的动作键：先按回车走一遍（候选列表开着时选中它），
+                // 再让页面按 `ime_action` 决定是跳下一格还是只收键盘。
+                crate::ImeInput::Action(action) => {
+                    if ctx.text_edit_focused() {
+                        self.ime_action = Some(action);
+                        Some(enter_key())
+                    } else {
+                        None
+                    }
+                }
                 // 用户自己把键盘收了（返回键 / 键盘上的「收起」）。系统不会告诉 egui，
                 // 输入框会一直保持焦点、光标还在闪，之后再点一下界面又把键盘弹回来。
                 // 这里替它放手：焦点一没，下面那段「补两次 show」也就不会触发。
@@ -602,6 +616,10 @@ impl LltApp {
         if focused != self.ime_focus {
             self.ime_focus = focused;
             self.ime_reshow = 0;
+            // 先换动作键再挂连接：Java 侧这次 restartInput 会重新读 EditorInfo。
+            if let Some(action) = focused.and_then(ime_action_for) {
+                ime.set_action(action);
+            }
             ime.set_text_focus(focused.is_some());
             if focused.is_some() {
                 self.ime_reshow = 2;
@@ -1320,7 +1338,7 @@ impl LltApp {
                 self.refresh_train_search();
             }
             if response.has_focus() && enter_pressed(ui) {
-                self.open_first_result(Tab::Train);
+                self.enter_or_open(ui.ctx(), Tab::Train);
             }
             // 触摸屏上「清空 + 计数」在底栏（`train_bar`）。
             if !bar && !self.train_query.trim().is_empty() {
@@ -1540,7 +1558,7 @@ impl LltApp {
                 && !popup_open(ui, "station_candidates")
                 && enter_pressed(ui)
             {
-                self.open_first_result(Tab::Station);
+                self.enter_or_open(ui.ctx(), Tab::Station);
             }
         }
 
@@ -1893,7 +1911,7 @@ impl LltApp {
             && !popup_open(ui, "od_candidates_to")
             && enter_pressed(ui)
         {
-            self.open_first_result(Tab::Od);
+            self.enter_or_open(ui.ctx(), Tab::Od);
         }
 
         if self.od_results.is_empty() {
@@ -2733,6 +2751,7 @@ impl eframe::App for LltApp {
             self.last_screen = screen;
             ui.ctx().request_repaint();
         }
+        self.ime_action = None;
         self.pump_ime(ui.ctx());
         self.handle_back(ui.ctx());
         self.handle_shortcuts(ui.ctx());
@@ -3336,6 +3355,18 @@ impl LltApp {
         }
     }
 
+    /// 输入框里按回车：桌面打开第一条；手机软键盘的「搜索 / 完成」只收键盘。
+    ///
+    /// 手机上的结果本来就是边打边查，动作键把用户带进详情反而要再退回来；
+    /// 打开详情统一交给点行。站站「出发」的「下一项」不走这里（见 `od_ui`）。
+    fn enter_or_open(&mut self, ctx: &egui::Context, tab: Tab) {
+        if self.ime_action.is_some() {
+            ctx.memory_mut(|memory| memory.stop_text_input());
+        } else {
+            self.open_first_result(tab);
+        }
+    }
+
     /// 桌面键盘：←/→ 切换标签页（站站 / 车次 / 车站 / 设置）。
     ///
     /// 输入框里不抢（←/→ 是移光标）；弹窗 / 模态打开时也不抢，避免在弹窗背后换页。
@@ -3860,6 +3891,20 @@ fn focus_query_field(ctx: &egui::Context, id: egui::Id, text: &str) {
         select_all_text(ctx, id, text);
     }
     ctx.memory_mut(|memory| memory.request_focus(id));
+}
+
+/// 焦点输入框对应的软键盘动作键：「出发站」给「下一项」，其余查询框给「搜索」。
+///
+/// id 必须与 `query_input` 里的 `egui::Id::unique(salt)` 一致。
+fn ime_action_for(id: egui::Id) -> Option<crate::ImeAction> {
+    [
+        ("od-from", crate::ImeAction::Next),
+        ("od-to", crate::ImeAction::Search),
+        ("train", crate::ImeAction::Search),
+        ("station", crate::ImeAction::Search),
+    ]
+    .into_iter()
+    .find_map(|(salt, action)| (id == egui::Id::unique(salt)).then_some(action))
 }
 
 fn query_input<'a>(
@@ -7401,6 +7446,22 @@ mod swap_glyph_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ime_action_follows_field() {
+        use crate::ImeAction;
+        assert_eq!(
+            ime_action_for(egui::Id::unique("od-from")),
+            Some(ImeAction::Next)
+        );
+        for salt in ["od-to", "train", "station"] {
+            assert_eq!(
+                ime_action_for(egui::Id::unique(salt)),
+                Some(ImeAction::Search)
+            );
+        }
+        assert_eq!(ime_action_for(egui::Id::unique("nowhere")), None);
+    }
 
     #[test]
     fn clock_minutes_parses_clock_time() {
