@@ -53,6 +53,8 @@ pub struct Settings {
     pub od: OdSettings,
     pub detail: DetailSettings,
     pub columns: ColumnSettings,
+    /// 外观：字号 / 控件随界面缩放一起变。
+    pub appearance: AppearanceSettings,
 }
 
 /// 与具体查询无关的界面状态。
@@ -63,6 +65,33 @@ pub struct UiSettings {
     pub tab: Tab,
     /// 深浅色偏好（跟随系统 / 浅色 / 深色）。
     pub theme: ThemeChoice,
+}
+
+/// 外观：目前只有一档「界面缩放」，字号、按钮与间距一起缩放。
+///
+/// 用整数百分比而不是 f32：配置结构体保持 `Eq`，手改文件也直观。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppearanceSettings {
+    /// 100 = 默认；允许 80–160，超出范围按 100 处理。
+    pub scale_percent: u16,
+}
+
+impl Default for AppearanceSettings {
+    fn default() -> Self {
+        Self { scale_percent: 100 }
+    }
+}
+
+impl AppearanceSettings {
+    /// 配置里的百分比 → 可用的缩放系数（坏值回到 100%）。
+    pub fn scale(&self) -> f32 {
+        if (80..=160).contains(&self.scale_percent) {
+            f32::from(self.scale_percent) / 100.0
+        } else {
+            1.0
+        }
+    }
 }
 
 /// 深浅色偏好。落盘用 `snake_case`：`system` / `light` / `dark`。
@@ -181,6 +210,7 @@ impl Default for Settings {
             od: OdSettings::default(),
             detail: DetailSettings::default(),
             columns: ColumnSettings::default(),
+            appearance: AppearanceSettings::default(),
         }
     }
 }
@@ -311,6 +341,7 @@ mod tests {
     fn sample() -> Settings {
         Settings {
             version: CONFIG_VERSION,
+            appearance: AppearanceSettings { scale_percent: 125 },
             ui: UiSettings {
                 tab: Tab::Station,
                 theme: ThemeChoice::Dark,
@@ -476,6 +507,18 @@ mod tests {
         let (settings, _) = load(&path);
         assert_eq!(settings.train.query.chars().count(), MAX_QUERY_CHARS);
         fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn appearance_scale_rejects_out_of_range() {
+        let mut appearance = AppearanceSettings::default();
+        assert_eq!(appearance.scale(), 1.0);
+        appearance.scale_percent = 125;
+        assert_eq!(appearance.scale(), 1.25);
+        appearance.scale_percent = 0;
+        assert_eq!(appearance.scale(), 1.0);
+        appearance.scale_percent = 500;
+        assert_eq!(appearance.scale(), 1.0);
     }
 
     #[test]

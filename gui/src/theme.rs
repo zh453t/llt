@@ -30,20 +30,20 @@ pub const FONT_MONO: f32 = 14.0;
 // 数值都留在下面这几个常量里，界面只调访问函数。
 
 /// 鼠标下的输入框 / 按钮 / 日期选择器高度。
-const CONTROL_HEIGHT_MOUSE: f32 = 30.0;
+const CONTROL_HEIGHT_MOUSE: f32 = 32.0;
 /// 触摸屏的控件高度：手指落点约 9 mm，30 点太紧。
 const CONTROL_HEIGHT_TOUCH: f32 = 37.0;
 /// 鼠标下的结果列表行高。
-const LIST_ROW_HEIGHT_MOUSE: f32 = 28.0;
+const LIST_ROW_HEIGHT_MOUSE: f32 = 30.0;
 const LIST_ROW_HEIGHT_TOUCH: f32 = 32.0;
 /// 鼠标下的列表表头高度。
-const LIST_HEADER_HEIGHT_MOUSE: f32 = 30.0;
+const LIST_HEADER_HEIGHT_MOUSE: f32 = 32.0;
 const LIST_HEADER_HEIGHT_TOUCH: f32 = 34.0;
 /// 鼠标下的详情（停站表 / 经由表）行高。
-const DETAIL_ROW_HEIGHT_MOUSE: f32 = 26.0;
+const DETAIL_ROW_HEIGHT_MOUSE: f32 = 28.0;
 const DETAIL_ROW_HEIGHT_TOUCH: f32 = 30.0;
 /// 详情表格表头高度。
-const DETAIL_HEADER_HEIGHT_MOUSE: f32 = 26.0;
+const DETAIL_HEADER_HEIGHT_MOUSE: f32 = 28.0;
 const DETAIL_HEADER_HEIGHT_TOUCH: f32 = 30.0;
 
 // ---------------------------------------------------------------- 指针类型
@@ -119,7 +119,7 @@ pub fn list_header_height() -> f32 {
 /// 设置页「表格列」清单的行高：触摸时按手指放宽。
 pub fn column_row_height() -> f32 {
     match pointer() {
-        Pointer::Mouse => 30.0,
+        Pointer::Mouse => 32.0,
         Pointer::Touch => 44.0,
     }
 }
@@ -152,7 +152,7 @@ pub fn popup_checkbox_size() -> f32 {
 /// 筛选 chip 的高度与内边距：比控件矮一档，一行能放更多个，也不至于点不中。
 pub fn chip_height() -> f32 {
     match pointer() {
-        Pointer::Mouse => 22.0,
+        Pointer::Mouse => 24.0,
         Pointer::Touch => 30.0,
     }
 }
@@ -160,7 +160,7 @@ pub fn chip_height() -> f32 {
 /// 筛选 chip 的内边距（左右, 上下）。
 pub fn chip_padding() -> Vec2 {
     match pointer() {
-        Pointer::Mouse => Vec2::new(6.0, 1.0),
+        Pointer::Mouse => Vec2::new(7.0, 2.0),
         Pointer::Touch => Vec2::new(8.0, 2.0),
     }
 }
@@ -400,13 +400,13 @@ fn apply_spacing(style: &mut egui::Style) {
     let spacing = &mut style.spacing;
     // 行高在触摸屏上大一号，行距同比放大，免得表格看起来贴在一起。
     let gap_y = match pointer() {
-        Pointer::Mouse => 6.0,
+        Pointer::Mouse => 7.0,
         Pointer::Touch => 8.0,
     };
     spacing.item_spacing = Vec2::new(GAP_S, gap_y);
-    spacing.button_padding = Vec2::new(10.0, 5.0);
+    spacing.button_padding = Vec2::new(11.0, 6.0);
     // 输入框、按钮、日期选择器都以此为最小高度，保证同一行高度一致。
-    spacing.interact_size = Vec2::new(40.0, control_height());
+    spacing.interact_size = Vec2::new(42.0, control_height());
     spacing.icon_width = 14.0;
     spacing.icon_width_inner = 8.0;
     spacing.indent = 16.0;

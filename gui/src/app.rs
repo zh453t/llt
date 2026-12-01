@@ -222,6 +222,10 @@ pub struct LltApp {
     tab: Tab,
     /// 深浅色偏好（`ThemeChoice`），改了就落盘。
     theme: config::ThemeChoice,
+    /// 界面缩放（1.0 = 100%）：字号、按钮、间距一起放大。
+    ui_scale: f32,
+    /// 刚调用过 `set_zoom_factor`、等 egui 在帧末生效的目标值。
+    pending_zoom: Option<f32>,
     /// 三个查询页各自的查询日期（互不影响，各自落盘）。
     dates: Dates,
 
@@ -345,6 +349,9 @@ impl LltApp {
         let (settings, config_warning) = config::load(&config_path);
         // 上次选的深浅色（默认跟随系统）。
         cc.egui_ctx.set_theme(settings.ui.theme.preference());
+        // 界面缩放：字号与控件尺寸一起缩放（Ctrl +/-/0 也是同一套）。
+        let ui_scale = settings.appearance.scale();
+        cc.egui_ctx.set_zoom_factor(ui_scale);
         let data_page = crate::data::DataPage::new(platform.dirs.clone(), platform.files.clone());
         let mut app = Self {
             db: None,
@@ -357,6 +364,8 @@ impl LltApp {
             // 上次停留的标签页；第一次启动是第一位（站站）。
             tab: settings.ui.tab,
             theme: settings.ui.theme,
+            ui_scale,
+            pending_zoom: Some(ui_scale),
             dates: Dates {
                 od: startup_date(settings.od.date),
                 train: startup_date(settings.train.date),
@@ -641,6 +650,9 @@ impl LltApp {
             },
             detail: config::DetailSettings {
                 via_stations_only: self.via_stations_only,
+            },
+            appearance: config::AppearanceSettings {
+                scale_percent: (self.ui_scale * 100.0).round().clamp(80.0, 160.0) as u16,
             },
             columns: config::ColumnSettings {
                 od: self
@@ -2668,6 +2680,7 @@ impl eframe::App for LltApp {
         // 数据页的后台任务（启动时的版本检查、下载重建）在任何页面都要收尾：
         // 否则用户不打开「设置」就永远看不到结果，库也一直不重开。
         self.poll_data(ui.ctx());
+        self.sync_zoom(ui.ctx());
         self.persist(ui.ctx());
         self.sync_system_bars(ui.ctx());
         if !self.window_fitted {
@@ -3267,6 +3280,7 @@ impl LltApp {
     /// 输入框里不抢（←/→ 是移光标）；弹窗 / 模态打开时也不抢，避免在弹窗背后换页。
     fn handle_tab_keys(&mut self, ctx: &egui::Context) {
         if ctx.text_edit_focused()
+            || ctx.memory(|memory| memory.focused().is_some())
             || ctx.any_popup_open()
             || ctx.memory(|memory| memory.top_modal_layer().is_some())
         {
@@ -3302,6 +3316,10 @@ impl LltApp {
                 // 设置页条目多，纵向间距比别处再紧一档（8 → 4）。
                 ui.spacing_mut().item_spacing.y = theme::GAP_XS;
                 self.query_settings_ui(ui);
+                ui.add_space(theme::GAP_XS);
+                ui.separator();
+                ui.add_space(theme::GAP_XS);
+                self.appearance_settings_ui(ui);
                 ui.add_space(theme::GAP_XS);
                 ui.separator();
                 ui.add_space(theme::GAP_XS);
@@ -3546,6 +3564,65 @@ impl LltApp {
     ///
     /// 两行的标签列同宽、控件同高，右边才对得齐；选项都做成按钮/勾选框，
     /// 而不是只有选中的那一个才有底色（未选中的看起来像正文，不像可点的东西）。
+    /// 等 egui 把 `set_zoom_factor` 应用完；之后把键盘（Ctrl +/-/0）改的缩放读回来。
+    fn sync_zoom(&mut self, ctx: &egui::Context) {
+        let zoom = ctx.zoom_factor();
+        if let Some(target) = self.pending_zoom {
+            if (zoom - target).abs() < 0.001 {
+                self.pending_zoom = None;
+            }
+            return;
+        }
+        if (zoom - self.ui_scale).abs() > 0.001 {
+            self.ui_scale = zoom;
+        }
+    }
+
+    /// 设置界面缩放（0.8–1.6），下一帧生效；落盘由 `persist` 的快照比较负责。
+    fn set_ui_scale(&mut self, ctx: &egui::Context, scale: f32) {
+        let scale = scale.clamp(0.8, 1.6);
+        self.ui_scale = scale;
+        self.pending_zoom = Some(scale);
+        ctx.set_zoom_factor(scale);
+    }
+
+    /// 「外观」小节：界面缩放（字号、按钮、间距一起变）。
+    fn appearance_settings_ui(&mut self, ui: &mut Ui) {
+        ui.label(
+            RichText::new("外观")
+                .size(theme::FONT_SECTION)
+                .family(fonts::bold_family()),
+        );
+        ui.add_space(theme::GAP_XS);
+        ui.horizontal(|ui| {
+            setting_label_cell(ui, "界面缩放", theme::SETTING_LABEL_WIDTH);
+            // 用 − / + 而不是滑杆：egui 的滑杆没有键盘步进，鼠标拖动在远程桌面 /
+            // 触摸屏上也不稳；按钮可点、可 Tab 聚焦、可回车，步长 5%。
+            if ui
+                .add_enabled(self.ui_scale > 0.8, egui::Button::new("−"))
+                .clicked()
+            {
+                self.set_ui_scale(ui.ctx(), self.ui_scale - 0.05);
+            }
+            ui.add_sized(
+                [52.0, theme::control_height()],
+                egui::Label::new(
+                    RichText::new(format!("{}%", (self.ui_scale * 100.0).round() as i32)).strong(),
+                ),
+            );
+            if ui
+                .add_enabled(self.ui_scale < 1.6, egui::Button::new("+"))
+                .clicked()
+            {
+                self.set_ui_scale(ui.ctx(), self.ui_scale + 0.05);
+            }
+            if ui.button(meta("重置")).clicked() {
+                self.set_ui_scale(ui.ctx(), 1.0);
+            }
+        });
+        ui.label(meta("字号、按钮和间距一起缩放；Ctrl + / Ctrl - / Ctrl 0 也能调。").weak());
+    }
+
     fn query_settings_ui(&mut self, ui: &mut Ui) {
         ui.label(
             RichText::new("查询")
