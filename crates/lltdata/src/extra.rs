@@ -121,7 +121,7 @@ impl Extra {
 
 /// 读 `extra.dat` 并解析；缺失或损坏只记 note。
 ///
-/// 返回 `(调向站, 企业表)`：解析失败时退回只读 S1，交路的担当企业仍然可用。
+/// 返回 `(extra, 企业表)`：解析失败时退回只读 S1，交路的担当企业仍然可用。
 pub fn load(
     shards: &crate::archive::ShardDir,
     notes: &mut Vec<String>,
@@ -130,7 +130,12 @@ pub fn load(
         notes.push("缺少 extra.dat，担当企业显示为编号，调向站不可用".to_owned());
         return (None, Vec::new());
     };
-    match Extra::parse(&bytes).with_context(|| "解析 extra.dat 失败") {
+    from_bytes(&bytes, notes)
+}
+
+/// [`load`] 的纯函数部分，便于单测覆盖「企业表要随解析结果一起返回」。
+fn from_bytes(bytes: &[u8], notes: &mut Vec<String>) -> (Option<Extra>, Vec<String>) {
+    match Extra::parse(bytes).with_context(|| "解析 extra.dat 失败") {
         Ok(extra) => {
             if extra.consumed != bytes.len() {
                 notes.push(format!(
@@ -139,14 +144,13 @@ pub fn load(
                     bytes.len()
                 ));
             }
-            (Some(extra), Vec::new())
+            // 企业表（S1）在解析成功时同样要交给交路用，否则担当会退化成 `?id`。
+            let companies = extra.companies.clone();
+            (Some(extra), companies)
         }
         Err(err) => {
             notes.push(format!("{err:#}（只取企业表，调向站不可用）"));
-            (
-                None,
-                crate::duty::read_companies(&bytes).unwrap_or_default(),
-            )
+            (None, crate::duty::read_companies(bytes).unwrap_or_default())
         }
     }
 }
@@ -207,5 +211,36 @@ mod tests {
     fn truncated_tail_is_an_error() {
         let bytes = [0, 1, 1, b'a', 0, 0, 0, 0, 0, 0, 0, 1, 0, 7, 2, 0, 3];
         assert!(Extra::parse(&bytes).is_err());
+    }
+
+    /// 回归：解析成功时也要把企业表交给交路，否则 GUI / CLI 的担当会退化成 `?359`。
+    #[test]
+    fn load_returns_companies_on_success() {
+        let Some(bytes) = fixture() else {
+            eprintln!("跳过：缺少 out/data/an/extra.dat");
+            return;
+        };
+        let mut notes = Vec::new();
+        let (extra, companies) = from_bytes(&bytes, &mut notes);
+        let extra = extra.expect("fixture 应能解析");
+        assert!(!companies.is_empty(), "解析成功时企业表不能为空");
+        assert_eq!(companies.len(), extra.companies.len());
+        // jlb.dat 的 company_id 全部能落到企业表上。
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../out/data/an/jlb.dat");
+        if let Ok(jlb) = std::fs::read(path) {
+            let duties = crate::duty::Duties::parse(&jlb, &companies).unwrap();
+            let bad: Vec<&str> = duties
+                .items
+                .iter()
+                .map(|d| d.company.as_str())
+                .filter(|c| c.starts_with('?'))
+                .collect();
+            assert!(
+                bad.is_empty(),
+                "有 {} 条交路的企业未解析：{:?}",
+                bad.len(),
+                bad.first()
+            );
+        }
     }
 }
