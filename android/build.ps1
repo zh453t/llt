@@ -153,4 +153,17 @@ try {
     Write-Host "安装：adb install -r `"$apk`""
 } finally {
     Pop-Location
+    # cargo 的进度条是用 256 色灰（SGR 38;5;8）画在同一个终端上的，退出时不保证复位；
+    # 不还原的话，跑完之后紧接着的提示符会一直是灰的。
+    # 先复位控制台属性（关掉 VT 的老 conhost 只认这个），再推一个 SGR 复位，
+    # 让 VT 终端（Windows Terminal / ConPTY）回到自己配色方案里的默认色；
+    # 输出被重定向时不推，免得把转义序列写进管道 / 文件。
+    try {
+        [Console]::ResetColor()
+        if (-not [Console]::IsOutputRedirected -and $Host.UI.SupportsVirtualTerminal) {
+            [Console]::Write("`e[0m")
+        }
+    } catch {
+        # 没有控制台时上面几句会失败，忽略
+    }
 }
