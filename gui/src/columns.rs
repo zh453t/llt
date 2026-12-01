@@ -7,6 +7,9 @@
 //! 宽度是「窄屏用的自然宽度」：表格按它排初始列宽，窗口更宽时 `grow > 0` 的列
 //! （站名、区段这类文本）分掉多余空间，时刻/数字列保持不变，这样上下两行的时刻
 //! 才能对齐着比。用户还可以拖动列分隔线微调；除状态列外都可以拖。
+//!
+//! 这份宽度含单元格的左右内边距（`theme::CELL_PAD_X` × 2）：渲染时
+//! `app::cell_pad` 会把内容再缩进同样多，所以调宽时要连内边距一起算。
 
 /// 站站结果表。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -118,14 +121,16 @@ impl OdColumn {
 
     pub fn spec(self) -> Spec<Self> {
         match self {
-            // 「状态」两个汉字要 26 点，再小表头就被截成「…」。
+            // 「状态」两个汉字要 26 点，加上左右内边距（2 × `theme::CELL_PAD_X`）共 34，
+            // 再小表头就被截成「…」。
             Self::Status => spec(self, "状态", false, 34.0, 34.0, 0),
             Self::Code => spec(self, "车次", false, 84.0, 78.0, 0),
             Self::From => spec(self, "出发站", false, 84.0, 74.0, 1),
+            // 「06:18」+ 跨天的「+1」要 57.6 点，加内边距后 68 仍有余量。
             Self::Depart => spec(self, "出发时间", false, 68.0, 64.0, 0),
             Self::To => spec(self, "到达站", false, 84.0, 74.0, 1),
             Self::Arrive => spec(self, "到达时间", false, 68.0, 64.0, 0),
-            // 「18小时46分」「1天10小时05分」最长要 104 点，再窄就省略号收尾。
+            // 「1天10小时05分」最长要 101.6 点，加内边距后 112 仍放得下；再窄就省略号收尾。
             Self::Duration => spec(self, "历时", false, 112.0, 104.0, 0),
             Self::Fare => spec(self, "票价", true, 80.0, 72.0, 0),
             Self::Km => spec(self, "里程", true, 82.0, 74.0, 0),
@@ -207,6 +212,7 @@ impl TrainColumn {
             Self::Kind => spec(self, "类型", false, 92.0, 80.0, 0),
             Self::Route => spec(self, "始发 → 终到", false, 150.0, 120.0, 1),
             Self::Km => spec(self, "里程", true, 84.0, 76.0, 0),
+            // 「123 天」要 43.3 点，加内边距后 58 仍放得下（「天数」列不设省略号）。
             Self::Days => spec(self, "天数", true, 58.0, 52.0, 0),
             Self::Date => spec(self, "开行日期", false, 168.0, 150.0, 0),
         }
@@ -268,7 +274,8 @@ impl StationColumn {
             Self::Arrive => spec(self, "到达", false, 76.0, 72.0, 0),
             Self::Depart => spec(self, "发车", false, 76.0, 72.0, 0),
             Self::Dwell => spec(self, "停留", true, 64.0, 56.0, 0),
-            Self::Day => spec(self, "第几天", true, 58.0, 52.0, 0),
+            // 「第 12 天」要 53.4 点，加内边距取 62（右对齐、不省略）。
+            Self::Day => spec(self, "第几天", true, 62.0, 52.0, 0),
             Self::Km => spec(self, "本站里程", true, 82.0, 74.0, 0),
             Self::Kind => spec(self, "类型", false, 92.0, 80.0, 0),
             Self::Route => spec(self, "始发 → 终到", false, 110.0, 100.0, 1),
@@ -340,9 +347,12 @@ impl StopColumn {
             Self::Arrive => spec(self, "到达", false, 66.0, 60.0, 0),
             Self::Depart => spec(self, "发车", false, 66.0, 60.0, 0),
             Self::Dwell => spec(self, "停留", true, 58.0, 52.0, 0),
-            Self::Km => spec(self, "里程", true, 66.0, 60.0, 0),
-            Self::Day => spec(self, "天", true, 58.0, 52.0, 0),
-            Self::Speed => spec(self, "均速", true, 72.0, 64.0, 0),
+            // 「1142 km」要 58.8 点，加内边距取 68。
+            Self::Km => spec(self, "里程", true, 68.0, 60.0, 0),
+            // 「第 12 天」要 53.4 点，加内边距取 62（右对齐、不省略）。
+            Self::Day => spec(self, "天", true, 62.0, 52.0, 0),
+            // 「298 km/h」要 65.5 点，加内边距取 74。
+            Self::Speed => spec(self, "均速", true, 74.0, 64.0, 0),
         }
     }
 

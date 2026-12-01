@@ -1408,18 +1408,20 @@ impl LltApp {
                 let train = rows[index];
                 let running = index < running_count;
                 let window = date_window(train.date_from, train.date_to);
-                row.col(|ui| match column {
-                    Col::Status => status_cell(ui, running),
-                    Col::Code => train_code_cell(ui, &train.code, Some(window.as_str())),
-                    Col::Kind => {
-                        ui.add(egui::Label::new(&train.kind).truncate());
-                    }
-                    Col::Route => route_cell(ui, &train.first, &train.last),
-                    Col::Km => right_label(ui, format!("{} km", train.total_km)),
-                    Col::Days => right_label(ui, format!("{} 天", train.days)),
-                    Col::Date => {
-                        ui.label(meta(window.clone()));
-                    }
+                row.col(|ui| {
+                    cell_pad(ui, |ui| match column {
+                        Col::Status => status_cell(ui, running),
+                        Col::Code => train_code_cell(ui, &train.code, Some(window.as_str())),
+                        Col::Kind => {
+                            ui.add(egui::Label::new(&train.kind).truncate());
+                        }
+                        Col::Route => route_cell(ui, &train.first, &train.last),
+                        Col::Km => right_label(ui, format!("{} km", train.total_km)),
+                        Col::Days => right_label(ui, format!("{} 天", train.days)),
+                        Col::Date => {
+                            ui.label(meta(window.clone()));
+                        }
+                    })
                 });
             },
         )
@@ -1712,19 +1714,21 @@ impl LltApp {
                 let running = index < running_count;
                 let route = format!("{} → {} · 全程车次 {}", stop.first, stop.last, stop.code);
                 let day_offset = stop.day - 1;
-                row.col(|ui| match column {
-                    Col::Status => status_cell(ui, running),
-                    Col::Code => train_code_cell(ui, &stop.display_train, Some(route.as_str())),
-                    Col::Station => station_name_cell(ui, &stop.station),
-                    Col::Arrive => time_cell(ui, &stop.arrive, day_offset),
-                    Col::Depart => time_cell(ui, &stop.depart, day_offset),
-                    Col::Dwell => right_label(ui, format!("{} 分", stop.dwell_min)),
-                    Col::Day => right_label(ui, format!("第 {} 天", stop.day)),
-                    Col::Km => right_label(ui, format!("{} km", stop.km)),
-                    Col::Kind => {
-                        ui.add(egui::Label::new(&stop.kind).truncate());
-                    }
-                    Col::Route => route_cell(ui, &stop.first, &stop.last),
+                row.col(|ui| {
+                    cell_pad(ui, |ui| match column {
+                        Col::Status => status_cell(ui, running),
+                        Col::Code => train_code_cell(ui, &stop.display_train, Some(route.as_str())),
+                        Col::Station => station_name_cell(ui, &stop.station),
+                        Col::Arrive => time_cell(ui, &stop.arrive, day_offset),
+                        Col::Depart => time_cell(ui, &stop.depart, day_offset),
+                        Col::Dwell => right_label(ui, format!("{} 分", stop.dwell_min)),
+                        Col::Day => right_label(ui, format!("第 {} 天", stop.day)),
+                        Col::Km => right_label(ui, format!("{} km", stop.km)),
+                        Col::Kind => {
+                            ui.add(egui::Label::new(&stop.kind).truncate());
+                        }
+                        Col::Route => route_cell(ui, &stop.first, &stop.last),
+                    })
                 });
             },
         )
@@ -2138,7 +2142,7 @@ impl LltApp {
                 } else {
                     None
                 };
-                row.col(|ui| od_cell(ui, column, hit, running, fare.as_ref()));
+                row.col(|ui| cell_pad(ui, |ui| od_cell(ui, column, hit, running, fare.as_ref())));
             },
         )
     }
@@ -4254,7 +4258,7 @@ fn stops_table_ui(
                         header.col(|ui| {
                             edges.push(ui.max_rect().right());
                             cells.push(ui.max_rect());
-                            column_head(ui, spec, active == Some(index));
+                            cell_pad(ui, |ui| column_head(ui, spec, active == Some(index)));
                         });
                     }
                 })
@@ -4271,86 +4275,89 @@ fn stops_table_ui(
                         // 不再按「第 N 天」画跨日分隔线：「天」列本身已经写明第几天，
                         // 那条横线在密集表格里只会和斑马纹、行分隔线抢注意力。
                         for spec in &specs {
-                            row.col(|ui| match spec.column {
-                                Col::Station => {
-                                    let is_terminal = stop.seq == 1 || Some(stop.seq) == last_seq;
-                                    let text = if is_terminal {
-                                        bold(&stop.station)
-                                    } else {
-                                        RichText::new(&stop.station)
-                                    };
-                                    let tip = format!(
-                                        "{} · 停留 {} 分
+                            row.col(|ui| {
+                                cell_pad(ui, |ui| match spec.column {
+                                    Col::Station => {
+                                        let is_terminal =
+                                            stop.seq == 1 || Some(stop.seq) == last_seq;
+                                        let text = if is_terminal {
+                                            bold(&stop.station)
+                                        } else {
+                                            RichText::new(&stop.station)
+                                        };
+                                        let tip = format!(
+                                            "{} · 停留 {} 分
 点击查看该站的时刻表",
-                                        stop.station, stop.dwell_min
-                                    );
-                                    // 车次切换 / 调向都只做车站名后面的小标记：
-                                    // 不新增列，表格宽度与列配置都不变。
-                                    let switched = index > 0
-                                        && stops[index - 1].display_train != stop.display_train;
-                                    let mut badges: Vec<(String, String, egui::Color32)> =
-                                        Vec::new();
-                                    if switched {
-                                        // 橙色：和站名的深蓝链接分开，语义同经由页的「换线」。
-                                        badges.push((
-                                            format!("→{}", stop.display_train),
-                                            format!("从本站起车次改为 {}", stop.display_train),
-                                            ui.visuals().warn_fg_color,
-                                        ));
-                                    }
-                                    if stop.is_turn {
-                                        badges.push((
-                                            "调向".to_owned(),
-                                            "列车在本站调向（换向运行）".to_owned(),
-                                            theme::turn_color(ui.visuals().dark_mode),
-                                        ));
-                                    }
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = theme::GAP_XS;
-                                        let badge_font =
-                                            egui::FontId::proportional(theme::FONT_META);
-                                        let reserve = badges
-                                            .iter()
-                                            .map(|(text, _, _)| {
-                                                text_width(ui, text, badge_font.clone())
-                                                    + theme::GAP_XS
-                                            })
-                                            .sum::<f32>();
-                                        ui.allocate_ui_with_layout(
-                                            egui::vec2(
-                                                (ui.available_width() - reserve).max(24.0),
-                                                ui.available_height(),
-                                            ),
-                                            Layout::left_to_right(Align::Center),
-                                            |ui| {
-                                                if link_cell(ui, text, tip) {
-                                                    clicked = Some(stop.station.clone());
-                                                }
-                                            },
+                                            stop.station, stop.dwell_min
                                         );
-                                        for (text, tip, color) in badges {
-                                            ui.label(
-                                                RichText::new(text)
-                                                    .color(color)
-                                                    .size(theme::FONT_META),
-                                            )
-                                            .on_hover_text(tip);
+                                        // 车次切换 / 调向都只做车站名后面的小标记：
+                                        // 不新增列，表格宽度与列配置都不变。
+                                        let switched = index > 0
+                                            && stops[index - 1].display_train != stop.display_train;
+                                        let mut badges: Vec<(String, String, egui::Color32)> =
+                                            Vec::new();
+                                        if switched {
+                                            // 橙色：和站名的深蓝链接分开，语义同经由页的「换线」。
+                                            badges.push((
+                                                format!("→{}", stop.display_train),
+                                                format!("从本站起车次改为 {}", stop.display_train),
+                                                ui.visuals().warn_fg_color,
+                                            ));
                                         }
-                                    });
-                                }
-                                Col::Arrive => {
-                                    ui.label(RichText::new(&stop.arrive).monospace());
-                                }
-                                Col::Depart => {
-                                    ui.label(RichText::new(&stop.depart).monospace());
-                                }
-                                // 始发/终到没有停留：`---` 比「0 分」少一点误会。
-                                Col::Dwell => right_label(ui, dwell_text(stop.dwell_min)),
-                                Col::Km => right_label(ui, format!("{} km", stop.km)),
-                                Col::Day => right_label(ui, format!("第 {} 天", stop.day)),
-                                Col::Speed => {
-                                    right_label(ui, speed_text(index, stop, origin_depart))
-                                }
+                                        if stop.is_turn {
+                                            badges.push((
+                                                "调向".to_owned(),
+                                                "列车在本站调向（换向运行）".to_owned(),
+                                                theme::turn_color(ui.visuals().dark_mode),
+                                            ));
+                                        }
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+                                            let badge_font =
+                                                egui::FontId::proportional(theme::FONT_META);
+                                            let reserve = badges
+                                                .iter()
+                                                .map(|(text, _, _)| {
+                                                    text_width(ui, text, badge_font.clone())
+                                                        + theme::GAP_XS
+                                                })
+                                                .sum::<f32>();
+                                            ui.allocate_ui_with_layout(
+                                                egui::vec2(
+                                                    (ui.available_width() - reserve).max(24.0),
+                                                    ui.available_height(),
+                                                ),
+                                                Layout::left_to_right(Align::Center),
+                                                |ui| {
+                                                    if link_cell(ui, text, tip) {
+                                                        clicked = Some(stop.station.clone());
+                                                    }
+                                                },
+                                            );
+                                            for (text, tip, color) in badges {
+                                                ui.label(
+                                                    RichText::new(text)
+                                                        .color(color)
+                                                        .size(theme::FONT_META),
+                                                )
+                                                .on_hover_text(tip);
+                                            }
+                                        });
+                                    }
+                                    Col::Arrive => {
+                                        ui.label(RichText::new(&stop.arrive).monospace());
+                                    }
+                                    Col::Depart => {
+                                        ui.label(RichText::new(&stop.depart).monospace());
+                                    }
+                                    // 始发/终到没有停留：`---` 比「0 分」少一点误会。
+                                    Col::Dwell => right_label(ui, dwell_text(stop.dwell_min)),
+                                    Col::Km => right_label(ui, format!("{} km", stop.km)),
+                                    Col::Day => right_label(ui, format!("第 {} 天", stop.day)),
+                                    Col::Speed => {
+                                        right_label(ui, speed_text(index, stop, origin_depart))
+                                    }
+                                })
                             });
                         }
                         if index == 0 {
@@ -4601,7 +4608,7 @@ fn via_table_ui(
     // 触摸屏（手机）线路列可能按 `/` 拆成多行，行高要跟着变。
     let multiline = theme::pointer() == theme::Pointer::Touch;
     let show_km = width >= 300.0;
-    let station_width = (width * 0.32).clamp(96.0, 132.0);
+    let station_width = (width * 0.32).clamp(96.0, 132.0) + theme::CELL_PAD_X * 2.0;
     let header_top = ui.cursor().top();
     // max_height 是「表头 + 表体」的总高度；max_scroll_height 只约束表体。
     let pitch = theme::detail_row_height() + ui.spacing().item_spacing.y;
@@ -4616,15 +4623,15 @@ fn via_table_ui(
         .column(Column::initial(station_width).at_least(96.0))
         .column(Column::remainder().at_least(96.0));
     if show_km {
-        table = table.column(Column::initial(76.0));
+        table = table.column(Column::initial(76.0 + theme::CELL_PAD_X * 2.0));
     }
 
     table
         .header(theme::detail_header_height(), |mut header| {
-            header.col(|ui| table_head(ui, "站点"));
-            header.col(|ui| table_head(ui, "线路"));
+            header.col(|ui| cell_pad(ui, |ui| table_head(ui, "站点")));
+            header.col(|ui| cell_pad(ui, |ui| table_head(ui, "线路")));
             if show_km {
-                header.col(|ui| table_head_right(ui, "里程"));
+                header.col(|ui| cell_pad(ui, |ui| table_head_right(ui, "里程")));
             }
         })
         .body(|mut body| {
@@ -4648,65 +4655,72 @@ fn via_table_ui(
                 let changed = !new_lines.is_empty();
 
                 row.col(|ui| {
-                    let text = RichText::new(&point.station);
-                    let text = if !point.is_station {
-                        text.weak().italics()
-                    } else if is_stop {
-                        text.color(ui.visuals().hyperlink_color)
-                    } else {
-                        text
-                    };
-                    ui.add(egui::Label::new(text).truncate())
-                        .on_hover_text(if point.is_station {
-                            if is_stop {
-                                "本站停靠"
-                            } else {
-                                "通过（不停站）"
-                            }
+                    cell_pad(ui, |ui| {
+                        let text = RichText::new(&point.station);
+                        let text = if !point.is_station {
+                            text.weak().italics()
+                        } else if is_stop {
+                            text.color(ui.visuals().hyperlink_color)
                         } else {
-                            "非办客站点（线路所 / 信号所 / 未收录等）"
-                        });
+                            text
+                        };
+                        ui.add(egui::Label::new(text).truncate()).on_hover_text(
+                            if point.is_station {
+                                if is_stop {
+                                    "本站停靠"
+                                } else {
+                                    "通过（不停站）"
+                                }
+                            } else {
+                                "非办客站点（线路所 / 信号所 / 未收录等）"
+                            },
+                        );
+                    })
                 });
                 row.col(|ui| {
-                    let warn = ui.visuals().warn_fg_color;
-                    let tip = if changed {
-                        format!("由此进入 {}", new_lines.join(" / "))
-                    } else {
-                        point.line.clone()
-                    };
-                    // 跨线站的线路名写作 `A/B`（共用本站）。触摸屏上不再截成「A/…」，
-                    // 而是按 `/` 拆开、每条线占一行；行高由下面的循环按段数放大。
-                    if multiline && point.line.contains('/') {
-                        // 用一个带换行符的 Label，而不是 ui.vertical + 多个 Label：
-                        // 前者的垂直居中与其它单元格完全一致；ui.vertical 在单元格里
-                        // 会贴顶，上下内边距一多一少。
-                        let joined = point
-                            .line
-                            .split('/')
-                            .map(str::trim)
-                            .filter(|segment| !segment.is_empty())
-                            .collect::<Vec<_>>()
-                            .join(
-                                "
-",
-                            );
-                        let mut text = RichText::new(joined);
-                        if changed {
-                            text = text.color(warn);
-                        }
-                        ui.add(egui::Label::new(text)).on_hover_text(tip);
-                    } else {
-                        let text = if changed {
-                            RichText::new(&point.line).color(warn)
+                    cell_pad(ui, |ui| {
+                        let warn = ui.visuals().warn_fg_color;
+                        let tip = if changed {
+                            format!("由此进入 {}", new_lines.join(" / "))
                         } else {
-                            RichText::new(&point.line)
+                            point.line.clone()
                         };
-                        ui.add(egui::Label::new(text).truncate()).on_hover_text(tip);
-                    }
+                        // 跨线站的线路名写作 `A/B`（共用本站）。触摸屏上不再截成「A/…」，
+                        // 而是按 `/` 拆开、每条线占一行；行高由下面的循环按段数放大。
+                        if multiline && point.line.contains('/') {
+                            // 用一个带换行符的 Label，而不是 ui.vertical + 多个 Label：
+                            // 前者的垂直居中与其它单元格完全一致；ui.vertical 在单元格里
+                            // 会贴顶，上下内边距一多一少。
+                            let joined = point
+                                .line
+                                .split('/')
+                                .map(str::trim)
+                                .filter(|segment| !segment.is_empty())
+                                .collect::<Vec<_>>()
+                                .join(
+                                    "
+",
+                                );
+                            let mut text = RichText::new(joined);
+                            if changed {
+                                text = text.color(warn);
+                            }
+                            ui.add(egui::Label::new(text)).on_hover_text(tip);
+                        } else {
+                            let text = if changed {
+                                RichText::new(&point.line).color(warn)
+                            } else {
+                                RichText::new(&point.line)
+                            };
+                            ui.add(egui::Label::new(text).truncate()).on_hover_text(tip);
+                        }
+                    })
                 });
                 if show_km {
                     row.col(|ui| {
-                        right_label(ui, format!("{} km", point.km));
+                        cell_pad(ui, |ui| {
+                            right_label(ui, format!("{} km", point.km));
+                        })
                     });
                 }
             };
@@ -5620,6 +5634,21 @@ fn cell_layout() -> Layout {
     Layout::left_to_right(Align::Center)
 }
 
+/// 单元格内容左右各留 `theme::CELL_PAD_X` 的内边距。
+///
+/// 各列的自然宽度（`columns::spec`）已经按「文字 + 两份内边距」量过，所以缩进的
+/// 只是内容的可用矩形，文字不会被挤掉；右对齐的列（`right_label`）跟着缩进右侧，
+/// 表格左右两沿、以及相邻两列的中间才会留出同样的空白。
+fn cell_pad(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    let rect = ui.max_rect();
+    let pad = theme::CELL_PAD_X;
+    let inner = egui::Rect::from_min_max(
+        egui::pos2(rect.left() + pad, rect.top()),
+        egui::pos2((rect.right() - pad).max(rect.left() + pad), rect.bottom()),
+    );
+    ui.scope_builder(egui::UiBuilder::new().max_rect(inner), add);
+}
+
 /// 一张表的列清单：上半是已显示的列（按用户顺序），下半是没显示的列。
 ///
 /// `picked = None`（自动）时清单显示当前宽度下自动挑的列；任何勾选/拖动都会切成
@@ -6130,6 +6159,9 @@ fn exact_columns<'a>(mut table: TableBuilder<'a>, widths: &[f32]) -> TableBuilde
 }
 
 /// 列集合：设置里挑过就按挑的来，否则按布局宽度自动挑（见 [`table_layout_width`]）。
+///
+/// 自然宽度里已经含了单元格的左右内边距（见 `columns::spec`），所以 [`cell_pad`]
+/// 缩进的那份空白不会挤掉文字。
 fn table_specs<C: Copy>(
     custom: Option<&[C]>,
     auto: impl FnOnce(f32) -> Vec<C>,
@@ -6391,7 +6423,7 @@ fn result_table<C: Copy>(
                     header.col(|ui| {
                         edges.push(ui.max_rect().right());
                         cells.push(ui.max_rect());
-                        column_head(ui, spec, active == Some(index));
+                        cell_pad(ui, |ui| column_head(ui, spec, active == Some(index)));
                     });
                 }
             })
