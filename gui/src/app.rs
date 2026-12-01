@@ -1614,26 +1614,22 @@ impl LltApp {
             .row
             .and_then(|row| before.get(row))
             .map(|stop| (stop.train_index, stop.station.clone()));
-        let sort_changed = before.len() > 1
-            && sort_chips(
-                ui,
-                &mut self.station_sort,
-                &[
-                    (SortKey::Depart, "发车"),
-                    (SortKey::Arrive, "到达"),
-                    (SortKey::Km, "里程"),
-                ],
-            );
+        let sort_changed = !self.bottom_bar()
+            && before.len() > 1
+            && sort_chips(ui, &mut self.station_sort, &STATION_SORT_OPTIONS);
         sort_station(&mut running, self.station_sort);
         sort_station(&mut not_running, self.station_sort);
         let rows: Vec<&StationStop> = running.iter().chain(not_running.iter()).copied().collect();
         let running_count = running.len();
         if sort_changed {
             self.table_cursor.reveal = true;
-            self.table_cursor.row = cursor_row.and_then(|(train, station)| {
-                rows.iter()
-                    .position(|stop| stop.train_index == train && stop.station == station)
-            });
+        }
+        if let Some((train, station)) = cursor_row
+            && let Some(index) = rows
+                .iter()
+                .position(|stop| stop.train_index == train && stop.station == station)
+        {
+            self.table_cursor.row = Some(index);
         }
         if !bar {
             show_counts(ui, None, running_count, rows.len() - running_count);
@@ -1981,28 +1977,24 @@ impl LltApp {
                     hit.to_station.clone(),
                 )
             });
-        let sort_changed = before.len() > 1
-            && sort_chips(
-                ui,
-                &mut self.od_sort,
-                &[
-                    (SortKey::Depart, "出发"),
-                    (SortKey::Arrive, "到达"),
-                    (SortKey::Duration, "历时"),
-                    (SortKey::Km, "里程"),
-                ],
-            );
+        // 触摸屏的排序在底栏，表格上方不再占一行。
+        let sort_changed = !self.bottom_bar()
+            && before.len() > 1
+            && sort_chips(ui, &mut self.od_sort, &OD_SORT_OPTIONS);
         sort_od(&mut running, self.od_sort);
         sort_od(&mut not_running, self.od_sort);
         let rows: Vec<&OdResult> = running.iter().chain(not_running.iter()).copied().collect();
         let running_count = running.len();
         if sort_changed {
             self.table_cursor.reveal = true;
-            self.table_cursor.row = cursor_row.and_then(|(train, from, to)| {
-                rows.iter().position(|hit| {
-                    hit.train_index == train && hit.from_station == from && hit.to_station == to
-                })
-            });
+        }
+        // 排序可能来自表格上方或底栏，任何时候都把光标挪到同一趟车上。
+        if let Some((train, from, to)) = cursor_row
+            && let Some(index) = rows.iter().position(|hit| {
+                hit.train_index == train && hit.from_station == from && hit.to_station == to
+            })
+        {
+            self.table_cursor.row = Some(index);
         }
         if !self.bottom_bar() {
             // 触摸屏上这一行在底栏（`od_bar` 的计数），桌面仍留在表格上方。
@@ -2994,6 +2986,19 @@ impl LltApp {
     /// （`● 当日开行 ○ 当日不开行`，原来那一行「当日开行 N 趟」）。
     /// 数据页不需要动作行。
     fn action_bar(&mut self, ui: &mut Ui) {
+        // 触摸屏的排序 chips 放这里：表格上方少一行，排序又落在拇指够得到的位置。
+        let sort_changed = match self.tab {
+            Tab::Od if self.od_results.len() > 1 => {
+                sort_chips(ui, &mut self.od_sort, &OD_SORT_OPTIONS)
+            }
+            Tab::Station if self.station_board.len() > 1 => {
+                sort_chips(ui, &mut self.station_sort, &STATION_SORT_OPTIONS)
+            }
+            _ => false,
+        };
+        if sort_changed {
+            self.table_cursor.reveal = true;
+        }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = theme::GAP_S;
             match self.tab {
@@ -6018,6 +6023,19 @@ fn table_specs<C: Copy>(
 }
 
 /// 结果表的行参数：车次 / 车站 / 站站三张表的行状态是同一套，只有列与每格内容不同。
+/// 站站 / 车站的排序键（chips 与底栏共用）。
+const OD_SORT_OPTIONS: [(SortKey, &str); 4] = [
+    (SortKey::Depart, "出发"),
+    (SortKey::Arrive, "到达"),
+    (SortKey::Duration, "历时"),
+    (SortKey::Km, "里程"),
+];
+const STATION_SORT_OPTIONS: [(SortKey, &str); 3] = [
+    (SortKey::Depart, "发车"),
+    (SortKey::Arrive, "到达"),
+    (SortKey::Km, "里程"),
+];
+
 /// 结果表可用的排序键。
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SortKey {
