@@ -533,7 +533,8 @@ impl LltApp {
         if !self.station_query.trim().is_empty() {
             self.refresh_station();
         }
-        if !self.od_from.trim().is_empty() && !self.od_to.trim().is_empty() {
+        // 只填了出发站时 `refresh_od` 也会把出发站候选准备好（还没进到查询）。
+        if !self.od_from.trim().is_empty() {
             self.refresh_od();
         }
     }
@@ -886,7 +887,19 @@ impl LltApp {
 
         let from = normalize_station(&self.od_from);
         let to = normalize_station(&self.od_to);
-        if from.is_empty() || to.is_empty() {
+        if from.is_empty() {
+            return;
+        }
+        // 只填了出发站：先把出发站的候选摆出来（和车站页同一套下拉）。选完候选由
+        // `od_ui` 把焦点交给到达框；这里不写 `od_message`——还没轮到到达站，不是错误。
+        if to.is_empty() {
+            self.od_missing = Some(OdField::From);
+            if let Some(db) = &self.db {
+                match db.station_suggestions(&from, 8) {
+                    Ok(rows) => self.od_suggestions = rows,
+                    Err(err) => self.error = Some(format!("车站查询失败：{err}")),
+                }
+            }
             return;
         }
 
@@ -1742,6 +1755,8 @@ impl LltApp {
         // 候选站下拉要贴在被编辑 / 没解析出来的那个输入框下面，所以留着两个 Response。
         let mut from_response = None;
         let mut to_response = None;
+        // 选完出发站（候选或回车）后把焦点交给到达框；到达框里已经有字时只在回车时跳。
+        let mut focus_to = false;
         // 触摸屏上「清空 / 计数」在底栏（`od_bar`），这里只留两个输入框与交换按钮。
         // 这一行不换行：出发 + ⇌ + 到达 必须并排（换行会让到达框单独掉到下一行）。
         ui.horizontal(|ui| {
@@ -1756,6 +1771,7 @@ impl LltApp {
                 ((rest - swap_width - theme::GAP_S * 2.0) / 2.0 - INPUT_CHROME).clamp(96.0, 200.0);
             // 两个框不再带标签：占位符已经说明了是出发站还是到达站，省下的宽度给输入。
             let picked = suggestion_keys(ui, "od_candidates_from", &self.od_suggestions);
+            let from_picked = picked.is_some();
             if let Some(station) = &picked {
                 self.od_from = station.clone();
             }
@@ -1773,10 +1789,14 @@ impl LltApp {
                 changed = true;
             }
             from_response = Some(from.clone());
-            // 在出发框按 Enter 等于「出发填完了」：焦点直接落到到达框。
+            // 在出发框按 Enter / 软键盘「下一项」：焦点直接落到到达框。
             // 候选列表开着时 Enter 归列表（选中高亮项），不跳格。
             let advance =
                 !popup_open(ui, "od_candidates_from") && from.has_focus() && enter_pressed(ui);
+            // 从候选里挑好了出发站、到达框还空着：接着让用户填到达站。
+            if advance || (from_picked && self.od_to.trim().is_empty()) {
+                focus_to = true;
+            }
 
             // 交换放在两个框中间：箭头方向就是「对调」的意思。
             // 字号按「字形行高 + 按钮内边距 ≤ 控件高度」反推，而不是写死 22 点：
@@ -1811,11 +1831,11 @@ impl LltApp {
                 self.od_last = OdField::To;
                 changed = true;
             }
-            if advance {
-                to.request_focus();
-            }
             to_response = Some(to.clone());
         });
+        if focus_to {
+            focus_query_field(ui.ctx(), egui::Id::unique("od-to"), &self.od_to);
+        }
         ui.add_space(theme::GAP_XS);
         // 日期 + 「模糊站名」同一行：放在输入框下面、车站筛选上面（竖屏与侧栏都一样）。
         ui.horizontal(|ui| {
@@ -1843,7 +1863,7 @@ impl LltApp {
         if let Some(field) = self.od_missing {
             let (input, salt) = match field {
                 OdField::From => (from_response, "od_candidates_from"),
-                OdField::To => (to_response, "od_candidates_to"),
+                OdField::To => (to_response.clone(), "od_candidates_to"),
             };
             if let Some(input) = input {
                 let picked = candidates_popup(ui, &input, salt, &self.od_suggestions, None);
@@ -1854,9 +1874,18 @@ impl LltApp {
                     }
                     self.od_last = field;
                     self.refresh_od();
+                    // 出发站从候选里挑定、到达框还空着：顺手把焦点交给到达框，
+                    // 键盘保持弹出（选完就收会让用户还得再点一下）。
+                    if field == OdField::From && self.od_to.trim().is_empty() {
+                        focus_query_field(ui.ctx(), egui::Id::unique("od-to"), &self.od_to);
+                    }
                 }
             }
-            return;
+            // 还在填第一站：候选画完继续往下画空状态。
+            // 两站都有字时这里只是兜底，画完就收。
+            if !self.od_to.trim().is_empty() {
+                return;
+            }
         }
 
         // 到达框里按 Enter（且没有候选列表挡着）：直接打开第一条直达车次。
@@ -3791,9 +3820,8 @@ fn swap_glyph_size(ui: &Ui, button_size: f32) -> f32 {
 /// （之后的输入法上屏事件因为没有焦点全被丢弃）。
 /// 画一个查询输入框，返回它的 `Response`。
 ///
-/// 触摸屏上**点一下就把原来的字清掉**：手机上没有「把光标挪到某个字上改一下」的习惯，
-/// 点输入框基本都是要重输；清空算一次改动，调用方照旧按 `changed()` 重新查询。
-/// 鼠标端不动，还是普通的点击定位光标。
+/// 触摸屏上**第一次点进一个已经有字的输入框会全选**：接着打字就是替换，原文还看得见；
+/// 再点一次才把光标挪到某个字上改。鼠标端不动，还是普通的点击定位光标。
 fn query_field(
     ui: &mut Ui,
     salt: &'static str,
@@ -3803,12 +3831,35 @@ fn query_field(
     width: f32,
 ) -> egui::Response {
     let popup_open = suggestion.is_some_and(|salt| popup_open(ui, salt));
-    let mut response = ui.add(query_input(salt, popup_open, text, hint, width));
-    if theme::pointer() == theme::Pointer::Touch && response.clicked() && !text.is_empty() {
-        text.clear();
-        response.mark_changed();
+    // 触摸屏上第一次点进输入框：全选原来的字，打字即替换、原文还看得见；
+    // 再点一次才是把光标挪到某个字上（以前是直接清空，连结果一起没了）。
+    // 用 `gained_focus` 而不是点击：egui 在按下那一帧就给焦点，`clicked()` 要到松手。
+    let id = egui::Id::unique(salt);
+    let response = ui.add(query_input(salt, popup_open, text, hint, width));
+    if theme::pointer() == theme::Pointer::Touch && response.gained_focus() && !text.is_empty() {
+        select_all_text(ui.ctx(), id, text);
     }
     response
+}
+
+/// 选中某个查询框里的全部文字（下一次输入直接替换它们）。
+///
+/// 只改 `TextEditState`；焦点由调用方负责（点击时 egui 已经请求过）。
+fn select_all_text(ctx: &egui::Context, id: egui::Id, text: &str) {
+    if let Some(mut state) = egui::text_edit::TextEditState::load(ctx, id) {
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::select_all_str(text)));
+        state.store(ctx, id);
+    }
+}
+
+/// 把焦点交给某个查询框；触摸屏上顺带全选（与点输入框的第一次点击一致）。
+fn focus_query_field(ctx: &egui::Context, id: egui::Id, text: &str) {
+    if theme::pointer() == theme::Pointer::Touch {
+        select_all_text(ctx, id, text);
+    }
+    ctx.memory_mut(|memory| memory.request_focus(id));
 }
 
 fn query_input<'a>(

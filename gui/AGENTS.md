@@ -139,6 +139,10 @@
   因 ↑/↓ 挪走焦点，弹窗随之收起；所以要先 `consume_key`，并在弹窗开着时把 TextEdit 的
   `vertical_arrows` 设成 true（`query_input` 里按 popup 状态动态给）。回车在 `query_input`
   里用 `return_key(None)`，由页面决定「跳下一格 / 打开第一条 / 选中候选」。
+- **触摸屏点输入框是「全选」不是「清空」**（`query_field` + `select_all_text`）：用
+  `gained_focus` 判断第一次进入（egui 按下那一帧就给焦点，`clicked()` 要到松手）；
+  站站选完出发站会把焦点交给到达框（`focus_query_field`），到达框里已有的字同样全选。
+  只填出发站时 `refresh_od` 也会准备候选，`od_ui` 不能因此提前 return（空状态还要画）。
 - **全局快捷键用 `Modifiers::CTRL` / `MAC_CMD`**：物理 Ctrl 在 egui 里是 `ctrl:true,
   command:false`，用 `Modifiers::COMMAND` 匹配不上。
 - **切页与 Esc 在 `handle_tab_keys` / `handle_escape` 统一处理**：`←/→` 调 `switch_tab(tab, false)`
