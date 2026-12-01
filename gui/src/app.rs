@@ -4293,6 +4293,151 @@ fn stops_table_width(ui: &Ui, custom: Option<&[columns::StopColumn]>, content_wi
     total
 }
 
+/// 停站行上的两个小标记：从本站起换了车次、本站调向。
+///
+/// 桌面宽窗里并排画在站名后面（橙色 `→Z323`、绿色 `调向`，与深蓝站名区分）；站名旁边
+/// 放不下时改成站名一行、标记一行（见 [`StopRowPlan`]）。两种排法都不新增列，
+/// 表格宽度与列配置都不动。判断只比相邻停站的 `display_train`。
+struct StopBadges {
+    /// 从本站起显示的车次；`None` = 本站没换车次。
+    switched: Option<String>,
+    /// 本站是否调向。
+    turn: bool,
+}
+
+/// 每站的标记，和 `stops` 一一对应；没标记的那些行是 `None`（绝大多数）。
+fn stop_badges(stops: &[Stop]) -> Vec<Option<StopBadges>> {
+    stops
+        .iter()
+        .enumerate()
+        .map(|(index, stop)| {
+            let switched = (index > 0 && stops[index - 1].display_train != stop.display_train)
+                .then(|| stop.display_train.clone());
+            (switched.is_some() || stop.is_turn).then_some(StopBadges {
+                switched,
+                turn: stop.is_turn,
+            })
+        })
+        .collect()
+}
+
+impl StopBadges {
+    /// 画出来要用的（文字, 悬停说明, 颜色）。
+    fn items(&self, ui: &Ui) -> Vec<(String, String, egui::Color32)> {
+        let mut items = Vec::new();
+        if let Some(train) = &self.switched {
+            // 橙色：和站名的深蓝链接分开，语义同经由页的「换线」。
+            items.push((
+                format!("→{train}"),
+                format!("从本站起车次改为 {train}"),
+                ui.visuals().warn_fg_color,
+            ));
+        }
+        if self.turn {
+            items.push((
+                "调向".to_owned(),
+                "列车在本站调向（换向运行）".to_owned(),
+                theme::turn_color(ui.visuals().dark_mode),
+            ));
+        }
+        items
+    }
+
+    /// 并排时占的宽度（含每项后面的 `GAP_XS`）。
+    fn width(&self, ui: &Ui) -> f32 {
+        let font = egui::FontId::proportional(theme::FONT_META);
+        let mut width = 0.0;
+        if let Some(train) = &self.switched {
+            width += text_width(ui, &format!("→{train}"), font.clone()) + theme::GAP_XS;
+        }
+        if self.turn {
+            width += text_width(ui, "调向", font) + theme::GAP_XS;
+        }
+        width
+    }
+}
+
+/// 站名列的可用文字宽度（列宽减掉左右单元格内边距）；没显示站名列时是 `None`。
+fn station_width(specs: &[columns::Spec<columns::StopColumn>], widths: &[f32]) -> Option<f32> {
+    let index = specs
+        .iter()
+        .position(|spec| spec.column == columns::StopColumn::Station)?;
+    let width = widths.get(index).copied().unwrap_or(0.0);
+    Some((width - 2.0 * theme::CELL_PAD_X).max(0.0))
+}
+
+/// 停站表每行的行高，以及标记跟站名并排还是换行。
+///
+/// 「并排放不下就换行」：站名的自然宽度加上标记之后还塞得进站名列，就照桌面宽窗的
+/// 样子并排；塞不进（触摸屏 / 窄窗里站名列只有 76–88 点）就把标记挪到站名下面的
+/// 一行里，那一行长出一条标记行的高度。否则站名会被标记挤成「齐齐…」。
+///
+/// 换行行里**只有站名和标记分两条**，其余列（时刻 / 里程 / 天数）照旧居中在上面
+/// 那一条（`band`）里：站名与时刻仍然在同一条水平线上，只是这一行比別的行矮不了——
+/// 标记占的是加高的那一条，不是把站名顶上去。
+struct StopRowPlan {
+    /// 每行高度，和 `stops` 一一对应。
+    heights: Vec<f32>,
+    /// 标记是否并排；`false` 时换行。
+    inline: Vec<bool>,
+    /// 上面那一条的高度（= 普通行高），换行行里站名与其余列都居中在这一条里。
+    band: f32,
+}
+
+impl StopRowPlan {
+    fn new(
+        ui: &Ui,
+        stops: &[Stop],
+        badges: &[Option<StopBadges>],
+        last_seq: Option<i64>,
+        station_width: Option<f32>,
+    ) -> Self {
+        let band = theme::detail_row_height();
+        let mut heights = vec![band; stops.len()];
+        let mut inline = vec![true; stops.len()];
+        // 没显示站名列就没有标记，也不用量宽度。
+        let Some(station_width) = station_width else {
+            return Self {
+                heights,
+                inline,
+                band,
+            };
+        };
+        // 标记行高：按字体量一行 `FONT_META` 文字，外加一点上下余量（主题给的下限兜底）。
+        let meta_row = ui
+            .ctx()
+            .fonts_mut(|fonts| fonts.row_height(&egui::FontId::proportional(theme::FONT_META)));
+        let marker_line = (meta_row + theme::GAP_XS * 0.5).max(theme::detail_marker_line_height());
+        for (index, stop) in stops.iter().enumerate() {
+            let Some(badge) = &badges[index] else {
+                continue;
+            };
+            // 始发 / 终到站名是粗体，量宽度要用粗体字体，否则差出一点就误判换行。
+            let terminal = stop.seq == 1 || Some(stop.seq) == last_seq;
+            let name_font = if terminal {
+                egui::FontId::new(theme::FONT_BODY, fonts::bold_family())
+            } else {
+                egui::FontId::proportional(theme::FONT_BODY)
+            };
+            let needed = text_width(ui, &stop.station, name_font) + badge.width(ui);
+            if needed > station_width {
+                inline[index] = false;
+                heights[index] = band + marker_line;
+            }
+        }
+        Self {
+            heights,
+            inline,
+            band,
+        }
+    }
+
+    /// 表格内容高度（不含表头）：各行高度加行间距。
+    fn total(&self, spacing_y: f32) -> f32 {
+        self.heights.iter().sum::<f32>() + self.heights.len() as f32 * spacing_y
+    }
+}
+
 /// 停站表。
 ///
 /// 列由「设置 → 表格列」决定（`custom = None` 时按宽度自动挑：窄屏先收起里程）。
@@ -4311,11 +4456,15 @@ fn stops_table_ui(
     let spacing = ui.spacing().item_spacing.x;
     let (widths, _) = column_widths(&specs, content_width, spacing);
     let width = content_width;
-    let pitch = theme::detail_row_height() + ui.spacing().item_spacing.y;
-    let height = theme::detail_header_height() + stops.len() as f32 * pitch + theme::GAP_S;
     // 首站开车时刻：均速的起点（首站本身没有均速可言，显示 ---）。
     let origin_depart = stops.first().map(|stop| stop.depart_min).unwrap_or(0);
     let last_seq = stops.last().map(|stop| stop.seq);
+    // 行高不再一律：标记挤不下时那一行要多出一条标记行（见 [`StopRowPlan`]）。
+    // 先按自然列宽估一份给 `allocate_ui`，真正画之前再按拖动后的实际列宽算一次。
+    let badges = stop_badges(stops);
+    let estimate = StopRowPlan::new(ui, stops, &badges, last_seq, station_width(&specs, &widths));
+    let height =
+        theme::detail_header_height() + estimate.total(ui.spacing().item_spacing.y) + theme::GAP_S;
     let mut clicked = None;
     ui.allocate_ui_with_layout(
         egui::vec2(width, height),
@@ -4331,6 +4480,9 @@ fn stops_table_ui(
                 column_viewport(ui),
             );
             apply_resize_drag(ui, "train_stops", &specs, &mut widths, Col::resizable);
+            // 列宽拖过之后站名列能放下多少字会变，标记的排法跟着重算。
+            let plan =
+                StopRowPlan::new(ui, stops, &badges, last_seq, station_width(&specs, &widths));
             let active = table_active_column(ui, "train_stops");
             let table = exact_columns(
                 TableBuilder::new(ui)
@@ -4361,101 +4513,130 @@ fn stops_table_ui(
                     let total =
                         drawn.iter().sum::<f32>() + spacing * drawn.len().saturating_sub(1) as f32;
                     remember_table_width(body.ui_mut(), "train_stops", total);
-                    body.rows(theme::detail_row_height(), stops.len(), |mut row| {
-                        let index = row.index();
-                        let stop = &stops[index];
-                        // 不再按「第 N 天」画跨日分隔线：「天」列本身已经写明第几天，
-                        // 那条横线在密集表格里只会和斑马纹、行分隔线抢注意力。
-                        for spec in &specs {
-                            row.col(|ui| {
-                                cell_pad(ui, |ui| match spec.column {
-                                    Col::Station => {
-                                        let is_terminal =
-                                            stop.seq == 1 || Some(stop.seq) == last_seq;
-                                        let text = if is_terminal {
-                                            bold(&stop.station)
-                                        } else {
-                                            RichText::new(&stop.station)
-                                        };
-                                        let tip = format!(
-                                            "{} · 停留 {} 分
+                    for height in &plan.heights {
+                        body.row(*height, |mut row| {
+                            let index = row.index();
+                            let stop = &stops[index];
+                            // 换行行：站名与其余列留在上面那一条（`band`）里，标记挂在多出来的
+                            // 那条里，所以非站名列要把内容矩形收窄到上面那一条，否则会整格居中。
+                            let band = (!plan.inline[index]).then_some(plan.band);
+                            // 不再按「第 N 天」画跨日分隔线：「天」列本身已经写明第几天，
+                            // 那条横线在密集表格里只会和斑马纹、行分隔线抢注意力。
+                            for spec in &specs {
+                                row.col(|ui| {
+                                    let cell_band = match spec.column {
+                                        Col::Station => None,
+                                        _ => band,
+                                    };
+                                    cell_pad_band(ui, cell_band, |ui| match spec.column {
+                                        Col::Station => {
+                                            let is_terminal =
+                                                stop.seq == 1 || Some(stop.seq) == last_seq;
+                                            let text = if is_terminal {
+                                                bold(&stop.station)
+                                            } else {
+                                                RichText::new(&stop.station)
+                                            };
+                                            let tip = format!(
+                                                "{} · 停留 {} 分
 点击查看该站的时刻表",
-                                            stop.station, stop.dwell_min
-                                        );
-                                        // 车次切换 / 调向都只做车站名后面的小标记：
-                                        // 不新增列，表格宽度与列配置都不变。
-                                        let switched = index > 0
-                                            && stops[index - 1].display_train != stop.display_train;
-                                        let mut badges: Vec<(String, String, egui::Color32)> =
-                                            Vec::new();
-                                        if switched {
-                                            // 橙色：和站名的深蓝链接分开，语义同经由页的「换线」。
-                                            badges.push((
-                                                format!("→{}", stop.display_train),
-                                                format!("从本站起车次改为 {}", stop.display_train),
-                                                ui.visuals().warn_fg_color,
-                                            ));
-                                        }
-                                        if stop.is_turn {
-                                            badges.push((
-                                                "调向".to_owned(),
-                                                "列车在本站调向（换向运行）".to_owned(),
-                                                theme::turn_color(ui.visuals().dark_mode),
-                                            ));
-                                        }
-                                        ui.horizontal(|ui| {
-                                            ui.spacing_mut().item_spacing.x = theme::GAP_XS;
-                                            let badge_font =
-                                                egui::FontId::proportional(theme::FONT_META);
-                                            let reserve = badges
-                                                .iter()
-                                                .map(|(text, _, _)| {
-                                                    text_width(ui, text, badge_font.clone())
-                                                        + theme::GAP_XS
-                                                })
-                                                .sum::<f32>();
-                                            ui.allocate_ui_with_layout(
-                                                egui::vec2(
-                                                    (ui.available_width() - reserve).max(24.0),
-                                                    ui.available_height(),
-                                                ),
-                                                Layout::left_to_right(Align::Center),
-                                                |ui| {
-                                                    if link_cell(ui, text, tip) {
-                                                        clicked = Some(stop.station.clone());
-                                                    }
-                                                },
+                                                stop.station, stop.dwell_min
                                             );
-                                            for (text, tip, color) in badges {
-                                                ui.label(
-                                                    RichText::new(text)
-                                                        .color(color)
-                                                        .size(theme::FONT_META),
-                                                )
-                                                .on_hover_text(tip);
+                                            // 车次切换 / 调向都只做车站名旁的小标记：
+                                            // 不新增列，表格宽度与列配置都不变。
+                                            let marks = badges[index]
+                                                .as_ref()
+                                                .map(|badge| badge.items(ui))
+                                                .unwrap_or_default();
+                                            if plan.inline[index] {
+                                                // 并排：站名占掉标记之外的宽度（放得下才走这里）。
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+                                                    let reserve = badges[index]
+                                                        .as_ref()
+                                                        .map_or(0.0, |badge| badge.width(ui));
+                                                    ui.allocate_ui_with_layout(
+                                                        egui::vec2(
+                                                            (ui.available_width() - reserve)
+                                                                .max(24.0),
+                                                            ui.available_height(),
+                                                        ),
+                                                        Layout::left_to_right(Align::Center),
+                                                        |ui| {
+                                                            if link_cell(ui, text, tip) {
+                                                                clicked =
+                                                                    Some(stop.station.clone());
+                                                            }
+                                                        },
+                                                    );
+                                                    for (text, tip, color) in marks {
+                                                        ui.label(
+                                                            RichText::new(text)
+                                                                .color(color)
+                                                                .size(theme::FONT_META),
+                                                        )
+                                                        .on_hover_text(tip);
+                                                    }
+                                                });
+                                            } else {
+                                                // 换行：站名占上面那一条（与时刻同一水平线），
+                                                // 标记占下面多出来的那一条。
+                                                ui.vertical(|ui| {
+                                                    ui.spacing_mut().item_spacing =
+                                                        egui::Vec2::ZERO;
+                                                    let width = ui.available_width();
+                                                    ui.allocate_ui_with_layout(
+                                                        egui::vec2(width, plan.band),
+                                                        cell_layout(),
+                                                        |ui| {
+                                                            if link_cell(ui, text, tip) {
+                                                                clicked =
+                                                                    Some(stop.station.clone());
+                                                            }
+                                                        },
+                                                    );
+                                                    // 标记那条的高度 = 这一行比普通行多出来的部分。
+                                                    let rest = ui.available_height().max(0.0);
+                                                    ui.allocate_ui_with_layout(
+                                                        egui::vec2(width, rest),
+                                                        Layout::left_to_right(Align::Center),
+                                                        |ui| {
+                                                            ui.spacing_mut().item_spacing.x =
+                                                                theme::GAP_XS;
+                                                            for (text, tip, color) in marks {
+                                                                ui.label(
+                                                                    RichText::new(text)
+                                                                        .color(color)
+                                                                        .size(theme::FONT_META),
+                                                                )
+                                                                .on_hover_text(tip);
+                                                            }
+                                                        },
+                                                    );
+                                                });
                                             }
-                                        });
-                                    }
-                                    Col::Arrive => {
-                                        ui.label(RichText::new(&stop.arrive).monospace());
-                                    }
-                                    Col::Depart => {
-                                        ui.label(RichText::new(&stop.depart).monospace());
-                                    }
-                                    // 始发/终到没有停留：`---` 比「0 分」少一点误会。
-                                    Col::Dwell => right_label(ui, dwell_text(stop.dwell_min)),
-                                    Col::Km => right_label(ui, format!("{} km", stop.km)),
-                                    Col::Day => right_label(ui, format!("第 {} 天", stop.day)),
-                                    Col::Speed => {
-                                        right_label(ui, speed_text(index, stop, origin_depart))
-                                    }
-                                })
-                            });
-                        }
-                        if index == 0 {
-                            first_row = Some(row.response().rect);
-                        }
-                    });
+                                        }
+                                        Col::Arrive => {
+                                            ui.label(RichText::new(&stop.arrive).monospace());
+                                        }
+                                        Col::Depart => {
+                                            ui.label(RichText::new(&stop.depart).monospace());
+                                        }
+                                        // 始发/终到没有停留：`---` 比「0 分」少一点误会。
+                                        Col::Dwell => right_label(ui, dwell_text(stop.dwell_min)),
+                                        Col::Km => right_label(ui, format!("{} km", stop.km)),
+                                        Col::Day => right_label(ui, format!("第 {} 天", stop.day)),
+                                        Col::Speed => {
+                                            right_label(ui, speed_text(index, stop, origin_depart))
+                                        }
+                                    })
+                                });
+                            }
+                            if index == 0 {
+                                first_row = Some(row.response().rect);
+                            }
+                        });
+                    }
                 });
             table_header_drag(ui, "train_stops", &specs, &cells, Col::key, Col::resizable);
             table_resize_handles(
@@ -5732,11 +5913,23 @@ fn cell_layout() -> Layout {
 /// 只是内容的可用矩形，文字不会被挤掉；右对齐的列（`right_label`）跟着缩进右侧，
 /// 表格左右两沿、以及相邻两列的中间才会留出同样的空白。
 fn cell_pad(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    cell_pad_band(ui, None, add);
+}
+
+/// 同上，但内容只对齐到格子顶部高 `band` 的一条里（`None` = 整个格子）。
+///
+/// 停站表的换行行比普通行多出一条「标记行」：站名与时刻要留在上面那条里
+/// （和上下行的水平线对齐），标记才挂在多出来的那条里，所以其余列不能整格居中。
+fn cell_pad_band(ui: &mut Ui, band: Option<f32>, add: impl FnOnce(&mut Ui)) {
     let rect = ui.max_rect();
     let pad = theme::CELL_PAD_X;
+    let bottom = match band {
+        Some(band) => (rect.top() + band).clamp(rect.top(), rect.bottom()),
+        None => rect.bottom(),
+    };
     let inner = egui::Rect::from_min_max(
         egui::pos2(rect.left() + pad, rect.top()),
-        egui::pos2((rect.right() - pad).max(rect.left() + pad), rect.bottom()),
+        egui::pos2((rect.right() - pad).max(rect.left() + pad), bottom),
     );
     ui.scope_builder(egui::UiBuilder::new().max_rect(inner), add);
 }
@@ -7446,6 +7639,45 @@ mod swap_glyph_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 造一条停站，只把测试关心的字段填上真值。
+    fn stop(seq: i64, station: &str, display_train: &str, is_turn: bool) -> Stop {
+        Stop {
+            seq,
+            station: station.to_owned(),
+            station_index: seq,
+            display_train: display_train.to_owned(),
+            platform: String::new(),
+            is_turn,
+            arrive: "08:00".to_owned(),
+            depart: "08:05".to_owned(),
+            dwell_min: 5,
+            km: 10 * seq,
+            day: 1,
+            arrive_min: 480,
+            depart_min: 485,
+        }
+    }
+
+    #[test]
+    fn badges_mark_train_switch_and_turn_only() {
+        let stops = vec![
+            stop(1, "北京", "Z322", false),
+            stop(2, "天津", "Z322", true),
+            stop(3, "济南", "Z323", false),
+            stop(4, "南京", "Z323", false),
+        ];
+        let badges = stop_badges(&stops);
+        // 首站不可能是「换车次」；调向是独立标记。
+        assert!(badges[0].is_none());
+        let turn = badges[1].as_ref().expect("调向站要有标记");
+        assert!(turn.turn && turn.switched.is_none());
+        // 车次变化标在新车次的第一个站，只比相邻停站。
+        let switched = badges[2].as_ref().expect("换车次的站要有标记");
+        assert_eq!(switched.switched.as_deref(), Some("Z323"));
+        assert!(!switched.turn);
+        assert!(badges[3].is_none());
+    }
 
     #[test]
     fn ime_action_follows_field() {

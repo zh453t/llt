@@ -182,6 +182,14 @@ pub fn detail_row_height() -> f32 {
     }
 }
 
+/// 换行行里「标记那一行」的高度（下限）：一行 [`FONT_META`] 文字加一点上下余量。
+///
+/// 站名旁边放不下标记时（触摸屏 / 窄窗），标记会另起一行，那一行就用这个高度；
+/// 实际取值还会按字体实际行高取大（字体不同行高也不同），见 `app::StopRowPlan`。
+pub fn detail_marker_line_height() -> f32 {
+    FONT_META * 1.5 + GAP_XS * 0.5
+}
+
 /// 详情表格表头高度。
 pub fn detail_header_height() -> f32 {
     match pointer() {
