@@ -15,7 +15,7 @@ pub fn run(args: &BuildArgs) -> Result<i32> {
     let opts = options(args)?;
     let progress = CliProgress { quiet: args.quiet };
     let report = lltdata::build(&opts, &progress)?;
-    print_report(&report);
+    print_report(&report, args.csv);
     Ok(crate::check::EXIT_OK)
 }
 
@@ -39,7 +39,7 @@ fn options(args: &BuildArgs) -> Result<Options> {
 }
 
 /// 把管线的结果打成现在这套输出：一行摘要 + 每类信息的计数。
-fn print_report(report: &Report) {
+fn print_report(report: &Report, csv: bool) {
     if let Some(skipped) = &report.skipped {
         println!("{skipped}");
         println!("{}", report.output.display());
@@ -76,7 +76,12 @@ fn print_report(report: &Report) {
             lltdata::price::NORMAL_RATES.len()
         );
     }
-    println!("sqlite  {}", describe(&report.output));
+    // `--csv` 只写 CSV，摘要行改成 csv，避免出现 `sqlite <目录> (0.0 MB)`。
+    println!(
+        "{}  {}",
+        if csv { "csv" } else { "sqlite" },
+        describe(&report.output)
+    );
 }
 
 /// 输出文件的一行摘要，例如 `llt-timetable.sqlite (6.9 MB)`。
