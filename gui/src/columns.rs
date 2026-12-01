@@ -166,16 +166,10 @@ impl OdColumn {
         !matches!(self, Self::Status)
     }
 
-    /// 按宽度自动挑列（用户没自定义时用）：窄屏留六列基本盘，宽了再加详情。
+    /// 按宽度自动挑列（用户没自定义时用）：状态列默认不显示——不开行的行直接整行灰字，
+    /// 窄屏先保住车次与两端时刻，宽了再加详情。
     pub fn auto(width: f32) -> Vec<Self> {
-        let mut columns = vec![
-            Self::Status,
-            Self::Code,
-            Self::From,
-            Self::Depart,
-            Self::To,
-            Self::Arrive,
-        ];
+        let mut columns = vec![Self::Code, Self::From, Self::Depart, Self::To, Self::Arrive];
         // 宽屏才加这几列：手机上加进来就得横向滑两屏才能看全时刻。
         if width >= 560.0 {
             columns.push(Self::Duration);
@@ -240,7 +234,7 @@ impl TrainColumn {
     }
 
     pub fn auto(width: f32) -> Vec<Self> {
-        let mut columns = vec![Self::Status, Self::Code, Self::Route];
+        let mut columns = vec![Self::Code, Self::Route];
         if width >= 760.0 {
             columns.extend([Self::Kind, Self::Km, Self::Days]);
         }
@@ -307,8 +301,9 @@ impl StationColumn {
     }
 
     /// 自动列：`show_station` = 一屏里可能有多个车站（同城多选），这时才要「车站」列。
+    /// 「状态」默认不显示（不开行的行整行灰字）。
     pub fn auto(width: f32, show_station: bool) -> Vec<Self> {
-        let mut columns = vec![Self::Status, Self::Code];
+        let mut columns = vec![Self::Code];
         if show_station {
             columns.push(Self::Station);
         }
@@ -462,10 +457,21 @@ mod tests {
 
     #[test]
     fn auto_sets_grow_with_width() {
-        assert_eq!(OdColumn::auto(340.0).len(), 6);
-        assert!(OdColumn::auto(900.0).len() > 6);
+        assert_eq!(OdColumn::auto(340.0).len(), 5);
+        assert!(OdColumn::auto(900.0).len() > 5);
         assert!(TrainColumn::auto(720.0).contains(&TrainColumn::Date));
         assert!(!StopColumn::auto(320.0).contains(&StopColumn::Km));
         assert!(StopColumn::auto(420.0).contains(&StopColumn::Km));
+    }
+
+    #[test]
+    fn status_column_is_opt_in() {
+        // 三张结果表的「状态」默认不显示，但仍可以在设置里勾回来。
+        assert!(!OdColumn::auto(1600.0).contains(&OdColumn::Status));
+        assert!(!TrainColumn::auto(1600.0).contains(&TrainColumn::Status));
+        assert!(!StationColumn::auto(1600.0, true).contains(&StationColumn::Status));
+        assert!(OdColumn::ALL.contains(&OdColumn::Status));
+        assert!(TrainColumn::ALL.contains(&TrainColumn::Status));
+        assert!(StationColumn::ALL.contains(&StationColumn::Status));
     }
 }

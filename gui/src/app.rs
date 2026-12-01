@@ -1404,25 +1404,23 @@ impl LltApp {
             },
             cursor,
             through_modal,
-            |row, column, index| {
+            |ui, column, index| {
                 let train = rows[index];
                 let running = index < running_count;
                 let window = date_window(train.date_from, train.date_to);
-                row.col(|ui| {
-                    cell_pad(ui, |ui| match column {
-                        Col::Status => status_cell(ui, running),
-                        Col::Code => train_code_cell(ui, &train.code, Some(window.as_str())),
-                        Col::Kind => {
-                            ui.add(egui::Label::new(&train.kind).truncate());
-                        }
-                        Col::Route => route_cell(ui, &train.first, &train.last),
-                        Col::Km => right_label(ui, format!("{} km", train.total_km)),
-                        Col::Days => right_label(ui, format!("{} 天", train.days)),
-                        Col::Date => {
-                            ui.label(meta(window.clone()));
-                        }
-                    })
-                });
+                match column {
+                    Col::Status => status_cell(ui, running),
+                    Col::Code => train_code_cell(ui, &train.code, Some(window.as_str())),
+                    Col::Kind => {
+                        ui.add(egui::Label::new(&train.kind).truncate());
+                    }
+                    Col::Route => route_cell(ui, &train.first, &train.last),
+                    Col::Km => right_label(ui, format!("{} km", train.total_km)),
+                    Col::Days => right_label(ui, format!("{} 天", train.days)),
+                    Col::Date => {
+                        ui.label(meta(window.clone()));
+                    }
+                }
             },
         )
     }
@@ -1709,27 +1707,25 @@ impl LltApp {
             },
             cursor,
             through_modal,
-            |row, column, index| {
+            |ui, column, index| {
                 let stop = rows[index];
                 let running = index < running_count;
                 let route = format!("{} → {} · 全程车次 {}", stop.first, stop.last, stop.code);
                 let day_offset = stop.day - 1;
-                row.col(|ui| {
-                    cell_pad(ui, |ui| match column {
-                        Col::Status => status_cell(ui, running),
-                        Col::Code => train_code_cell(ui, &stop.display_train, Some(route.as_str())),
-                        Col::Station => station_name_cell(ui, &stop.station),
-                        Col::Arrive => time_cell(ui, &stop.arrive, day_offset),
-                        Col::Depart => time_cell(ui, &stop.depart, day_offset),
-                        Col::Dwell => right_label(ui, format!("{} 分", stop.dwell_min)),
-                        Col::Day => right_label(ui, format!("第 {} 天", stop.day)),
-                        Col::Km => right_label(ui, format!("{} km", stop.km)),
-                        Col::Kind => {
-                            ui.add(egui::Label::new(&stop.kind).truncate());
-                        }
-                        Col::Route => route_cell(ui, &stop.first, &stop.last),
-                    })
-                });
+                match column {
+                    Col::Status => status_cell(ui, running),
+                    Col::Code => train_code_cell(ui, &stop.display_train, Some(route.as_str())),
+                    Col::Station => station_name_cell(ui, &stop.station),
+                    Col::Arrive => time_cell(ui, &stop.arrive, day_offset),
+                    Col::Depart => time_cell(ui, &stop.depart, day_offset),
+                    Col::Dwell => right_label(ui, format!("{} 分", stop.dwell_min)),
+                    Col::Day => right_label(ui, format!("第 {} 天", stop.day)),
+                    Col::Km => right_label(ui, format!("{} km", stop.km)),
+                    Col::Kind => {
+                        ui.add(egui::Label::new(&stop.kind).truncate());
+                    }
+                    Col::Route => route_cell(ui, &stop.first, &stop.last),
+                }
             },
         )
     }
@@ -2134,7 +2130,7 @@ impl LltApp {
             },
             cursor,
             through_modal,
-            |row, column, index| {
+            |ui, column, index| {
                 let hit = rows[index];
                 let running = index < running_count;
                 let fare = if column == Col::Fare {
@@ -2142,7 +2138,7 @@ impl LltApp {
                 } else {
                     None
                 };
-                row.col(|ui| cell_pad(ui, |ui| od_cell(ui, column, hit, running, fare.as_ref())));
+                od_cell(ui, column, hit, running, fare.as_ref());
             },
         )
     }
@@ -6333,6 +6329,8 @@ struct ResultRows<'a> {
 /// 三张结果表本来各抄了一遍这段骨架，差别只在「列集合」和「每格画什么」——
 /// 这里只留一份：`cell` 画一格，返回被点中的车次下标。
 ///
+/// 「当日不开行」的行整行画成灰字（状态列默认不显示，颜色就是两组的区分）。
+///
 /// 自适应列宽按 [`table_layout_width`]（不含右侧临时面板）算：打开、关闭详情时
 /// 表格只会多出横向滚动，列与列宽都不动。
 #[allow(clippy::too_many_arguments)]
@@ -6345,10 +6343,11 @@ fn result_table<C: Copy>(
     rows: ResultRows<'_>,
     cursor: &mut TableCursor,
     through_modal: bool,
-    mut cell: impl FnMut(&mut egui_extras::TableRow<'_, '_>, C, usize),
+    mut cell: impl FnMut(&mut Ui, C, usize),
 ) -> Option<i64> {
     let layout = table_layout_width(ui);
     let spacing = ui.spacing().item_spacing.x;
+    let dim_color = theme::meta_color(ui);
     let pitch = theme::list_row_height() + ui.spacing().item_spacing.y;
     let height = theme::list_header_height() + rows.count as f32 * pitch + theme::GAP_S;
     // 键盘光标：上下 / Home / End / PageUp / PageDown 先算好，滚动到它，
@@ -6437,7 +6436,15 @@ fn result_table<C: Copy>(
                         row.set_overline(true);
                     }
                     for spec in specs {
-                        cell(&mut row, spec.column, index);
+                        row.col(|ui| {
+                            cell_pad(ui, |ui| {
+                                if index >= rows.running {
+                                    // 不开行的行统一灰字：状态列只是可选信息，颜色才是分界。
+                                    ui.visuals_mut().override_text_color = Some(dim_color);
+                                }
+                                cell(ui, spec.column, index);
+                            });
+                        });
                     }
                     if index == 0 {
                         first_row = Some(row.response().rect);

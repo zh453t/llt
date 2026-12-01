@@ -132,6 +132,9 @@
   指到别的车次、每帧再错一次，看起来像选中行在列表里跳。排序变化后用 `TableCursor.reveal`
   把选中行滚回可视区（已可见时不滚，减少滚动动画）；如果新增可排序的表，把键加进
   `SortKey` 和对应的 `sort_*` 函数即可。
+- **「状态」列默认不显示、不开行整行灰字**：三张结果表的 `auto()` 都不再带 `Status`
+  （设置里还能勾回来）；`result_table` 按 `index >= rows.running` 统一给整行文字设
+  `theme::meta_color`，各表不要自己判断颜色。灰字是两组之间唯一的分界，别再把它去掉。
 - **候选下拉的键盘按键在画输入框之前处理**（`suggestion_keys`）：egui 的焦点导航在帧首就会
   因 ↑/↓ 挪走焦点，弹窗随之收起；所以要先 `consume_key`，并在弹窗开着时把 TextEdit 的
   `vertical_arrows` 设成 true（`query_input` 里按 popup 状态动态给）。回车在 `query_input`
