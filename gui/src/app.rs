@@ -1620,17 +1620,24 @@ impl LltApp {
                     stop.rule_index,
                 )
             });
-        let before: Vec<&StationStop> = running.iter().chain(not_running.iter()).copied().collect();
-        let cursor_row = self
-            .table_cursor
-            .row
-            .and_then(|row| before.get(row))
-            .map(|stop| (stop.train_index, stop.station.clone()));
-        let sort_changed = !self.bottom_bar()
-            && before.len() > 1
-            && sort_chips(ui, &mut self.station_sort, &STATION_SORT_OPTIONS);
+        let row_count = running.len() + not_running.len();
         sort_station(&mut running, self.station_sort);
         sort_station(&mut not_running, self.station_sort);
+        let cursor_row = {
+            let before: Vec<&StationStop> =
+                running.iter().chain(not_running.iter()).copied().collect();
+            self.table_cursor
+                .row
+                .and_then(|row| before.get(row))
+                .map(|stop| (stop.train_index, stop.station.clone()))
+        };
+        let sort_changed = !self.bottom_bar()
+            && row_count > 1
+            && sort_chips(ui, &mut self.station_sort, &STATION_SORT_OPTIONS);
+        if sort_changed {
+            sort_station(&mut running, self.station_sort);
+            sort_station(&mut not_running, self.station_sort);
+        }
         let rows: Vec<&StationStop> = running.iter().chain(not_running.iter()).copied().collect();
         let running_count = running.len();
         if sort_changed {
@@ -1976,25 +1983,34 @@ impl LltApp {
                     hit.rule_index,
                 )
             });
-        // 排序前先记下光标指向的出发站对，排完把光标挪到同一行上。
-        let before: Vec<&OdResult> = running.iter().chain(not_running.iter()).copied().collect();
-        let cursor_row = self
-            .table_cursor
-            .row
-            .and_then(|row| before.get(row))
-            .map(|hit| {
-                (
-                    hit.train_index,
-                    hit.from_station.clone(),
-                    hit.to_station.clone(),
-                )
-            });
-        // 触摸屏的排序在底栏，表格上方不再占一行。
-        let sort_changed = !self.bottom_bar()
-            && before.len() > 1
-            && sort_chips(ui, &mut self.od_sort, &OD_SORT_OPTIONS);
+        // 先把「当前排序」应用到列表上，再按行下标取光标对应的车次；
+        // 否则光标下标是排序后的行号，却去未排序的表里取，排序后会指错车次
+        // （每帧再错一次 → 选中行像跑马灯一样依次跳）。
+        let row_count = running.len() + not_running.len();
         sort_od(&mut running, self.od_sort);
         sort_od(&mut not_running, self.od_sort);
+        let cursor_row = {
+            let before: Vec<&OdResult> =
+                running.iter().chain(not_running.iter()).copied().collect();
+            self.table_cursor
+                .row
+                .and_then(|row| before.get(row))
+                .map(|hit| {
+                    (
+                        hit.train_index,
+                        hit.from_station.clone(),
+                        hit.to_station.clone(),
+                    )
+                })
+        };
+        // 触摸屏的排序在底栏，表格上方不再占一行。
+        let sort_changed = !self.bottom_bar()
+            && row_count > 1
+            && sort_chips(ui, &mut self.od_sort, &OD_SORT_OPTIONS);
+        if sort_changed {
+            sort_od(&mut running, self.od_sort);
+            sort_od(&mut not_running, self.od_sort);
+        }
         let rows: Vec<&OdResult> = running.iter().chain(not_running.iter()).copied().collect();
         let running_count = running.len();
         if sort_changed {
@@ -6318,7 +6334,11 @@ fn result_table<C: Copy>(
                 egui::pos2(ui.max_rect().left(), top + index as f32 * pitch),
                 egui::vec2(1.0, pitch),
             );
-            ui.scroll_to_rect(rect, Some(egui::Align::Center));
+            // 已经看得到的行不要为了「居中」再滚一下：排序/方向键时列表少动一次，
+            // 也避免滚动动画把行从鼠标底下扫过去。
+            if !ui.clip_rect().contains_rect(rect) {
+                ui.scroll_to_rect(rect, Some(egui::Align::Center));
+            }
         }
         let table = exact_columns(
             TableBuilder::new(ui)
