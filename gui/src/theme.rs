@@ -157,6 +157,15 @@ pub fn chip_height() -> f32 {
     }
 }
 
+/// 调向标记色：浅色深绿 / 深色浅绿，和站名（蓝）、车次切换（橙）区分。
+pub fn turn_color(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(0x8b, 0xc3, 0x8a)
+    } else {
+        Color32::from_rgb(0x2e, 0x7d, 0x32)
+    }
+}
+
 /// 筛选 chip 的内边距（左右, 上下）。
 pub fn chip_padding() -> Vec2 {
     match pointer() {

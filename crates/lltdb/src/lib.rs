@@ -192,8 +192,12 @@ pub struct OdResult {
     pub to_km: i64,
     /// 实际出发站（同城查询时是集合中的具体车站）。
     pub from_station: String,
+    /// 实际出发站的 `station_index`（算票价用）。
+    pub from_station_index: i64,
     /// 实际到达站。
     pub to_station: String,
+    /// 实际到达站的 `station_index`（算票价用）。
+    pub to_station_index: i64,
     /// 开行区间首日（`YYYYMMDD`）。
     pub date_from: i64,
     /// 开行区间末日（`YYYYMMDD`）。
@@ -551,7 +555,8 @@ impl Db {
                     s1.depart, s1.depart_min, s1.day, s1.km,
                     s2.arrive, s2.arrive_min, s2.day, s2.km,
                     s1.station, s2.station,
-                    t.date_from, t.date_to, {}, {}
+                    t.date_from, t.date_to, {}, {},
+                    s1.station_index, s2.station_index
              FROM stops s1
              JOIN stops s2 ON s2.train_index = s1.train_index AND s2.seq > s1.seq
              JOIN trains t ON t.train_index = s1.train_index
@@ -589,7 +594,9 @@ impl Db {
                 arrive_day: int(row, 11)?,
                 to_km: int(row, 12)?,
                 from_station: text(row, 13)?,
+                from_station_index: int(row, 19)?,
                 to_station: text(row, 14)?,
+                to_station_index: int(row, 20)?,
                 date_from: int(row, 15)?,
                 date_to: int(row, 16)?,
                 rule_index: row.get::<_, Option<i64>>(17)?,
@@ -1128,6 +1135,14 @@ mod tests {
         let first = rows.first().unwrap();
         assert_eq!(first.from_station, "北京");
         assert_eq!(first.to_station, "上海");
+        assert_eq!(
+            Some(first.from_station_index),
+            db.station_index(&first.from_station).unwrap()
+        );
+        assert_eq!(
+            Some(first.to_station_index),
+            db.station_index(&first.to_station).unwrap()
+        );
         assert!(!first.display_train.is_empty());
         if first.code.contains('/') {
             assert!(

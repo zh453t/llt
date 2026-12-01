@@ -306,6 +306,8 @@ cargo run -p llt --release -- query pair 佳木斯 宝林 # 票价表里某站�
 `duties` / `duty_segments`（交路）、`dining_cars`（餐车）、
 `city_nodes` / `same_city_groups` / `same_city_members`（同城车站）、`tele_aliases`（电报码）、
 `price_rates`（普通票价表 113 档）与 `price_pairs` / `price_items`（特殊计价站对及其价目）；
+站站结果表用 `lltdb::fare` 给每个乘降区间算票价（显示最低价，悬停看全档）；
+详情停站表在 `display_train` 变化处标「→新车次」、在 `is_turn` 站标「调向」。
 `stops` 表另带 `display_train`（`xw.dat` 车次变化后该站显示的车次）、`platform`
 （`plat.dat` 站台 / 出站口）与 `is_turn`（`extra.dat` S4：该站是这趟车的调向站）三列，
 `trains` 另有 `type_id`（票价公式用的车型 id）。

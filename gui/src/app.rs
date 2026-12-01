@@ -13,6 +13,7 @@ use crate::config::Tab;
 use crate::{columns, config, fonts, theme};
 use lltdb::date::{date_window, date_ymd, origin_ymd, today, weekday_cn, ymd};
 use lltdb::extras::{DiningCar, Duty, DutySegment, ViaPoint};
+use lltdb::fare::{Fare, FareQuery, yuan};
 use lltdb::{Db, OdResult, StationStop, Stop, TrainDetail, TrainSummary};
 
 const OD_RESULT_LIMIT: usize = 500;
@@ -24,6 +25,8 @@ const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
 /// 才进入「调整列宽」模式。鼠标没有这个限制。
 const RESIZE_LONG_PRESS: f64 = 0.4;
 const STATION_SUGGESTIONS: usize = 24;
+/// 站站票价缓存：`(train_index, 上车站, 下车站) -> 票价`。
+type FareCache = std::collections::HashMap<(i64, i64, i64), Option<Fare>>;
 /// 宽屏布局（右侧详情栏、自动聚焦输入框）的最小窗口宽度。
 use theme::WIDE_MIN_WIDTH;
 /// 读系统栏缩进的最小间隔：软键盘、导航栏、旋转屏幕都会改它，但不必逐帧过 JNI。
@@ -265,6 +268,8 @@ pub struct LltApp {
     od_message: Option<String>,
 
     selected: Option<i64>,
+    /// 站站票价缓存：只有结果表里显示到票价时才算，避免每次重查。
+    fare_cache: FareCache,
     /// 站站结果的排序（会话内有效；新一次查询沿用同一选择）。
     od_sort: SortState,
     /// 车站结果的排序。
@@ -418,6 +423,7 @@ impl LltApp {
             od_message: None,
             selected: None,
             table_cursor: TableCursor::default(),
+            fare_cache: FareCache::default(),
             od_sort: SortState::default(),
             station_sort: SortState::default(),
             detail: None,
@@ -480,6 +486,7 @@ impl LltApp {
 
     fn open_db(&mut self) {
         self.db = None;
+        self.fare_cache.clear();
         self.db_suspended = false;
         self.data_version = None;
         self.db_error = None;
@@ -2044,6 +2051,8 @@ impl LltApp {
             running_count,
             &mut self.table_cursor,
             self.via_page_open || self.plan_page_open,
+            self.db.as_ref(),
+            &mut self.fare_cache,
             "od_results",
             self.od_columns.as_deref(),
         );
@@ -2101,6 +2110,8 @@ impl LltApp {
         running_count: usize,
         cursor: &mut TableCursor,
         through_modal: bool,
+        db: Option<&Db>,
+        fares: &mut FareCache,
         salt: &str,
         custom: Option<&[columns::OdColumn]>,
     ) -> Option<i64> {
@@ -2122,7 +2133,12 @@ impl LltApp {
             |row, column, index| {
                 let hit = rows[index];
                 let running = index < running_count;
-                row.col(|ui| od_cell(ui, column, hit, running));
+                let fare = if column == Col::Fare {
+                    db.and_then(|db| od_fare(db, fares, hit))
+                } else {
+                    None
+                };
+                row.col(|ui| od_cell(ui, column, hit, running, fare.as_ref()));
             },
         )
     }
@@ -4268,21 +4284,38 @@ fn stops_table_ui(
 点击查看该站的时刻表",
                                         stop.station, stop.dwell_min
                                     );
-                                    // 途中改车次号：只在切换站的车站名后面跟一个小标记，
+                                    // 车次切换 / 调向都只做车站名后面的小标记：
                                     // 不新增列，表格宽度与列配置都不变。
                                     let switched = index > 0
                                         && stops[index - 1].display_train != stop.display_train;
-                                    let suffix =
-                                        switched.then(|| format!("→{}", stop.display_train));
+                                    let mut badges: Vec<(String, String, egui::Color32)> =
+                                        Vec::new();
+                                    if switched {
+                                        // 橙色：和站名的深蓝链接分开，语义同经由页的「换线」。
+                                        badges.push((
+                                            format!("→{}", stop.display_train),
+                                            format!("从本站起车次改为 {}", stop.display_train),
+                                            ui.visuals().warn_fg_color,
+                                        ));
+                                    }
+                                    if stop.is_turn {
+                                        badges.push((
+                                            "调向".to_owned(),
+                                            "列车在本站调向（换向运行）".to_owned(),
+                                            theme::turn_color(ui.visuals().dark_mode),
+                                        ));
+                                    }
                                     ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = theme::GAP_XS;
-                                        let reserve = suffix.as_ref().map_or(0.0, |suffix| {
-                                            text_width(
-                                                ui,
-                                                suffix,
-                                                egui::FontId::proportional(theme::FONT_BODY),
-                                            ) + theme::GAP_XS
-                                        });
+                                        let badge_font =
+                                            egui::FontId::proportional(theme::FONT_META);
+                                        let reserve = badges
+                                            .iter()
+                                            .map(|(text, _, _)| {
+                                                text_width(ui, text, badge_font.clone())
+                                                    + theme::GAP_XS
+                                            })
+                                            .sum::<f32>();
                                         ui.allocate_ui_with_layout(
                                             egui::vec2(
                                                 (ui.available_width() - reserve).max(24.0),
@@ -4295,18 +4328,13 @@ fn stops_table_ui(
                                                 }
                                             },
                                         );
-                                        if let Some(suffix) = suffix {
-                                            // 用 warn 色（橙）：和站名的深蓝链接分开，
-                                            // 也和经由页「换线」的橙色语义一致。
+                                        for (text, tip, color) in badges {
                                             ui.label(
-                                                RichText::new(suffix)
-                                                    .color(ui.visuals().warn_fg_color)
+                                                RichText::new(text)
+                                                    .color(color)
                                                     .size(theme::FONT_META),
                                             )
-                                            .on_hover_text(format!(
-                                                "从本站起车次改为 {}",
-                                                stop.display_train
-                                            ));
+                                            .on_hover_text(tip);
                                         }
                                     });
                                 }
@@ -7025,10 +7053,76 @@ fn column_head<C>(ui: &mut Ui, spec: &columns::Spec<C>, hot: bool) {
     }
 }
 
+/// 站站结果里一段行程的最低价（懒加载 + 缓存，旧库没票价表时缓存 `None`）。
+fn od_fare(db: &Db, cache: &mut FareCache, hit: &OdResult) -> Option<Fare> {
+    let key = (
+        hit.train_index,
+        hit.from_station_index,
+        hit.to_station_index,
+    );
+    cache
+        .entry(key)
+        .or_insert_with(|| {
+            db.fare(FareQuery {
+                train_index: hit.train_index,
+                from_station: hit.from_station_index,
+                to_station: hit.to_station_index,
+            })
+            .ok()
+            .flatten()
+        })
+        .clone()
+}
+
+/// 票价列：显示最低价（硬座 / 软座里便宜的），悬停看完整分档。
+fn fare_cell(ui: &mut Ui, fare: Option<&Fare>) {
+    let Some(fare) = fare else {
+        ui.label(meta("—"));
+        return;
+    };
+    let lowest = fare.hard.into_iter().chain(fare.soft).min();
+    let Some(lowest) = lowest else {
+        ui.label(meta("—"));
+        return;
+    };
+    let mut tip = Vec::new();
+    if let Some(value) = fare.hard {
+        tip.push(format!("硬座 {}", yuan(value)));
+    }
+    if let Some(value) = fare.soft {
+        tip.push(format!("软座 {}", yuan(value)));
+    }
+    if !fare.hard_sleepers.is_empty() {
+        let order = match fare.source {
+            lltdb::fare::FareSource::Normal { .. } => "上/中/下",
+            lltdb::fare::FareSource::Pk { .. } => "下/中/上",
+        };
+        let values: Vec<String> = fare.hard_sleepers.iter().map(|v| yuan(*v)).collect();
+        tip.push(format!("硬卧{order} {}", values.join("/")));
+    }
+    if !fare.soft_sleepers.is_empty() {
+        let order = match fare.source {
+            lltdb::fare::FareSource::Normal { .. } => "上/下",
+            lltdb::fare::FareSource::Pk { .. } => "下/上",
+        };
+        let values: Vec<String> = fare.soft_sleepers.iter().map(|v| yuan(*v)).collect();
+        tip.push(format!("软卧{order} {}", values.join("/")));
+    }
+    tip.push("本地票价表估算，仅供参考".to_owned());
+    ui.label(RichText::new(format!("￥{}", yuan(lowest))).monospace())
+        .on_hover_text(tip.join("\n"));
+}
+
 /// 站站结果表的一格。
 ///
 /// 车次的悬停里带上「区段 · 历时 · 全程」，这样用户只留几列时也不至于丢信息。
-fn od_cell(ui: &mut Ui, column: columns::OdColumn, hit: &OdResult, running: bool) {
+fn od_cell(
+    ui: &mut Ui,
+    column: columns::OdColumn,
+    hit: &OdResult,
+    running: bool,
+    fare: Option<&Fare>,
+) {
     use columns::OdColumn as Col;
     match column {
         Col::Status => status_cell(ui, running),
@@ -7063,6 +7157,7 @@ fn od_cell(ui: &mut Ui, column: columns::OdColumn, hit: &OdResult, running: bool
             ui.add(egui::Label::new(text.as_str()).truncate())
                 .on_hover_text(text);
         }
+        Col::Fare => fare_cell(ui, fare),
         Col::Km => right_label(ui, format!("{} km", hit.km())),
         Col::Kind => {
             ui.add(egui::Label::new(&hit.kind).truncate());

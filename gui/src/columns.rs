@@ -18,6 +18,8 @@ pub enum OdColumn {
     To,
     Arrive,
     Duration,
+    /// 最低票价（硬座 / 软座里取便宜的）；本地票价表估算。
+    Fare,
     Km,
     Kind,
     Segment,
@@ -107,6 +109,7 @@ impl OdColumn {
         Self::To,
         Self::Arrive,
         Self::Duration,
+        Self::Fare,
         Self::Km,
         Self::Kind,
         Self::Segment,
@@ -124,6 +127,7 @@ impl OdColumn {
             Self::Arrive => spec(self, "到达时间", false, 68.0, 64.0, 0),
             // 「18小时46分」「1天10小时05分」最长要 104 点，再窄就省略号收尾。
             Self::Duration => spec(self, "历时", false, 112.0, 104.0, 0),
+            Self::Fare => spec(self, "票价", true, 80.0, 72.0, 0),
             Self::Km => spec(self, "里程", true, 82.0, 74.0, 0),
             Self::Kind => spec(self, "类型", false, 88.0, 80.0, 0),
             Self::Segment => spec(self, "区段", false, 150.0, 100.0, 1),
@@ -140,6 +144,7 @@ impl OdColumn {
             Self::To => "to",
             Self::Arrive => "arrive",
             Self::Duration => "duration",
+            Self::Fare => "fare",
             Self::Km => "km",
             Self::Kind => "kind",
             Self::Segment => "segment",
@@ -170,8 +175,15 @@ impl OdColumn {
         if width >= 560.0 {
             columns.push(Self::Duration);
         }
-        if width >= 840.0 {
-            columns.extend([Self::Km, Self::Kind, Self::Segment]);
+        if width >= 760.0 {
+            columns.push(Self::Fare);
+        }
+        if width >= 900.0 {
+            columns.extend([Self::Km, Self::Kind]);
+        }
+        // 「区段」和出发/到达站基本重复，放到很宽才默认显示。
+        if width >= 1150.0 {
+            columns.push(Self::Segment);
         }
         columns
     }
