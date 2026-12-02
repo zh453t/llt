@@ -4630,7 +4630,10 @@ fn stops_table_ui(
                                 })
                             });
                         }
-                        if index == 0 {
+                        // 记第一行画出来的位置给分隔线用：只画可见行之后，滚下去时
+                        // 第 1 行并不在眼前，任何一行都能当基准（行高逐行不同，
+                        // 但表头顶是从第一行上沿反推的，位置照样准）。
+                        if first_row.is_none() {
                             first_row = Some(row.response().rect);
                         }
                     });
@@ -6732,7 +6735,9 @@ fn result_table<C: Copy>(
                             });
                         });
                     }
-                    if index == 0 {
+                    // 记第一个画出来的行（滚动后不一定是第 1 行）给分隔线做基准：
+                    // 只写 `index == 0` 的话，滚下去就没有可拖的分隔线了。
+                    if first_row.is_none() {
                         first_row = Some(row.response().rect);
                     }
                     if row.response().clicked() {
@@ -7172,7 +7177,8 @@ struct ResizeAnchor {
 struct TableGeometry<'a> {
     /// 表头里每一列右边界（含分隔线位置）。
     edges: &'a [f32],
-    /// 第一行数据的位置；还没有行时是 `None`（那就无处可拖）。
+    /// 第一个画出来的数据行的位置（滚动后不一定是第 1 行）；还没有行时是 `None`
+    /// （那就无处可拖）。行高逐行不同也不影响：只拿它的上沿反推表头顶。
     first_row: Option<egui::Rect>,
     header_height: f32,
 }
