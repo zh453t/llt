@@ -4885,6 +4885,10 @@ fn via_table_ui(
     let header_top = ui.cursor().top();
     // max_height 是「表头 + 表体」的总高度；max_scroll_height 只约束表体。
     let pitch = theme::detail_row_height() + ui.spacing().item_spacing.y;
+    // 多出来的那一条到底多高由字体决定，别写死「字号 + 常数」。
+    let line_height = ui
+        .ctx()
+        .fonts_mut(|fonts| fonts.row_height(&egui::FontId::proportional(theme::FONT_BODY)));
     let body_max = (max_height - theme::detail_header_height()).max(pitch);
     let mut table = TableBuilder::new(ui)
         .id_salt(("via_table", id, salt, width.round() as i32))
@@ -4907,7 +4911,7 @@ fn via_table_ui(
                 header.col(|ui| cell_pad(ui, |ui| table_head_right(ui, "里程")));
             }
         })
-        .body(|mut body| {
+        .body(|body| {
             let draw = |mut row: egui_extras::TableRow<'_, '_>, index: usize| {
                 let point = shown[index];
                 let is_stop = stop_names.contains(point.station.as_str());
@@ -4997,27 +5001,26 @@ fn via_table_ui(
                     });
                 }
             };
-            if multiline {
-                // 线路被拆成多行的行要更高，只能逐行给高度（放弃虚拟化；
-                // 经由点最多百来条，比表格里几千行轻得多）。
-                for (index, point) in shown.iter().enumerate() {
-                    let segments = point
-                        .line
-                        .split('/')
-                        .filter(|segment| !segment.trim().is_empty())
-                        .count()
-                        .max(1);
-                    let extra = (segments as f32 - 1.0) * (theme::FONT_BODY + 6.0);
-                    body.row(theme::detail_row_height() + extra, |row| {
-                        draw(row, index);
-                    });
+            // 线路被拆成多行的那几行要高一点，但行高可以预先算出来（按 `/` 的段数），
+            // 所以照样交给 `heterogeneous_rows`：它和 `rows` 一样只画可见行，
+            // 逐个 `body.row` 才会把每一行都画一遍。
+            let row_height = theme::detail_row_height();
+            let heights = shown.iter().map(move |point| {
+                if !multiline {
+                    return row_height;
                 }
-            } else {
-                body.rows(theme::detail_row_height(), shown.len(), |row| {
-                    let index = row.index();
-                    draw(row, index);
-                });
-            }
+                let segments = point
+                    .line
+                    .split('/')
+                    .filter(|segment| !segment.trim().is_empty())
+                    .count()
+                    .max(1);
+                row_height + (segments as f32 - 1.0) * line_height
+            });
+            body.heterogeneous_rows(heights, |row| {
+                let index = row.index();
+                draw(row, index);
+            });
         });
     paint_header_line(ui, header_top, theme::detail_header_height());
 }
