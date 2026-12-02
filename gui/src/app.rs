@@ -4513,130 +4513,127 @@ fn stops_table_ui(
                     let total =
                         drawn.iter().sum::<f32>() + spacing * drawn.len().saturating_sub(1) as f32;
                     remember_table_width(body.ui_mut(), "train_stops", total);
-                    for height in &plan.heights {
-                        body.row(*height, |mut row| {
-                            let index = row.index();
-                            let stop = &stops[index];
-                            // 换行行：站名与其余列留在上面那一条（`band`）里，标记挂在多出来的
-                            // 那条里，所以非站名列要把内容矩形收窄到上面那一条，否则会整格居中。
-                            let band = (!plan.inline[index]).then_some(plan.band);
-                            // 不再按「第 N 天」画跨日分隔线：「天」列本身已经写明第几天，
-                            // 那条横线在密集表格里只会和斑马纹、行分隔线抢注意力。
-                            for spec in &specs {
-                                row.col(|ui| {
-                                    let cell_band = match spec.column {
-                                        Col::Station => None,
-                                        _ => band,
-                                    };
-                                    cell_pad_band(ui, cell_band, |ui| match spec.column {
-                                        Col::Station => {
-                                            let is_terminal =
-                                                stop.seq == 1 || Some(stop.seq) == last_seq;
-                                            let text = if is_terminal {
-                                                bold(&stop.station)
-                                            } else {
-                                                RichText::new(&stop.station)
-                                            };
-                                            let tip = format!(
-                                                "{} · 停留 {} 分
+                    // 行高跟着列宽走（标记并排还是换行），用 `heterogeneous_rows` 交给
+                    // 表格：逐行 `body.row` 会把不可见的行也画一遍（见 egui_extras
+                    // `TableBody::row` 上的 ⚠️），这里只画可见行。
+                    body.heterogeneous_rows(plan.heights.iter().copied(), |mut row| {
+                        let index = row.index();
+                        let stop = &stops[index];
+                        // 换行行：站名与其余列留在上面那一条（`band`）里，标记挂在多出来的
+                        // 那条里，所以非站名列要把内容矩形收窄到上面那一条，否则会整格居中。
+                        let band = (!plan.inline[index]).then_some(plan.band);
+                        // 不再按「第 N 天」画跨日分隔线：「天」列本身已经写明第几天，
+                        // 那条横线在密集表格里只会和斑马纹、行分隔线抢注意力。
+                        for spec in &specs {
+                            row.col(|ui| {
+                                let cell_band = match spec.column {
+                                    Col::Station => None,
+                                    _ => band,
+                                };
+                                cell_pad_band(ui, cell_band, |ui| match spec.column {
+                                    Col::Station => {
+                                        let is_terminal =
+                                            stop.seq == 1 || Some(stop.seq) == last_seq;
+                                        let text = if is_terminal {
+                                            bold(&stop.station)
+                                        } else {
+                                            RichText::new(&stop.station)
+                                        };
+                                        let tip = format!(
+                                            "{} · 停留 {} 分
 点击查看该站的时刻表",
-                                                stop.station, stop.dwell_min
-                                            );
-                                            // 车次切换 / 调向都只做车站名旁的小标记：
-                                            // 不新增列，表格宽度与列配置都不变。
-                                            let marks = badges[index]
-                                                .as_ref()
-                                                .map(|badge| badge.items(ui))
-                                                .unwrap_or_default();
-                                            if plan.inline[index] {
-                                                // 并排：站名占掉标记之外的宽度（放得下才走这里）。
-                                                ui.horizontal(|ui| {
-                                                    ui.spacing_mut().item_spacing.x = theme::GAP_XS;
-                                                    let reserve = badges[index]
-                                                        .as_ref()
-                                                        .map_or(0.0, |badge| badge.width(ui));
-                                                    ui.allocate_ui_with_layout(
-                                                        egui::vec2(
-                                                            (ui.available_width() - reserve)
-                                                                .max(24.0),
-                                                            ui.available_height(),
-                                                        ),
-                                                        Layout::left_to_right(Align::Center),
-                                                        |ui| {
-                                                            if link_cell(ui, text, tip) {
-                                                                clicked =
-                                                                    Some(stop.station.clone());
-                                                            }
-                                                        },
-                                                    );
-                                                    for (text, tip, color) in marks {
-                                                        ui.label(
-                                                            RichText::new(text)
-                                                                .color(color)
-                                                                .size(theme::FONT_META),
-                                                        )
-                                                        .on_hover_text(tip);
-                                                    }
-                                                });
-                                            } else {
-                                                // 换行：站名占上面那一条（与时刻同一水平线），
-                                                // 标记占下面多出来的那一条。
-                                                ui.vertical(|ui| {
-                                                    ui.spacing_mut().item_spacing =
-                                                        egui::Vec2::ZERO;
-                                                    let width = ui.available_width();
-                                                    ui.allocate_ui_with_layout(
-                                                        egui::vec2(width, plan.band),
-                                                        cell_layout(),
-                                                        |ui| {
-                                                            if link_cell(ui, text, tip) {
-                                                                clicked =
-                                                                    Some(stop.station.clone());
-                                                            }
-                                                        },
-                                                    );
-                                                    // 标记那条的高度 = 这一行比普通行多出来的部分。
-                                                    let rest = ui.available_height().max(0.0);
-                                                    ui.allocate_ui_with_layout(
-                                                        egui::vec2(width, rest),
-                                                        Layout::left_to_right(Align::Center),
-                                                        |ui| {
-                                                            ui.spacing_mut().item_spacing.x =
-                                                                theme::GAP_XS;
-                                                            for (text, tip, color) in marks {
-                                                                ui.label(
-                                                                    RichText::new(text)
-                                                                        .color(color)
-                                                                        .size(theme::FONT_META),
-                                                                )
-                                                                .on_hover_text(tip);
-                                                            }
-                                                        },
-                                                    );
-                                                });
-                                            }
+                                            stop.station, stop.dwell_min
+                                        );
+                                        // 车次切换 / 调向都只做车站名旁的小标记：
+                                        // 不新增列，表格宽度与列配置都不变。
+                                        let marks = badges[index]
+                                            .as_ref()
+                                            .map(|badge| badge.items(ui))
+                                            .unwrap_or_default();
+                                        if plan.inline[index] {
+                                            // 并排：站名占掉标记之外的宽度（放得下才走这里）。
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+                                                let reserve = badges[index]
+                                                    .as_ref()
+                                                    .map_or(0.0, |badge| badge.width(ui));
+                                                ui.allocate_ui_with_layout(
+                                                    egui::vec2(
+                                                        (ui.available_width() - reserve).max(24.0),
+                                                        ui.available_height(),
+                                                    ),
+                                                    Layout::left_to_right(Align::Center),
+                                                    |ui| {
+                                                        if link_cell(ui, text, tip) {
+                                                            clicked = Some(stop.station.clone());
+                                                        }
+                                                    },
+                                                );
+                                                for (text, tip, color) in marks {
+                                                    ui.label(
+                                                        RichText::new(text)
+                                                            .color(color)
+                                                            .size(theme::FONT_META),
+                                                    )
+                                                    .on_hover_text(tip);
+                                                }
+                                            });
+                                        } else {
+                                            // 换行：站名占上面那一条（与时刻同一水平线），
+                                            // 标记占下面多出来的那一条。
+                                            ui.vertical(|ui| {
+                                                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                                                let width = ui.available_width();
+                                                ui.allocate_ui_with_layout(
+                                                    egui::vec2(width, plan.band),
+                                                    cell_layout(),
+                                                    |ui| {
+                                                        if link_cell(ui, text, tip) {
+                                                            clicked = Some(stop.station.clone());
+                                                        }
+                                                    },
+                                                );
+                                                // 标记那条的高度 = 这一行比普通行多出来的部分。
+                                                let rest = ui.available_height().max(0.0);
+                                                ui.allocate_ui_with_layout(
+                                                    egui::vec2(width, rest),
+                                                    Layout::left_to_right(Align::Center),
+                                                    |ui| {
+                                                        ui.spacing_mut().item_spacing.x =
+                                                            theme::GAP_XS;
+                                                        for (text, tip, color) in marks {
+                                                            ui.label(
+                                                                RichText::new(text)
+                                                                    .color(color)
+                                                                    .size(theme::FONT_META),
+                                                            )
+                                                            .on_hover_text(tip);
+                                                        }
+                                                    },
+                                                );
+                                            });
                                         }
-                                        Col::Arrive => {
-                                            ui.label(RichText::new(&stop.arrive).monospace());
-                                        }
-                                        Col::Depart => {
-                                            ui.label(RichText::new(&stop.depart).monospace());
-                                        }
-                                        // 始发/终到没有停留：`---` 比「0 分」少一点误会。
-                                        Col::Dwell => right_label(ui, dwell_text(stop.dwell_min)),
-                                        Col::Km => right_label(ui, format!("{} km", stop.km)),
-                                        Col::Day => right_label(ui, format!("第 {} 天", stop.day)),
-                                        Col::Speed => {
-                                            right_label(ui, speed_text(index, stop, origin_depart))
-                                        }
-                                    })
-                                });
-                            }
-                            if index == 0 {
-                                first_row = Some(row.response().rect);
-                            }
-                        });
-                    }
+                                    }
+                                    Col::Arrive => {
+                                        ui.label(RichText::new(&stop.arrive).monospace());
+                                    }
+                                    Col::Depart => {
+                                        ui.label(RichText::new(&stop.depart).monospace());
+                                    }
+                                    // 始发/终到没有停留：`---` 比「0 分」少一点误会。
+                                    Col::Dwell => right_label(ui, dwell_text(stop.dwell_min)),
+                                    Col::Km => right_label(ui, format!("{} km", stop.km)),
+                                    Col::Day => right_label(ui, format!("第 {} 天", stop.day)),
+                                    Col::Speed => {
+                                        right_label(ui, speed_text(index, stop, origin_depart))
+                                    }
+                                })
+                            });
+                        }
+                        if index == 0 {
+                            first_row = Some(row.response().rect);
+                        }
+                    });
                 });
             table_header_drag(ui, "train_stops", &specs, &cells, Col::key, Col::resizable);
             table_resize_handles(
