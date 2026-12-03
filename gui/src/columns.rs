@@ -23,6 +23,14 @@ pub enum OdColumn {
     Duration,
     /// 最低票价（硬座 / 软座里取便宜的）；本地票价表估算。
     Fare,
+    /// 硬座（动车组的二等座看悬停里的「两价」记录）。
+    FareHard,
+    /// 软座（动车组的一等座看悬停里的「两价」记录）。
+    FareSoft,
+    /// 硬卧三档：普通表「上/中/下」，`pk*` 为「下/中/上」。
+    FareHardSleeper,
+    /// 软卧两档：普通表「上/下」，`pk*` 为「下/上」。
+    FareSoftSleeper,
     Km,
     Kind,
     Segment,
@@ -69,6 +77,12 @@ pub enum StopColumn {
     Speed,
 }
 
+/// 列清单里的折叠分组：返回组名表示这一列收进该组，不再单独占主清单的一行。
+pub trait ColumnGroup {
+    /// 所属分组名；`None` 表示普通列。
+    fn group(self) -> Option<&'static str>;
+}
+
 /// 一列的静态描述：所有表共用这一份结构，渲染时按它排宽度、定对齐。
 #[derive(Debug, Clone, Copy)]
 pub struct Spec<C> {
@@ -113,6 +127,10 @@ impl OdColumn {
         Self::Arrive,
         Self::Duration,
         Self::Fare,
+        Self::FareHard,
+        Self::FareSoft,
+        Self::FareHardSleeper,
+        Self::FareSoftSleeper,
         Self::Km,
         Self::Kind,
         Self::Segment,
@@ -133,6 +151,12 @@ impl OdColumn {
             // 「1天10小时05分」最长要 101.6 点，加内边距后 112 仍放得下；再窄就省略号收尾。
             Self::Duration => spec(self, "历时", false, 112.0, 104.0, 0),
             Self::Fare => spec(self, "票价", true, 80.0, 72.0, 0),
+            Self::FareHard => spec(self, "硬座", true, 80.0, 72.0, 0),
+            Self::FareSoft => spec(self, "软座", true, 80.0, 72.0, 0),
+            // 「304.5/315.5/325.5」按等宽 14 点约 152 点，加内边距取 168；窄了省略号收尾。
+            Self::FareHardSleeper => spec(self, "硬卧", true, 168.0, 148.0, 0),
+            // 「476.5/497.5」约 101 点，加内边距取 120。
+            Self::FareSoftSleeper => spec(self, "软卧", true, 120.0, 104.0, 0),
             Self::Km => spec(self, "里程", true, 82.0, 74.0, 0),
             Self::Kind => spec(self, "类型", false, 88.0, 80.0, 0),
             Self::Segment => spec(self, "区段", false, 150.0, 100.0, 1),
@@ -150,6 +174,10 @@ impl OdColumn {
             Self::Arrive => "arrive",
             Self::Duration => "duration",
             Self::Fare => "fare",
+            Self::FareHard => "fare_hard",
+            Self::FareSoft => "fare_soft",
+            Self::FareHardSleeper => "fare_hard_sleeper",
+            Self::FareSoftSleeper => "fare_soft_sleeper",
             Self::Km => "km",
             Self::Kind => "kind",
             Self::Segment => "segment",
@@ -166,6 +194,18 @@ impl OdColumn {
         !matches!(self, Self::Status)
     }
 
+    /// 票价相关的列共用一个 `Fare`（按行懒加载 + 缓存），渲染时才查。
+    pub fn is_fare(self) -> bool {
+        matches!(
+            self,
+            Self::Fare
+                | Self::FareHard
+                | Self::FareSoft
+                | Self::FareHardSleeper
+                | Self::FareSoftSleeper
+        )
+    }
+
     /// 按宽度自动挑列（用户没自定义时用）：状态列默认不显示——不开行的行直接整行灰字，
     /// 窄屏先保住车次与两端时刻，宽了再加详情。
     pub fn auto(width: f32) -> Vec<Self> {
@@ -177,6 +217,7 @@ impl OdColumn {
         if width >= 760.0 {
             columns.push(Self::Fare);
         }
+        // 分档票价列默认不展开：列设置里收进「票价明细」分组，用户按需勾。
         if width >= 900.0 {
             columns.extend([Self::Km, Self::Kind]);
         }
@@ -185,6 +226,22 @@ impl OdColumn {
             columns.push(Self::Segment);
         }
         columns
+    }
+}
+
+impl OdColumn {
+    /// 列设置里收进「票价明细」分组的四列；主清单只显示一行分组标题。
+    pub const FARE_DETAIL: &'static [Self] = &[
+        Self::FareHard,
+        Self::FareSoft,
+        Self::FareHardSleeper,
+        Self::FareSoftSleeper,
+    ];
+}
+
+impl ColumnGroup for OdColumn {
+    fn group(self) -> Option<&'static str> {
+        Self::FARE_DETAIL.contains(&self).then_some("票价明细")
     }
 }
 
@@ -391,6 +448,24 @@ impl StopColumn {
     }
 }
 
+impl ColumnGroup for TrainColumn {
+    fn group(self) -> Option<&'static str> {
+        None
+    }
+}
+
+impl ColumnGroup for StationColumn {
+    fn group(self) -> Option<&'static str> {
+        None
+    }
+}
+
+impl ColumnGroup for StopColumn {
+    fn group(self) -> Option<&'static str> {
+        None
+    }
+}
+
 /// 把配置里的字符串列表解析成列：认不出的键直接丢掉（手改配置写错一个词，
 /// 不该让整份配置回退默认），按配置里的顺序保留、重复的只留第一次出现的。
 ///
@@ -459,6 +534,18 @@ mod tests {
     fn auto_sets_grow_with_width() {
         assert_eq!(OdColumn::auto(340.0).len(), 5);
         assert!(OdColumn::auto(900.0).len() > 5);
+        // 分档票价列默认不展开，列设置里统一收进「票价明细」。
+        for width in [900.0, 1100.0, 1600.0] {
+            assert!(
+                OdColumn::auto(width)
+                    .iter()
+                    .all(|column| !OdColumn::FARE_DETAIL.contains(column))
+            );
+        }
+        assert_eq!(OdColumn::FareHard.group(), Some("票价明细"));
+        assert_eq!(OdColumn::Km.group(), None);
+        assert!(OdColumn::FareHardSleeper.is_fare());
+        assert!(!OdColumn::Km.is_fare());
         assert!(TrainColumn::auto(720.0).contains(&TrainColumn::Date));
         assert!(!StopColumn::auto(320.0).contains(&StopColumn::Km));
         assert!(StopColumn::auto(420.0).contains(&StopColumn::Km));

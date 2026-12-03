@@ -9,6 +9,7 @@ use eframe::egui::{self, Align, Color32, Key, Layout, Modifiers, RichText, Sense
 use egui_extras::{Column, DatePickerButton, TableBuilder};
 use jiff::civil::Date;
 
+use crate::columns::ColumnGroup;
 use crate::config::Tab;
 use crate::{columns, config, fonts, theme};
 use lltdb::date::{date_window, date_ymd, origin_ymd, today, weekday_cn, ymd};
@@ -2234,7 +2235,7 @@ impl LltApp {
             |ui, column, index| {
                 let hit = rows[index];
                 let running = index < running_count;
-                let fare = if column == Col::Fare {
+                let fare = if column.is_fare() {
                     db.and_then(|db| od_fare(db, fares, hit))
                 } else {
                     None
@@ -5973,7 +5974,7 @@ fn close_columns_ui(ctx: &egui::Context) -> bool {
 ///
 /// `salt` 用表格自己的 salt：弹窗 id、清单里的拖动/顺序状态都按它分，
 /// 且表头右键（`table_header_drag`）写下的「请打开」也按这个 key 对上。
-fn column_picker<C: Copy + PartialEq + Send + Sync + 'static>(
+fn column_picker<C: Copy + PartialEq + Send + Sync + 'static + ColumnGroup>(
     ui: &mut Ui,
     table: ColumnTable<'_, C>,
     all: &[C],
@@ -6047,7 +6048,7 @@ fn column_picker<C: Copy + PartialEq + Send + Sync + 'static>(
 }
 
 /// 触摸端的列清单：整页弹窗（表格上方那点空间放不下 13 行 + 拖动手柄）。
-fn column_page<C: Copy + PartialEq + Send + Sync + 'static>(
+fn column_page<C: Copy + PartialEq + Send + Sync + 'static + ColumnGroup>(
     ctx: &egui::Context,
     table: ColumnTable<'_, C>,
     all: &[C],
@@ -6066,8 +6067,17 @@ fn column_page<C: Copy + PartialEq + Send + Sync + 'static>(
         picked,
         auto,
     } = table;
-    // 一屏放得下整张清单：弹窗高度按行数算，下面空着就不撑满整屏。
-    let rows = all.len() + 1; // 「自动」行
+    // 一屏放得下整张清单：折叠分组只占一行，弹窗高度按实际行数算。
+    let mut groups: Vec<&str> = Vec::new();
+    for column in all {
+        if let Some(name) = column.group()
+            && !groups.contains(&name)
+        {
+            groups.push(name);
+        }
+    }
+    let plain = all.iter().filter(|column| column.group().is_none()).count();
+    let rows = plain + groups.len() + 1; // 「自动」行
     let list_needed = rows as f32 * (theme::popup_column_row_height() + 2.0);
     let page = egui::vec2(
         (screen.x - 24.0).max(240.0),
@@ -6118,7 +6128,7 @@ fn column_page<C: Copy + PartialEq + Send + Sync + 'static>(
 /// `picked = None`（自动）时清单显示当前宽度下自动挑的列；任何勾选/拖动都会切成
 /// 自定义，并照眼前这份加减。勾选把列排到已显示块的末尾；取消勾选把它送到清单最后；
 /// 拖动只在已显示的行之间换顺序（没显示的行没有拖动把手）。
-fn column_list<C: Copy + PartialEq + Send + Sync + 'static>(
+fn column_list<C: Copy + PartialEq + Send + Sync + 'static + ColumnGroup>(
     ui: &mut Ui,
     salt: &'static str,
     picked: &mut Option<Vec<C>>,
@@ -6128,7 +6138,7 @@ fn column_list<C: Copy + PartialEq + Send + Sync + 'static>(
     compact: bool,
 ) {
     if compact {
-        // 弹窗里行距再紧一档：13 行一屏能放下，少滚一次。
+        // 弹窗里行距再紧一档：普通列 + 折叠分组一屏能放下，少滚一次。
         ui.spacing_mut().item_spacing.y = 2.0;
     }
     let visible: Vec<C> = picked.clone().unwrap_or(auto);
@@ -6158,6 +6168,8 @@ fn column_list<C: Copy + PartialEq + Send + Sync + 'static>(
             order.push(*column);
         }
     }
+    // 折叠分组的列固定排到末尾：清单里它们收在分组里，拖动时的行号才和界面一致。
+    order.sort_by_key(|column| column.group().is_some());
 
     // 「自动」行：勾着表示按窗口宽度挑列；点它清掉自定义。已经是自动时点它不做事，
     // 想改成自定义直接勾选/拖动任意一列即可。
@@ -6176,10 +6188,14 @@ fn column_list<C: Copy + PartialEq + Send + Sync + 'static>(
         .data(|data| data.get_temp::<Option<usize>>(drag_id))
         .flatten();
     let mut drag_started = None;
-    let mut row_rects: Vec<egui::Rect> = Vec::new();
+    // (order 下标, 行矩形)：折叠组没展开时不画行，不能用 row_rects 的下标当 order 下标。
+    let mut row_rects: Vec<(usize, egui::Rect)> = Vec::new();
     let mut toggled: Option<C> = None;
 
     for (index, column) in order.iter().enumerate() {
+        if column.group().is_some() {
+            continue;
+        }
         let checked = visible.contains(column);
         let cell = column_row(
             ui,
@@ -6189,13 +6205,58 @@ fn column_list<C: Copy + PartialEq + Send + Sync + 'static>(
             drag_from == Some(index),
             compact,
         );
-        row_rects.push(cell.rect);
+        row_rects.push((index, cell.rect));
         if cell.response.drag_started() {
             drag_started = Some(index);
         }
         if cell.response.clicked() {
             toggled = Some(*column);
         }
+    }
+
+    // 折叠分组：主清单只占一行，展开后才逐列显示；勾选/拖动仍走 column_row 那一套。
+    let mut groups: Vec<&'static str> = Vec::new();
+    for column in &order {
+        if let Some(name) = column.group()
+            && !groups.contains(&name)
+        {
+            groups.push(name);
+        }
+    }
+    for name in groups {
+        let total = order
+            .iter()
+            .filter(|column| column.group() == Some(name))
+            .count();
+        let shown = visible
+            .iter()
+            .filter(|column| column.group() == Some(name))
+            .count();
+        egui::CollapsingHeader::new(format!("{name}（已显示 {shown}/{total}）"))
+            .id_salt((salt, "column_group", name))
+            .show(ui, |ui| {
+                for (index, column) in order.iter().enumerate() {
+                    if column.group() != Some(name) {
+                        continue;
+                    }
+                    let checked = visible.contains(column);
+                    let cell = column_row(
+                        ui,
+                        spec(*column).head,
+                        checked,
+                        checked,
+                        drag_from == Some(index),
+                        compact,
+                    );
+                    row_rects.push((index, cell.rect));
+                    if cell.response.drag_started() {
+                        drag_started = Some(index);
+                    }
+                    if cell.response.clicked() {
+                        toggled = Some(*column);
+                    }
+                }
+            });
     }
 
     if let Some(column) = toggled {
@@ -6235,12 +6296,12 @@ fn column_list<C: Copy + PartialEq + Send + Sync + 'static>(
                 if let Some(pointer) = ui.ctx().pointer_latest_pos() {
                     // 只有指针越过相邻行的中线才换位：拖着自己那行的下半边不会误触发。
                     let mut to = from;
-                    for (index, rect) in row_rects.iter().enumerate() {
+                    for (index, rect) in &row_rects {
                         let center = rect.center().y;
-                        if index > from && pointer.y > center {
-                            to = index;
-                        } else if index < from && pointer.y < center {
-                            to = index;
+                        if *index > from && pointer.y > center {
+                            to = *index;
+                        } else if *index < from && pointer.y < center {
+                            to = *index;
                             break;
                         }
                     }
@@ -7597,11 +7658,58 @@ fn fare_cell(ui: &mut Ui, fare: Option<&Fare>) {
         ui.label(meta("—"));
         return;
     };
-    let lowest = fare.hard.into_iter().chain(fare.soft).min();
-    let Some(lowest) = lowest else {
+    let Some(lowest) = fare.hard.into_iter().chain(fare.soft).min() else {
         ui.label(meta("—"));
         return;
     };
+    ui.label(RichText::new(format!("￥{}", yuan(lowest))).monospace())
+        .on_hover_text(fare_tip(fare));
+}
+
+/// 硬座 / 软座列：一格一档，右对齐；悬停看全部分档。
+fn fare_value_cell(ui: &mut Ui, fare: Option<&Fare>, value: Option<i64>) {
+    let Some(value) = value else {
+        right_label(ui, meta("—"));
+        return;
+    };
+    fare_text_cell(ui, yuan(value), fare);
+}
+
+/// 硬卧 / 软卧列：三档 / 两档价格并排一格，超宽省略号收尾，悬停看带位次的全名。
+fn fare_sleeper_cell(ui: &mut Ui, fare: Option<&Fare>, hard: bool) {
+    let Some(fare) = fare else {
+        right_label(ui, meta("—"));
+        return;
+    };
+    let values = if hard {
+        &fare.hard_sleepers
+    } else {
+        &fare.soft_sleepers
+    };
+    if values.is_empty() {
+        right_label(ui, meta("—"));
+        return;
+    }
+    let text = values
+        .iter()
+        .map(|value| yuan(*value))
+        .collect::<Vec<_>>()
+        .join("/");
+    fare_text_cell(ui, text, Some(fare));
+}
+
+/// 票价数字格：等宽、右对齐，窄列省略号收尾。
+fn fare_text_cell(ui: &mut Ui, text: String, fare: Option<&Fare>) {
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let response = ui.add(egui::Label::new(RichText::new(text).monospace()).truncate());
+        if let Some(fare) = fare {
+            response.on_hover_text(fare_tip(fare));
+        }
+    });
+}
+
+/// 票价悬停：硬座 / 软座 / 硬卧 / 软卧逐档列出，再附上 `p*` / `rwp` / `dwp` 的两价记录。
+fn fare_tip(fare: &Fare) -> String {
     let mut tip = Vec::new();
     if let Some(value) = fare.hard {
         tip.push(format!("硬座 {}", yuan(value)));
@@ -7625,9 +7733,37 @@ fn fare_cell(ui: &mut Ui, fare: Option<&Fare>) {
         let values: Vec<String> = fare.soft_sleepers.iter().map(|v| yuan(*v)).collect();
         tip.push(format!("软卧{order} {}", values.join("/")));
     }
+    for entry in &fare.pairs {
+        let mut detail = Vec::new();
+        if let Some(prices) = pair_prices(entry.price_a, entry.price_b) {
+            detail.push(format!("默认 {prices}"));
+        }
+        for (type_id, v2, v1) in &entry.overrides {
+            if let Some(prices) = pair_prices(*v2, *v1) {
+                detail.push(format!("车型 {type_id}：{prices}"));
+            }
+        }
+        if !detail.is_empty() {
+            tip.push(format!("{}：{}", entry.file, detail.join("；")));
+        }
+    }
     tip.push("本地票价表估算，仅供参考".to_owned());
-    ui.label(RichText::new(format!("￥{}", yuan(lowest))).monospace())
-        .on_hover_text(tip.join("\n"));
+    tip.join("\n")
+}
+
+/// 两价记录的一对价格：0 表示无价（与 App 的 `OooO0o0` 一致），两边都 0 就不显示。
+fn pair_prices(v1: i64, v2: i64) -> Option<String> {
+    if v1 == 0 && v2 == 0 {
+        return None;
+    }
+    let text = |value: i64| {
+        if value == 0 {
+            "－".to_owned()
+        } else {
+            yuan(value)
+        }
+    };
+    Some(format!("{} / {}", text(v1), text(v2)))
 }
 
 /// 站站结果表的一格。
@@ -7675,6 +7811,10 @@ fn od_cell(
                 .on_hover_text(text);
         }
         Col::Fare => fare_cell(ui, fare),
+        Col::FareHard => fare_value_cell(ui, fare, fare.and_then(|f| f.hard)),
+        Col::FareSoft => fare_value_cell(ui, fare, fare.and_then(|f| f.soft)),
+        Col::FareHardSleeper => fare_sleeper_cell(ui, fare, true),
+        Col::FareSoftSleeper => fare_sleeper_cell(ui, fare, false),
         Col::Km => right_label(ui, format!("{} km", hit.km())),
         Col::Kind => {
             ui.add(egui::Label::new(&hit.kind).truncate());
@@ -7848,6 +7988,14 @@ mod swap_glyph_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pair_prices_hides_empty_and_keeps_half_steps() {
+        assert_eq!(pair_prices(0, 0), None);
+        assert_eq!(pair_prices(0, 385).as_deref(), Some("－ / 38.5"));
+        assert_eq!(pair_prices(615, 0).as_deref(), Some("61.5 / －"));
+        assert_eq!(pair_prices(1365, 1305).as_deref(), Some("136.5 / 130.5"));
+    }
 
     /// 造一条停站，只把测试关心的字段填上真值。
     fn stop(seq: i64, station: &str, display_train: &str, is_turn: bool) -> Stop {
