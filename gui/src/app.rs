@@ -17,6 +17,7 @@ use lltdb::date::{date_window, date_ymd, origin_ymd, today, weekday_cn, ymd};
 use lltdb::extras::{DiningCar, Duty, DutySegment, ViaPoint};
 use lltdb::fare::{Fare, FareQuery, yuan};
 use lltdb::{Db, OdResult, StationStop, Stop, TrainDetail, TrainSummary};
+use lltnet::FareSlot;
 
 const OD_RESULT_LIMIT: usize = 500;
 /// 输入/点击停止多久之后才落盘：逐键写盘既浪费，也会把半截输入写进配置。
@@ -7686,57 +7687,95 @@ fn od_fare(db: &Db, cache: &mut FareCache, hit: &OdResult) -> Option<Fare> {
         .clone()
 }
 
+/// 一趟车的席别掩码（`xw.dat` 的 `seatMask`，即 App 里的 `i14`）。
+#[derive(Clone, Copy)]
+struct SeatMask {
+    bits: u16,
+    high_speed: bool,
+}
+
+impl SeatMask {
+    fn for_train(code: &str, raw: Option<i64>) -> Self {
+        Self {
+            // 老库没有 seat_mask：按全 1 处理，保持原来的「四列都算」行为。
+            bits: raw.map_or(0xFFFF, |value| value as u16),
+            high_speed: matches!(code.chars().next(), Some('G' | 'D' | 'C' | 'S')),
+        }
+    }
+
+    fn shows(self, slot: FareSlot) -> bool {
+        let bit = match (self.high_speed, slot) {
+            (true, FareSlot::Hard) => 32,
+            (true, FareSlot::Soft) => 16,
+            (true, FareSlot::HardSleeper) => 64,
+            (true, FareSlot::SoftSleeper) => 8,
+            (false, FareSlot::Hard) => 1,
+            (false, FareSlot::Soft) => 2,
+            (false, FareSlot::HardSleeper) => 4,
+            (false, FareSlot::SoftSleeper) => 8,
+        };
+        self.bits & bit != 0
+    }
+}
+
 /// 票价列的数据来源：在线优先，单行内不混用两种来源。
 #[derive(Clone, Copy)]
 enum FareView<'a> {
-    Local(&'a Fare),
-    Online(&'a OnlineFare),
+    Local(&'a Fare, SeatMask),
+    Online(&'a OnlineFare, SeatMask),
 }
 
 impl<'a> FareView<'a> {
-    fn from_parts(fare: Option<&'a Fare>, online: Option<&'a OnlineFare>) -> Option<Self> {
-        online.map(Self::Online).or_else(|| fare.map(Self::Local))
+    fn from_parts(
+        fare: Option<&'a Fare>,
+        online: Option<&'a OnlineFare>,
+        mask: SeatMask,
+    ) -> Option<Self> {
+        online
+            .map(|online| Self::Online(online, mask))
+            .or_else(|| fare.map(|fare| Self::Local(fare, mask)))
     }
 
     fn lowest(self) -> Option<i64> {
-        match self {
-            Self::Local(fare) => fare.hard.into_iter().chain(fare.soft).min(),
-            Self::Online(online) => online.lowest(),
-        }
+        self.hard().into_iter().chain(self.soft()).min()
     }
 
     fn hard(self) -> Option<i64> {
-        match self {
-            Self::Local(fare) => fare.hard,
-            Self::Online(online) => online.hard_price(),
-        }
+        let (value, mask) = match self {
+            Self::Local(fare, mask) => (fare.hard, mask),
+            Self::Online(online, mask) => (online.hard_price(), mask),
+        };
+        value.filter(|_| mask.shows(FareSlot::Hard))
     }
 
     fn soft(self) -> Option<i64> {
-        match self {
-            Self::Local(fare) => fare.soft,
-            Self::Online(online) => online.soft_price(),
-        }
+        let (value, mask) = match self {
+            Self::Local(fare, mask) => (fare.soft, mask),
+            Self::Online(online, mask) => (online.soft_price(), mask),
+        };
+        value.filter(|_| mask.shows(FareSlot::Soft))
     }
 
     fn hard_sleeper_text(self) -> Option<String> {
-        match self {
-            Self::Local(fare) => local_sleeper_values(&fare.hard_sleepers),
-            Self::Online(online) => online.hard_sleeper_price().map(yuan),
-        }
+        let (values, mask) = match self {
+            Self::Local(fare, mask) => (local_sleeper_values(&fare.hard_sleepers), mask),
+            Self::Online(online, mask) => (online.hard_sleeper_price().map(yuan), mask),
+        };
+        values.filter(|_| mask.shows(FareSlot::HardSleeper))
     }
 
     fn soft_sleeper_text(self) -> Option<String> {
-        match self {
-            Self::Local(fare) => local_sleeper_values(&fare.soft_sleepers),
-            Self::Online(online) => online.soft_sleeper_price().map(yuan),
-        }
+        let (values, mask) = match self {
+            Self::Local(fare, mask) => (local_sleeper_values(&fare.soft_sleepers), mask),
+            Self::Online(online, mask) => (online.soft_sleeper_price().map(yuan), mask),
+        };
+        values.filter(|_| mask.shows(FareSlot::SoftSleeper))
     }
 
     fn tip(self) -> String {
         match self {
-            Self::Local(fare) => local_fare_tip(fare),
-            Self::Online(online) => online_fare_tip(online),
+            Self::Local(fare, mask) => local_fare_tip(fare, mask),
+            Self::Online(online, mask) => online_fare_tip(online, mask),
         }
     }
 }
@@ -7812,22 +7851,30 @@ fn local_sleeper_order(source: &lltdb::fare::FareSource, hard: bool) -> &'static
 }
 
 /// 本地票价悬停：硬座 / 软座 / 硬卧 / 软卧逐档列出，再附上 `p*` / `rwp` / `dwp` 的两价记录。
-fn local_fare_tip(fare: &Fare) -> String {
+fn local_fare_tip(fare: &Fare, mask: SeatMask) -> String {
     let mut tip = Vec::new();
-    if let Some(value) = fare.hard {
+    if mask.shows(FareSlot::Hard)
+        && let Some(value) = fare.hard
+    {
         tip.push(format!("硬座 {}", yuan(value)));
     }
-    if let Some(value) = fare.soft {
+    if mask.shows(FareSlot::Soft)
+        && let Some(value) = fare.soft
+    {
         tip.push(format!("软座 {}", yuan(value)));
     }
-    if let Some(values) = local_sleeper_values(&fare.hard_sleepers) {
+    if mask.shows(FareSlot::HardSleeper)
+        && let Some(values) = local_sleeper_values(&fare.hard_sleepers)
+    {
         tip.push(format!(
             "硬卧{} {}",
             local_sleeper_order(&fare.source, true),
             values
         ));
     }
-    if let Some(values) = local_sleeper_values(&fare.soft_sleepers) {
+    if mask.shows(FareSlot::SoftSleeper)
+        && let Some(values) = local_sleeper_values(&fare.soft_sleepers)
+    {
         tip.push(format!(
             "软卧{} {}",
             local_sleeper_order(&fare.source, false),
@@ -7853,7 +7900,7 @@ fn local_fare_tip(fare: &Fare) -> String {
 }
 
 /// 在线票价悬停：四列对应的席别、价格与余票；卧铺注明未分上下铺。
-fn online_fare_tip(online: &OnlineFare) -> String {
+fn online_fare_tip(online: &OnlineFare, mask: SeatMask) -> String {
     let mut tip = Vec::new();
     let mut push = |seat: Option<&crate::online::SeatFare>, note: &str| {
         if let Some(seat) = seat {
@@ -7869,10 +7916,18 @@ fn online_fare_tip(online: &OnlineFare) -> String {
             ));
         }
     };
-    push(online.hard.as_ref(), "");
-    push(online.soft.as_ref(), "");
-    push(online.hard_sleeper.as_ref(), "（未分上中下）");
-    push(online.soft_sleeper.as_ref(), "（未分上下铺）");
+    if mask.shows(FareSlot::Hard) {
+        push(online.hard.as_ref(), "");
+    }
+    if mask.shows(FareSlot::Soft) {
+        push(online.soft.as_ref(), "");
+    }
+    if mask.shows(FareSlot::HardSleeper) {
+        push(online.hard_sleeper.as_ref(), "（未分上中下）");
+    }
+    if mask.shows(FareSlot::SoftSleeper) {
+        push(online.soft_sleeper.as_ref(), "（未分上下铺）");
+    }
     for seat in &online.extra {
         push(Some(seat), "");
     }
@@ -7907,7 +7962,13 @@ fn od_cell(
     online: Option<&OnlineFare>,
 ) {
     use columns::OdColumn as Col;
-    let fare_view = FareView::from_parts(fare, online);
+    let code = if hit.display_train.is_empty() {
+        &hit.code
+    } else {
+        &hit.display_train
+    };
+    let mask = SeatMask::for_train(code, hit.seat_mask);
+    let fare_view = FareView::from_parts(fare, online, mask);
     match column {
         Col::Status => status_cell(ui, running),
         Col::Code => {

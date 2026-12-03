@@ -110,13 +110,6 @@ impl OnlineFare {
             || self.soft_sleeper.is_some()
     }
 
-    /// 「票价」列用的最低价（硬座 / 软座里取便宜的）。
-    pub fn lowest(&self) -> Option<i64> {
-        let hard = self.hard.as_ref().map(|seat| seat.price);
-        let soft = self.soft.as_ref().map(|seat| seat.price);
-        hard.into_iter().chain(soft).min()
-    }
-
     /// 硬座 / 二等座价格（角）。
     pub fn hard_price(&self) -> Option<i64> {
         self.hard.as_ref().map(|seat| seat.price)
@@ -146,6 +139,8 @@ struct Entry {
 struct Job {
     generation: u64,
     key: Key,
+    /// 真正发给 12306 的日期；选「今天」时按 App 的口径查明天。
+    api_date: Date,
 }
 
 struct Msg {
@@ -296,6 +291,12 @@ impl OnlineFares {
             self.start_worker(ctx, StationCodes::from_iter(codes));
         }
 
+        // App 在「查今天」时固定向 12306 查明天：今天的余票/价格接口常常返回空。
+        let api_date = if date == lltdb::date::today() {
+            date.tomorrow().unwrap_or(date)
+        } else {
+            date
+        };
         let now = Instant::now();
         self.overflow = 0;
         let mut enqueued = 0;
@@ -322,6 +323,7 @@ impl OnlineFares {
                 .send(Job {
                     generation: self.current,
                     key: key.clone(),
+                    api_date,
                 })
                 .is_ok()
             {
@@ -395,16 +397,17 @@ impl OnlineFares {
             }
             let client = lltnet::Client::new(config, stations);
             while let Ok(job) = job_rx.recv() {
-                let result = client
-                    .prices(&job.key.from, &job.key.to, job.key.date)
-                    .map(|board| {
-                        board
-                            .trains
-                            .into_iter()
-                            .map(|train| (train.code.clone(), OnlineFare::from_train(&train)))
-                            .collect::<HashMap<_, _>>()
-                    })
-                    .map_err(|error| error.to_string());
+                let result = match client.prices(&job.key.from, &job.key.to, job.api_date) {
+                    // 空数组不是「成功」：多半是日期不在预售期 / 接口没给数据，
+                    // 要让界面显示失败并回落本地，而不是假装已更新。
+                    Ok(board) if board.trains.is_empty() => Err("在线接口没有返回车次".to_owned()),
+                    Ok(board) => Ok(board
+                        .trains
+                        .into_iter()
+                        .map(|train| (train.code.clone(), OnlineFare::from_train(&train)))
+                        .collect::<HashMap<_, _>>()),
+                    Err(error) => Err(error.to_string()),
+                };
                 if msg_tx
                     .send(Msg {
                         generation: job.generation,
@@ -452,6 +455,7 @@ mod tests {
             date_from: 0,
             date_to: 0,
             rule_index: None,
+            seat_mask: None,
         };
         let date = Date::new(2026, 12, 5).unwrap();
         let key = Key::from_hit(date, &hit);
