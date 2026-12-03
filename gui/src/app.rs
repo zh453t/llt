@@ -1327,9 +1327,10 @@ impl LltApp {
             self.train_results_ui(ui, bar);
             return;
         }
+        // 三个查询页的输入行同一个格式：输入 → 日期（星期 + 今天）→ 模糊 → 清空 → 摘要。
+        // 占位符代替了原来的「车次」标签，省下的宽度给输入。
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = theme::GAP_S;
-            ui.label(RichText::new("车次").size(theme::FONT_BODY));
             let response = query_field(
                 ui,
                 "train",
@@ -1338,8 +1339,6 @@ impl LltApp {
                 "例如 G1 / K54 / 1461",
                 field_width,
             );
-            // 车次页的日期紧挨输入框右边：看过哪天的车一目了然。
-            date_picker(ui, &mut self.dates.train, "train_date", false);
             self.take_focus(ui, FocusField::Train, &response);
             if response.changed() {
                 self.refresh_train_search();
@@ -1347,14 +1346,16 @@ impl LltApp {
             if response.has_focus() && enter_pressed(ui) {
                 self.enter_or_open(ui.ctx(), Tab::Train);
             }
-            // 触摸屏上「清空 + 计数」在底栏（`train_bar`）；桌面这里只留清空——
-            // 匹配条数在下面那行 `● N ○ 0` 里已经有了，不再重复写一遍。
-            if !bar
-                && !self.train_query.trim().is_empty()
-                && ui.add(egui::Button::new(meta("清空"))).clicked()
-            {
-                clear = true;
-            }
+            // 触摸屏上「清空 + 计数」在底栏（`train_bar`），这里不重复画。
+            let tail = query_row_tail(
+                ui,
+                &mut self.dates.train,
+                "train_date",
+                None,
+                !bar && !self.train_query.trim().is_empty(),
+                None,
+            );
+            clear = tail.cleared;
         });
         if clear {
             self.train_query.clear();
@@ -1473,15 +1474,11 @@ impl LltApp {
         let mut clear = false;
         let mut changed = false;
         let mut input_response = None;
-        // 不换行：车站标签 + 输入框 + 模糊 + 日期 必须并排（换行说明宽度算多了）。
-        ui.horizontal(|ui| {
+        // 和另两页同格式：输入 → 日期（星期 + 今天）→ 模糊 → 清空 → 摘要。
+        // 占位符代替了原来的「车站」标签；放不下时自动换行，不再靠预留宽度算。
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = theme::GAP_S;
-            ui.label(RichText::new("车站").size(theme::FONT_BODY));
-            // 输入框宽度按「剩下的宽度 − 模糊 − 日期 − 间距」现算；96 点刚好放 5 个汉字。
-            let rest = ui.available_width();
-            let reserve = 52.0 + 112.0 + theme::GAP_S * 2.0;
-            let field_width = (rest - reserve).clamp(90.0, 240.0);
-            // 车站输入框不放占位符：候选站就在下面，写例子只是多一层噪音。
+            let field_width = (ui.available_width() * 0.4).clamp(96.0, 240.0);
             let picked = suggestion_keys(ui, "station_candidates", &self.station_suggestions);
             if let Some(station) = &picked {
                 self.station_query = station.clone();
@@ -1491,7 +1488,7 @@ impl LltApp {
                 "station",
                 Some("station_candidates"),
                 &mut self.station_query,
-                "",
+                "车站名",
                 field_width,
             );
             self.take_focus(ui, FocusField::Station, &response);
@@ -1499,33 +1496,34 @@ impl LltApp {
                 changed = true;
             }
             input_response = Some(response);
-            // 触摸屏上「清空 / 模糊 / 计数」在底栏（`station_bar`）。
-            if !bar
-                && !self.station_query.trim().is_empty()
-                && ui.add(egui::Button::new(meta("清空"))).clicked()
-            {
-                clear = true;
-            }
-            // 「模糊」紧挨输入框右侧：它是「怎么匹配这个输入」的开关，跟输入放一起最直观；
-            // 触摸屏也从底栏挪到这儿（底栏只剩清空与计数）。
-            let fuzzy = ui
-                .checkbox(&mut self.station_fuzzy, meta("模糊"))
-                .on_hover_text("模糊搜索：按城市/同城组匹配，包含同城所有车站");
-            if fuzzy.changed() {
-                changed = true;
-            }
-            // 日期在最后（不带星期，「今天」从弹窗里点）：一行要同时放下输入框、
-            // 模糊和日期，多两个字就会换行。
-            date_picker(ui, &mut self.dates.station, "station_date", false);
             // 只报「查的是哪一站、选了几个站」：经停条数在下面那行 `● N ○ M` 里已有。
-            if let Some(title) = self.station_board_for.as_ref().filter(|_| !bar) {
-                let text = if self.station_options.len() > 1 {
-                    format!("{} · {} 站", title, self.station_selected.len())
-                } else {
-                    title.clone()
-                };
-                ui.label(meta(text).weak());
-            }
+            let summary = self
+                .station_board_for
+                .as_ref()
+                .filter(|_| !bar)
+                .map(|title| {
+                    if self.station_options.len() > 1 {
+                        format!("{} · {} 站", title, self.station_selected.len())
+                    } else {
+                        title.clone()
+                    }
+                });
+            // 「模糊」是「怎么匹配这个输入」的开关，紧跟着输入框；触摸屏也放这儿
+            // （底栏只剩清空与计数）。清空在触摸端归底栏。
+            let tail = query_row_tail(
+                ui,
+                &mut self.dates.station,
+                "station_date",
+                Some(FuzzyToggle {
+                    value: &mut self.station_fuzzy,
+                    label: "模糊站名",
+                    tip: "模糊搜索：按城市/同城组匹配，包含同城所有车站",
+                }),
+                !bar && !self.station_query.trim().is_empty(),
+                summary,
+            );
+            changed |= tail.fuzzy_changed;
+            clear = tail.cleared;
         });
         if clear {
             self.station_query.clear();
@@ -1769,6 +1767,7 @@ impl LltApp {
             self.od_results_ui(ui);
             return;
         }
+        let bar = self.bottom_bar();
         // 输入行只放「出发框 ⇌ 到达框」（模糊挪到日期那一行，见下）。站名最长 5 个
         // 汉字（5 × 15 点 = 75），所以输入框下限取 96 点。
         let swap_width = theme::control_height();
@@ -1858,15 +1857,26 @@ impl LltApp {
                 }
                 to_response = Some(to.clone());
             });
-            ui.add_space(theme::GAP_S);
-            date_picker(ui, &mut self.dates.od, "od_date", true);
-            ui.add_space(theme::GAP_S);
-            if ui
-                .checkbox(&mut self.od_fuzzy, meta("模糊站名"))
-                .on_hover_text("模糊搜索：出发/到达按城市或同城组匹配所有车站")
-                .changed()
-            {
-                changed = true;
+            // 清空：两个站名与两侧筛选一起还原，触摸端在底栏（`od_bar`）。
+            let can_clear = !self.od_from.trim().is_empty()
+                || !self.od_to.trim().is_empty()
+                || self.od_filter_from.is_some()
+                || self.od_filter_to.is_some();
+            let tail = query_row_tail(
+                ui,
+                &mut self.dates.od,
+                "od_date",
+                Some(FuzzyToggle {
+                    value: &mut self.od_fuzzy,
+                    label: "模糊站名",
+                    tip: "模糊搜索：出发/到达按城市或同城组匹配所有车站",
+                }),
+                !bar && can_clear,
+                None,
+            );
+            changed |= tail.fuzzy_changed;
+            if tail.cleared {
+                self.clear_od();
             }
         });
         if focus_to {
@@ -3793,7 +3803,7 @@ impl LltApp {
 ///
 /// `with_weekday` 为假时只画按钮本身（星期与「今天」从弹窗里也能看到），
 /// 用在横屏侧栏这种窄地方。
-fn date_picker(ui: &mut Ui, date: &mut Date, salt: &'static str, with_weekday: bool) {
+fn date_picker(ui: &mut Ui, date: &mut Date, salt: &'static str) {
     ui.add(
         DatePickerButton::new(date)
             .id_salt(salt)
@@ -3802,9 +3812,7 @@ fn date_picker(ui: &mut Ui, date: &mut Date, salt: &'static str, with_weekday: b
             .calendar_week(false)
             .start_end_years(2000..=2100),
     );
-    if !with_weekday {
-        return;
-    }
+    // 日期后面固定跟星期：只看「12-03」看不出是周几，排行程时要现算。
     ui.label(meta(weekday_cn(*date)).weak());
     let current_date = today();
     if *date != current_date {
@@ -3813,6 +3821,47 @@ fn date_picker(ui: &mut Ui, date: &mut Date, salt: &'static str, with_weekday: b
             *date = current_date;
         }
     }
+}
+
+/// 查询行里的「模糊搜索」开关（车次页没有这个开关）。
+struct FuzzyToggle<'a> {
+    value: &'a mut bool,
+    label: &'a str,
+    tip: &'a str,
+}
+
+/// 查询行末尾那一截的处理结果。
+#[derive(Default)]
+struct TailResponse {
+    fuzzy_changed: bool,
+    cleared: bool,
+}
+
+/// 查询行的公共尾巴：日期（星期 + 「今天」）、模糊开关、清空、摘要。
+///
+/// 三个查询页的输入行都是「输入 → 日期 → 模糊 → 清空 → 摘要」，差别只在有没有
+/// 模糊开关、要不要摘要。以前三处各抄一份，日期带不带星期、清空在不在都靠自觉，
+/// 于是同一件事三个样；现在尾巴统一走这里，输入框与刷新仍由各页自己管。
+fn query_row_tail(
+    ui: &mut Ui,
+    date: &mut Date,
+    date_salt: &'static str,
+    fuzzy: Option<FuzzyToggle<'_>>,
+    clear: bool,
+    summary: Option<String>,
+) -> TailResponse {
+    let mut out = TailResponse::default();
+    date_picker(ui, date, date_salt);
+    if let Some(FuzzyToggle { value, label, tip }) = fuzzy {
+        out.fuzzy_changed = ui.checkbox(value, meta(label)).on_hover_text(tip).changed();
+    }
+    if clear {
+        out.cleared = ui.add(egui::Button::new(meta("清空"))).clicked();
+    }
+    if let Some(summary) = summary {
+        ui.label(meta(summary).weak());
+    }
+    out
 }
 
 /// 交换按钮里「⇌」的字号：按「字形行高 + 按钮内边距 ≤ 控件高度」反推。
