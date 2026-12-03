@@ -314,6 +314,14 @@ fn price(args: &PriceArgs) -> Result<()> {
         format!("{} → {}（全程）", from.station, to.station)
     };
 
+    if args.online {
+        let date = match args.date.as_deref() {
+            Some(text) => parse_date(text).map_err(|err| anyhow!("{err}"))?,
+            None => today(),
+        };
+        return online_price(&db, summary, from, to, km, &label, date, args.base.json);
+    }
+
     let fare = db
         .fare(FareQuery {
             train_index: index,
@@ -365,6 +373,117 @@ fn price(args: &PriceArgs) -> Result<()> {
     eprintln!("{}", banner(&summary.code, &notes));
     print_fare(&fare);
     Ok(())
+}
+
+/// 在线票价：查 12306 公开接口，按席别逐项列出。
+#[allow(clippy::too_many_arguments)]
+fn online_price(
+    db: &Db,
+    summary: &TrainSummary,
+    from: &Stop,
+    to: &Stop,
+    km: i64,
+    label: &str,
+    date: Date,
+    json: bool,
+) -> Result<()> {
+    let codes = db.station_tele_codes().map_err(anyhow::Error::msg)?;
+    let stations = lltnet::StationCodes::from_iter(codes);
+    let mut config = lltnet::Config::default();
+    // 本地调试 / 镜像：允许用环境变量指向另一个根地址。
+    if let Ok(base) = std::env::var("LLT_ONLINE_BASE") {
+        config.base_url = base;
+    }
+    let client = lltnet::Client::new(config, stations);
+    let board = client
+        .prices(&from.station, &to.station, date)
+        .map_err(|err| anyhow!("在线票价查询失败：{err}"))?;
+    let Some(train) = board
+        .trains
+        .iter()
+        .find(|train| code_matches(&summary.code, &train.code))
+    else {
+        bail!(
+            "在线接口没有找到 {}（{} → {}）",
+            summary.code,
+            from.station,
+            to.station
+        );
+    };
+    let seats: Vec<lltnet::SeatClass> = lltnet::SeatClass::ALL
+        .iter()
+        .copied()
+        .filter(|seat| train.price(*seat).is_some())
+        .collect();
+    if seats.is_empty() {
+        bail!("在线接口没有返回 {} 的票价", summary.code);
+    }
+
+    if json {
+        let prices: Vec<Value> = seats
+            .iter()
+            .map(|seat| {
+                json!({
+                    "seat": seat.label(),
+                    "code": seat.code(),
+                    "price": train.price_yuan(*seat),
+                    "count": train.count(*seat),
+                })
+            })
+            .collect();
+        return print_json(&json!({
+            "query": "price",
+            "source": "online",
+            "train": summary.code,
+            "train_index": summary.index,
+            "type": summary.kind,
+            "type_id": summary.type_id,
+            "from": from.station,
+            "to": to.station,
+            "km": km,
+            "date": date.to_string(),
+            "online": {
+                "train_no": train.train_no,
+                "code": train.code,
+                "start_time": train.start_time,
+                "arrive_time": train.arrive_time,
+                "lishi": train.lishi,
+                "prices": prices,
+            },
+        }));
+    }
+
+    let notes = vec![
+        summary.kind.clone(),
+        label.to_owned(),
+        format!("{km} km"),
+        format!("在线 {date}"),
+    ];
+    eprintln!("{}", banner(&summary.code, &notes));
+    let mut fields = Fields::new(0);
+    fields.push("来源", format!("12306 公开票价（{}）", train.code));
+    fields.push("车次", format!("{} · {}", train.code, train.train_no));
+    fields.push(
+        "时刻",
+        format!("{} → {}", train.start_time, train.arrive_time),
+    );
+    for seat in seats {
+        let price = train.price_yuan(seat).unwrap_or_else(|| "－".to_owned());
+        let text = match train.count(seat) {
+            Some(count) => format!("{price}（余票 {count}）"),
+            None => price,
+        };
+        fields.push(seat.label(), text);
+    }
+    fields.print();
+    Ok(())
+}
+
+/// 本地车次号可能带 `/`（`Z132/Z133`），在线接口只给一个方向。
+fn code_matches(local: &str, online: &str) -> bool {
+    local
+        .split('/')
+        .any(|part| part.eq_ignore_ascii_case(online))
 }
 
 /// 某站对在各票价表里的原始记录（对应 `tools/decode_price.py --pair`）。
@@ -1498,6 +1617,13 @@ mod tests {
         let path =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../out/timetable/llt-timetable.sqlite");
         path.exists().then(|| Db::open(&path).unwrap())
+    }
+
+    #[test]
+    fn online_codes_match_direction_variants() {
+        assert!(code_matches("Z132/Z133", "Z133"));
+        assert!(code_matches("G1", "g1"));
+        assert!(!code_matches("G1", "G2"));
     }
 
     #[test]

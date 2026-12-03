@@ -69,9 +69,9 @@ impl Default for Config {
         Self {
             base_url: "https://kyfw.12306.cn".to_owned(),
             user_agent: concat!("llt/", env!("CARGO_PKG_VERSION")).to_owned(),
-            timeout: Duration::from_secs(20),
+            timeout: Duration::from_secs(15),
             purpose_codes: "ADULT".to_owned(),
-            retries: 2,
+            retries: 1,
         }
     }
 }
@@ -163,7 +163,7 @@ mod tests {
         let config = Config::default();
         assert_eq!(config.base_url, "https://kyfw.12306.cn");
         assert_eq!(config.purpose_codes, "ADULT");
-        assert_eq!(config.retries, 2);
+        assert_eq!(config.retries, 1);
     }
 
     #[test]

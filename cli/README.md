@@ -42,6 +42,8 @@ llt query od 北京 上海 --json                # JSON 输出，便于脚本处
 llt query price T109                         # 票价（硬座/软座/硬卧/软卧）
 llt query price Z132/Z133 北京丰台 广州白云   # 指定区间
 llt query price T109 --json                  # 票价 JSON
+llt query price G1 --online                  # 12306 公开票价（按席别，含余票）
+llt query price G1 --online --date 2026-12-05 # 在线票价指定日期
 llt query pair 佳木斯 宝林                   # 票价表里某站对的原始记录
 ```
 
@@ -92,7 +94,7 @@ llt query pair 佳木斯 宝林                   # 票价表里某站对的原�
 | `stops <CODE>` | 完整停站表；`--index <N>` 直接按 `train_index` 指定 |
 | `station <NAME>` | 某车站的经停列车，按本站发车时间排序 |
 | `od <FROM> <TO>` | 站到站直达车次，含历时、里程、跨天 |
-| `price <CODE> [FROM TO]` | 票价：不给站点算全程，给了站名算区间；`--index <N>` 指定车次 |
+| `price <CODE> [FROM TO]` | 票价：不给站点算全程，给了站名算区间；`--index <N>` 指定车次；`--online` 改查 12306 公开票价（`--date` 指定日期，失败不回落本地表） |
 | `pair <A> <B>` | 某站对在 `p*` / `pk*` / `rwp` / `dwp` 里的原始记录（对应 `decode_price.py --pair`） |
 
 公共参数：
@@ -106,6 +108,10 @@ llt query pair 佳木斯 宝林                   # 票价表里某站对的原�
 | `--limit <N>` | 最多显示多少条，默认 50，`0` 表示不限制 |
 | `--json` | 输出 JSON（`query station` 额外含 `same_city`） |
 | `--color <WHEN>` | 颜色：`auto`（默认，输出到终端才上色）/ `always` / `never`；全局参数，`build` / `check` 也认 |
+
+> 在线票价：`--online` 通过 `lltnet` 查 12306 公开接口；站名→电报码优先取
+> `line_stations`，缺失时退回 `tele_aliases`。本地调试可用 `LLT_ONLINE_BASE`
+> 把根地址指向 mock 服务。
 
 数据库定位（`query` / `check` / GUI 共用 `lltdb::path`）：
 

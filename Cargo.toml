@@ -12,6 +12,7 @@ edition = "2024"
 [workspace.dependencies]
 lltdb = { path = "crates/lltdb" }
 lltdata = { path = "crates/lltdata" }
+lltnet = { path = "crates/lltnet" }
 anyhow = "1.0.104"
 clap = { version = "4.6.7", features = ["derive"] }
 csv = "1.4.0"

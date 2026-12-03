@@ -2124,6 +2124,7 @@ dependencies = [
  "jiff",
  "lltdata",
  "lltdb",
+ "lltnet",
  "serde_json",
  "unicode-width",
 ]

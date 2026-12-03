@@ -232,6 +232,14 @@ pub struct PriceArgs {
     #[arg(long, value_name = "N")]
     pub index: Option<i64>,
 
+    /// 查询 12306 公开票价接口（在线），失败直接报错、不回落本地表
+    #[arg(long)]
+    pub online: bool,
+
+    /// 在线票价的查询日期（YYYY-MM-DD 或 YYYYMMDD），默认今天；本地票价忽略
+    #[arg(long, value_name = "DATE")]
+    pub date: Option<String>,
+
     #[command(flatten)]
     pub base: DbOpts,
 }
