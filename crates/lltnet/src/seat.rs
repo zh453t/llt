@@ -44,6 +44,18 @@ pub enum FareSlot {
     SoftSleeper,
 }
 
+impl FareSlot {
+    /// 该列依次尝试的席别；第一个有价的就是这一列的在线价。
+    pub fn seats(self) -> &'static [SeatClass] {
+        match self {
+            Self::Hard => &[SeatClass::Yz, SeatClass::Ze],
+            Self::Soft => &[SeatClass::Rz, SeatClass::Zy],
+            Self::HardSleeper => &[SeatClass::Yw],
+            Self::SoftSleeper => &[SeatClass::Rw, SeatClass::Gr, SeatClass::Srrb],
+        }
+    }
+}
+
 impl SeatClass {
     /// 全部席别，顺序与展示时的习惯一致。
     pub const ALL: &'static [Self] = &[

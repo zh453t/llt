@@ -156,6 +156,18 @@ impl OnlineTrain {
             .map(String::as_str)
             .filter(|value| !value.is_empty() && *value != "--")
     }
+
+    /// 按站站四列取一个席别的价格，返回命中的席别与「角」价。
+    pub fn price_for_slot(&self, slot: crate::seat::FareSlot) -> Option<(SeatClass, i64)> {
+        slot.seats()
+            .iter()
+            .find_map(|seat| self.price_tenths(*seat).map(|price| (*seat, price)))
+    }
+
+    /// 按站站四列取一个席别的余票。
+    pub fn count_for_slot(&self, slot: crate::seat::FareSlot) -> Option<&str> {
+        slot.seats().iter().find_map(|seat| self.count(*seat))
+    }
 }
 
 /// 解析公开票价接口的响应体。
@@ -289,6 +301,22 @@ mod tests {
         assert_eq!(train.price_yuan(SeatClass::Swz).as_deref(), Some("17480"));
         assert_eq!(train.count(SeatClass::Ze), Some("有"));
         assert_eq!(train.count(SeatClass::Swz), None);
+        assert_eq!(
+            train.price_for_slot(crate::seat::FareSlot::Hard),
+            Some((SeatClass::Ze, 55300))
+        );
+        assert_eq!(
+            train.price_for_slot(crate::seat::FareSlot::Soft),
+            Some((SeatClass::Zy, 93300))
+        );
+        assert_eq!(
+            train.count_for_slot(crate::seat::FareSlot::Hard),
+            Some("有")
+        );
+        assert_eq!(
+            train.price_for_slot(crate::seat::FareSlot::HardSleeper),
+            None
+        );
     }
 
     #[test]
