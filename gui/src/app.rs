@@ -1347,12 +1347,13 @@ impl LltApp {
             if response.has_focus() && enter_pressed(ui) {
                 self.enter_or_open(ui.ctx(), Tab::Train);
             }
-            // 触摸屏上「清空 + 计数」在底栏（`train_bar`）。
-            if !bar && !self.train_query.trim().is_empty() {
-                if ui.add(egui::Button::new(meta("清空"))).clicked() {
-                    clear = true;
-                }
-                ui.label(meta(format!("{} 条匹配", self.train_results.len())).weak());
+            // 触摸屏上「清空 + 计数」在底栏（`train_bar`）；桌面这里只留清空——
+            // 匹配条数在下面那行 `● N ○ 0` 里已经有了，不再重复写一遍。
+            if !bar
+                && !self.train_query.trim().is_empty()
+                && ui.add(egui::Button::new(meta("清空"))).clicked()
+            {
+                clear = true;
             }
         });
         if clear {
@@ -1516,24 +1517,12 @@ impl LltApp {
             // 日期在最后（不带星期，「今天」从弹窗里点）：一行要同时放下输入框、
             // 模糊和日期，多两个字就会换行。
             date_picker(ui, &mut self.dates.station, "station_date", false);
+            // 只报「查的是哪一站、选了几个站」：经停条数在下面那行 `● N ○ M` 里已有。
             if let Some(title) = self.station_board_for.as_ref().filter(|_| !bar) {
                 let text = if self.station_options.len() > 1 {
-                    if ui.available_width() >= 160.0 {
-                        format!(
-                            "{} · {} 站 · {} 趟经停",
-                            title,
-                            self.station_selected.len(),
-                            self.station_board.len()
-                        )
-                    } else {
-                        format!(
-                            "{} 站 · {} 趟",
-                            self.station_selected.len(),
-                            self.station_board.len()
-                        )
-                    }
+                    format!("{} · {} 站", title, self.station_selected.len())
                 } else {
-                    format!("{} · {} 趟经停", title, self.station_board.len())
+                    title.clone()
                 };
                 ui.label(meta(text).weak());
             }
@@ -2073,27 +2062,24 @@ impl LltApp {
         // 桌面端的「排序 + 计数」并排一行：宽了就横向铺开，窄到放不下时计数自动
         // 换到下一行（跟以前一样两行）。触摸屏两者都在底栏，这里不画。
         let running_count = running.len();
-        let counts = (!self.bottom_bar()).then(|| {
-            if self.od_truncated {
-                format!("仅显示前 {OD_RESULT_LIMIT} 趟直达")
-            } else if filtered.len() != self.od_results.len() {
-                format!(
-                    "{} 趟直达（共 {} 趟）",
-                    filtered.len(),
-                    self.od_results.len()
-                )
-            } else {
-                format!("{} 趟直达", filtered.len())
-            }
-        });
+        // 「N 趟直达」就是两个圆点相加，不再重复写；只有加不出来的才作补充说明。
+        let note = if self.bottom_bar() {
+            None
+        } else if self.od_truncated {
+            Some(format!("仅显示前 {OD_RESULT_LIMIT} 趟"))
+        } else if filtered.len() != self.od_results.len() {
+            Some(format!("共 {} 趟", self.od_results.len()))
+        } else {
+            None
+        };
         let mut sort_changed = false;
-        if let Some(count) = counts {
+        if !self.bottom_bar() {
             ui.horizontal_wrapped(|ui| {
                 if row_count > 1 {
                     sort_changed = sort_chips(ui, &mut self.od_sort, &OD_SORT_OPTIONS);
                     ui.add_space(theme::GAP_S);
                 }
-                counts_line(ui, Some(count), running_count, row_count - running_count);
+                counts_line(ui, note, running_count, row_count - running_count);
             });
             ui.add_space(theme::GAP_XS);
         }
@@ -3134,9 +3120,8 @@ impl LltApp {
             self.clear_od();
         }
         let (running, not_running) = self.running_split();
-        let total = self.od_shown_count();
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            counts_label(ui, total, running, not_running);
+            counts_line(ui, None, running, not_running);
         });
     }
 
@@ -3163,10 +3148,9 @@ impl LltApp {
             // 清空是为了立刻重输，焦点留在（还给）输入框。
             self.focus_request = Some(FocusField::Train);
         }
-        let total = self.train_results.len();
         let (running, not_running) = self.running_split();
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            counts_label(ui, total, running, not_running);
+            counts_line(ui, None, running, not_running);
         });
     }
 
@@ -3187,9 +3171,8 @@ impl LltApp {
             self.focus_request = Some(FocusField::Station);
         }
         let (running, not_running) = self.running_split();
-        let total = self.station_board.len();
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            counts_label(ui, total, running, not_running);
+            counts_line(ui, None, running, not_running);
         });
     }
 
@@ -3237,14 +3220,6 @@ impl LltApp {
                 .od_filter_to
                 .as_ref()
                 .is_none_or(|name| &hit.to_station == name)
-    }
-
-    /// 筛选后还剩多少趟（底栏计数用，不区分开行/不开行）。
-    fn od_shown_count(&self) -> usize {
-        self.od_results
-            .iter()
-            .filter(|hit| self.od_filtered(hit))
-            .count()
     }
 
     /// 系统「返回」（Android 的左/右边缘滑动、返回键都是它）。
@@ -7614,18 +7589,24 @@ fn show_counts(ui: &mut Ui, prefix: Option<String>, running: usize, not_running:
     ui.add_space(theme::GAP_XS);
 }
 
-/// 计数那一行：`N 趟直达 · ● 当日开行 x 趟 ○ 当日不开行 y 趟`。
+/// 计数：`● 291 ○ 32`（当日开行 / 当日不开行），宽屏列表上方与触摸端底栏共用这一份。
 ///
-/// 单拎出来是因为它有时独占一行（触摸端的结果半页、车次 / 车站页），有时和排序
-/// 挤在同一行（桌面站站页）。
+/// 两者之和就是总数，所以不再另写一遍「N 趟直达」「N 条匹配」——窄屏那套一直是这么
+/// 做的，宽屏现在统一过来。`note` 只放「加不出来」的信息：结果被截断、筛选前的总数、
+/// 选中了几个站。没有结果时什么都不画。
 ///
 /// 拼成**一段富文本**而不是一串 `ui.label`：只有「一个控件」才能在
 /// `horizontal_wrapped` 里正确换行——一串 label 的宽度要在画完才知道，外层判定
 /// 放不下时它已经画出界，右边会被裁掉（窄窗里实测就是「○ 当日不…」缺一截）。
-fn counts_line(ui: &mut Ui, prefix: Option<String>, running: usize, not_running: usize) {
+/// 圆点比数字小一号、贴着数字，读起来是「● 291」而不是「●  291」。
+fn counts_line(ui: &mut Ui, note: Option<String>, running: usize, not_running: usize) {
+    if running + not_running == 0 {
+        return;
+    }
     let accent = theme::accent(ui);
     let weak = theme::meta_color(ui);
     let text = theme::meta_color(ui);
+    let meta_size = theme::FONT_META;
     let mut job = egui::text::LayoutJob::default();
     let push = |job: &mut egui::text::LayoutJob, text: &str, color: egui::Color32, size: f32| {
         job.append(
@@ -7638,24 +7619,17 @@ fn counts_line(ui: &mut Ui, prefix: Option<String>, running: usize, not_running:
             },
         );
     };
-    let meta_size = theme::FONT_META;
-    if let Some(prefix) = prefix {
-        push(&mut job, &prefix, text, meta_size);
-        push(&mut job, "  ·  ", text, meta_size);
+    push(&mut job, "●", accent, 9.0);
+    push(&mut job, &format!(" {running}"), text, meta_size);
+    push(&mut job, "  ", text, meta_size);
+    push(&mut job, "○", weak, 9.0);
+    push(&mut job, &format!(" {not_running}"), weak, meta_size);
+    if let Some(note) = note {
+        push(&mut job, "   ·   ", weak, meta_size);
+        push(&mut job, &note, weak, meta_size);
     }
-    push(&mut job, "● ", accent, 10.0);
-    push(&mut job, &format!("当日开行 {running} 趟"), text, meta_size);
-    push(&mut job, "    ", text, meta_size);
-    push(&mut job, "○ ", weak, 10.0);
-    push(
-        &mut job,
-        &format!("当日不开行 {not_running} 趟"),
-        weak,
-        meta_size,
-    );
     // 整行放得下就「不许内部折行」，让外层 `horizontal_wrapped` 把它整体挪到下一行
-    // （和排序 chip 挤一行时，窄窗才不会折成「○ 当日不 / 开行 32 趟」）；
-    // 连一整行都放不下（极窄）时才退回自动折行。
+    // （和排序 chip 挤一行时，窄窗才不会折成半截）；连一整行都放不下时才退回自动折行。
     let text_width = ui
         .ctx()
         .fonts_mut(|fonts| fonts.layout_job(job.clone()))
@@ -7666,24 +7640,6 @@ fn counts_line(ui: &mut Ui, prefix: Option<String>, running: usize, not_running:
         label = label.wrap_mode(egui::TextWrapMode::Extend);
     }
     ui.add(label);
-}
-
-/// 底栏里的计数：`● 68 ○ 0`。两者之和就是总数，不再另写一遍「N 条」。
-fn counts_label(ui: &mut Ui, total: usize, running: usize, not_running: usize) {
-    if total == 0 {
-        return;
-    }
-    // 调用方多半是 `right_to_left` 布局，这里再套一层从左到右，
-    // 否则每个 label 都会往前插，读出来是反的（"3 ○ 76 ●"）。
-    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-        let accent = theme::accent(ui);
-        let weak = theme::meta_color(ui);
-        ui.spacing_mut().item_spacing.x = 4.0;
-        ui.label(RichText::new("●").size(9.0).color(accent));
-        ui.label(meta(running.to_string()));
-        ui.label(RichText::new("○").size(9.0).color(weak));
-        ui.label(meta(not_running.to_string()).weak());
-    });
 }
 
 /// 合并列表中的状态圆点：● 当日开行，○ 当日不开行。
