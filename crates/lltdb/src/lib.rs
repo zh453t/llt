@@ -204,6 +204,8 @@ pub struct OdResult {
     pub date_to: i64,
     /// `train_rules` 的行号；老数据没有这一列时是 `None`。
     pub rule_index: Option<i64>,
+    /// 席别掩码（`xw.dat` 的 `seatMask`）；老库没有这一列时是 `None`，按全 1 处理。
+    pub seat_mask: Option<i64>,
 }
 
 impl TrainSummary {
@@ -255,6 +257,8 @@ pub struct Db {
     rule_column: &'static str,
     /// 库里有没有 `stops.display_train`（车站 / 站站查询的「该站显示车次」）。
     has_display_train: bool,
+    /// 库里有没有 `trains.seat_mask`（schema ≥ 8 才有）。
+    has_seat_mask: bool,
     /// 库里有没有票价表（`llt build` schema ≥ 6 才有）。
     has_prices: bool,
 }
@@ -315,12 +319,14 @@ impl Db {
         );
         let has_prices = has_column(&conn, "price_rates", "km_from")
             && has_column(&conn, "price_pairs", "pair_id");
+        let has_seat_mask = has_column(&conn, "trains", "seat_mask");
         Ok(Self {
             conn,
             train_columns,
             stop_columns,
             rule_column,
             has_display_train,
+            has_seat_mask,
             has_prices,
         })
     }
@@ -556,7 +562,7 @@ impl Db {
                     s2.arrive, s2.arrive_min, s2.day, s2.km,
                     s1.station, s2.station,
                     t.date_from, t.date_to, {}, {},
-                    s1.station_index, s2.station_index
+                    s1.station_index, s2.station_index, {}
              FROM stops s1
              JOIN stops s2 ON s2.train_index = s1.train_index AND s2.seq > s1.seq
              JOIN trains t ON t.train_index = s1.train_index
@@ -567,6 +573,11 @@ impl Db {
             self.rule_column,
             if self.has_display_train {
                 "s1.display_train"
+            } else {
+                "NULL"
+            },
+            if self.has_seat_mask {
+                "t.seat_mask"
             } else {
                 "NULL"
             }
@@ -600,6 +611,7 @@ impl Db {
                 date_from: int(row, 15)?,
                 date_to: int(row, 16)?,
                 rule_index: row.get::<_, Option<i64>>(17)?,
+                seat_mask: row.get::<_, Option<i64>>(21)?,
             });
         }
         // 老库没有 display_train：用 `/` 前第一段兜底。
@@ -830,6 +842,7 @@ mod tests {
         let (od, _) = db.od_search_multi(&[0], &[1], 10).unwrap();
         assert_eq!(od.len(), 1);
         assert_eq!(od[0].rule_index, None);
+        assert_eq!(od[0].seat_mask, None);
         // 停站也没有 display_train / platform 列：显示车次退回车次名第一段，站台为空。
         let detail = db.train_detail(7).unwrap();
         assert_eq!(detail.stops.len(), 2);

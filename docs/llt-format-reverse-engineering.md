@@ -140,10 +140,13 @@ count × { u32 trainIndex; u32 stationIndex; 1B len; len 字节 UTF-8 站台文�
 
 ```
 base255 n                            记录条数
-n × { base255 trainIndex; base255 v; 1B k; k × { base255 km; 1B nameIdx } }
+n × { base255 trainIndex; base255 seatMask; 1B k; k × { base255 km; 1B nameIdx } }
 ```
 
-- `trainIndex` 与 `t.i` 下标一致；`v` 观察值多为 0（未使用）
+- `trainIndex` 与 `t.i` 下标一致
+- `seatMask` 是 `QueryZZ` 里的 `i14`，决定站站表四个票价列显不显示：
+  普通车 1=硬座、2=软座、4=硬卧、8=软卧；G/D/C/S 车 32=二等座、16=一等座、
+  64=动卧、8=软卧。没有记录的车次按全 1（四列都显示）处理
 - 分段按里程升序，`nameIdx` 指向 `t.i` 车次名按 `/` 拆开后的第几段
 - 判定（`QueryBase.OooO0o`）：取最后一个 `km <= 停站累计里程` 的分段；`k=0` 时恒为 `parts[0]`；
   `nameIdx` 越界（本数据 2 例）时回落到 `parts[0]`
@@ -310,7 +313,8 @@ cargo run -p llt --release -- query pair 佳木斯 宝林 # 票价表里某站�
 详情停站表在 `display_train` 变化处标「→新车次」、在 `is_turn` 站标「调向」。
 `stops` 表另带 `display_train`（`xw.dat` 车次变化后该站显示的车次）、`platform`
 （`plat.dat` 站台 / 出站口）与 `is_turn`（`extra.dat` S4：该站是这趟车的调向站）三列，
-`trains` 另有 `type_id`（票价公式用的车型 id）。
+`trains` 另有 `type_id`（票价公式用的车型 id）与 `seat_mask`（`xw.dat` 的席别掩码，
+决定四列票价显不显示；schema ≥ 8 才有）。
 `query stops` 会直接展示站台、调向与全程票价，`query price` 复刻 `PriceQuery` 的算法。
 解析实现见 `crates/lltdata/src/routes.rs`、`duty.rs`、`spdata.rs`、`samecity.rs`、
 `xw.rs`、`platform.rs`、`price.rs`、`extra.rs`；票价公式在 `crates/lltdb/src/fare.rs`。

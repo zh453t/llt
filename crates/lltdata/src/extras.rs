@@ -133,6 +133,11 @@ impl Extras {
     /// `platform` 在数据里没有该 (车次, 车站) 时留空。
     pub fn annotate_stops(&self, trains: &mut [Train]) {
         for train in trains {
+            if let Some(changes) = &self.changes
+                && let Some(mask) = changes.mask(train.index)
+            {
+                train.seat_mask = mask;
+            }
             for stop in &mut train.stops {
                 if let Some(changes) = &self.changes {
                     stop.display_train = changes.shown(train.index, &train.code, stop.km);

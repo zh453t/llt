@@ -42,7 +42,7 @@ pub const SQLITE_FILE: &str = "llt-timetable.sqlite";
 /// （2 = 经由 / 交路 / 餐车；3 = 经由点标注是否为车站；4 = 同城车站；
 /// 5 = 停站增加 `display_train` / `platform`；6 = 车次增加 `type_id`，票价表；
 /// 7 = 停站增加 `is_turn`（调向站））。
-pub const SCHEMA_VERSION: i64 = 7;
+pub const SCHEMA_VERSION: i64 = 8;
 
 /// SQLite `application_id`：`"LLT"` + 版本 1，用于识别本工具生成的库。
 const APPLICATION_ID: i64 = 0x4C4C_5401;
@@ -122,7 +122,9 @@ CREATE TABLE trains (train_index INTEGER PRIMARY KEY, train TEXT NOT NULL,
     -- t.rule 的行号：配合 date_from 推出每一天开不开行。
     rule_index INTEGER,
     -- 车型 id（t.i 头里第 1 字节）：票价公式用它分空调/非空调、快速/普快。
-    type_id INTEGER);
+    type_id INTEGER,
+    -- xw.dat 的席别掩码：决定票价列的四个席位显不显示；缺省全 1。
+    seat_mask INTEGER NOT NULL DEFAULT 65535);
 -- 开行周期（t.rule）：period 天一轮，mask 的第 k 位为 1 表示第 k 天开行。
 CREATE TABLE train_rules (rule_index INTEGER PRIMARY KEY,
     period INTEGER NOT NULL, mask INTEGER NOT NULL);
@@ -697,7 +699,7 @@ fn write_sqlite_at(path: &Path, data: &Dataset, extras: &Extras, meta: &Meta) ->
 
     {
         let mut insert = tx.prepare(
-            "INSERT INTO trains VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            "INSERT INTO trains VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         )?;
         for train in &data.trains {
             let last = train.stops.last();
@@ -714,6 +716,7 @@ fn write_sqlite_at(path: &Path, data: &Dataset, extras: &Extras, meta: &Meta) ->
                 last.map(|stop| stop.station.as_str()),
                 i64::from(train.rule_index),
                 i64::from(train.type_id),
+                i64::from(train.seat_mask),
             ])?;
         }
     }
@@ -1116,6 +1119,7 @@ mod tests {
                 train_no: "1".to_owned(),
                 type_id: 0x04,
                 kind: "高速动车".to_owned(),
+                seat_mask: 0x0030,
                 date_from: 20260101,
                 date_to: 20261231,
                 rule_index: 0,
@@ -1268,6 +1272,14 @@ mod tests {
             .unwrap();
         assert_eq!(user_version, 20261108);
         assert_eq!(application_id, APPLICATION_ID);
+        let mask: i64 = conn
+            .query_row(
+                "SELECT seat_mask FROM trains WHERE train_index = 0",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(mask, 0x30);
         drop(conn);
 
         assert_eq!(

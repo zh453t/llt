@@ -37,6 +37,8 @@ pub struct Train {
     pub type_id: u8,
     /// 车型名（如「高速动车」「新空调快速」）。
     pub kind: String,
+    /// 席别掩码（`xw.dat` 的 `seatMask`；没有记录时 0xFFFF）。
+    pub seat_mask: u16,
     /// 开行区间首日（`YYYYMMDD`）。
     pub date_from: u32,
     /// 开行区间末日（`YYYYMMDD`）。
@@ -221,6 +223,8 @@ fn parse_train_shard(bytes: &[u8], stations: &[String], codes: &[String]) -> Res
             train_no: train_no(&code).to_owned(),
             type_id: header[0],
             kind: type_name(&code, header[0]),
+            // `extras.annotate_stops` 会按 xw.dat 覆盖；缺数据时按「全部席别」处理。
+            seat_mask: 0xFFFF,
             code,
             date_from: b128(header, 3, 4),
             date_to: b128(header, 7, 4),

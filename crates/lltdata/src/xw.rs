@@ -6,10 +6,13 @@
 //! base255 n                                记录条数
 //! n × 记录
 //!     base255 trainIndex                   与 t.i 下标一致
-//!     base255 v                            未使用（观察值多为 0）
+//!     base255 seatMask                     席别掩码（见下）
 //!     1B     k                             分段数
 //!     k × { base255 km; 1B nameIdx }       切换点：里程 + t.i 里 "A/B" 的第几段
 //! ```
+//!
+//! `seatMask` 是 `QueryZZ` 里的 `i14`：普通车 1=硬座、2=软座、4=硬卧、8=软卧；
+//! G/D/C/S 车 32=二等座、16=一等座、64=动卧、8=软卧。没有记录的车次按全 1 处理。
 //!
 //! 判定（`QueryBase.OooO0o`）：把 `t.i` 的车次名按 `/` 拆开，取最后一个
 //! `km <= 停站累计里程` 的分段；`k = 0` 或是没有记录时恒为第一段。
@@ -34,6 +37,7 @@ pub struct Segment {
 #[derive(Debug, Default)]
 pub struct Changes {
     records: HashMap<u32, Vec<Segment>>,
+    masks: HashMap<u32, u16>,
     segment_count: usize,
 }
 
@@ -43,6 +47,7 @@ impl Changes {
         let mut reader = Reader::new(bytes);
         let count = reader.b255("xw.dat 记录数")? as usize;
         let mut records = HashMap::with_capacity(count);
+        let mut masks = HashMap::with_capacity(count);
         let mut segment_count = 0;
         for _ in 0..count {
             // 每条记录至少 5 字节（两个 base255 + 1B 分段数）。
@@ -50,7 +55,9 @@ impl Changes {
                 break;
             }
             let train_index = reader.b255("xw.dat 车次")?;
-            reader.b255("xw.dat 保留字段")?;
+            let mask = u16::try_from(reader.b255("xw.dat 席别掩码")?)
+                .map_err(|_| anyhow::anyhow!("xw.dat 席别掩码超出 u16"))?;
+            masks.insert(train_index, mask);
             let segments = usize::from(reader.u8("xw.dat 分段数")?);
             let mut list = Vec::with_capacity(segments);
             for _ in 0..segments {
@@ -65,8 +72,14 @@ impl Changes {
         }
         Ok(Self {
             records,
+            masks,
             segment_count,
         })
+    }
+
+    /// 该车次的席别掩码；没有记录时返回 `None`（调用方按全 1 处理）。
+    pub fn mask(&self, train_index: u32) -> Option<u16> {
+        self.masks.get(&train_index).copied()
     }
 
     /// 有记录的车次数（含分段为空的）。
@@ -152,6 +165,8 @@ mod tests {
         // 没有记录时回落到第一段。
         assert_eq!(changes.shown(99, "Z322/Z323", 400), "Z322");
         assert_eq!(changes.shown(7, "G1", 400), "G1");
+        assert_eq!(changes.mask(7), Some(0));
+        assert_eq!(changes.mask(99), None);
     }
 
     #[test]
