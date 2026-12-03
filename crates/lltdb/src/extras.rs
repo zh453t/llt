@@ -19,6 +19,8 @@
 //! Python 版 `tools/decode_llt.py` 生成的旧库没有这些表，
 //! 因此所有查询在表缺失时返回空结果而不是报错，界面/CLI 可以照常工作。
 
+use std::collections::HashMap;
+
 use rusqlite::OptionalExtension;
 
 use crate::{Db, has_column, int, text};
@@ -360,8 +362,19 @@ impl Db {
         rows.collect()
     }
 
-    /// 站名 -> 电报码（`sn.dat` S3，只有部分站有别名）。
+    /// 站名 -> 电报码：优先 `line_stations`（线路表覆盖全），缺失时用 `tele_aliases`。
     pub fn tele_code(&self, station: &str) -> rusqlite::Result<Option<String>> {
+        if self.has_table("line_stations") {
+            let mut stmt = self.conn.prepare_cached(
+                "SELECT tele_code FROM line_stations
+                 WHERE station = ?1 AND tele_code IS NOT NULL AND tele_code <> ''
+                 ORDER BY tele_code LIMIT 1",
+            )?;
+            let mut rows = stmt.query([station])?;
+            if let Some(row) = rows.next()? {
+                return Ok(Some(text(row, 0)?));
+            }
+        }
         if !self.has_table("tele_aliases") {
             return Ok(None);
         }
@@ -373,6 +386,34 @@ impl Db {
             Some(row) => Some(text(row, 0)?),
             None => None,
         })
+    }
+
+    /// 全部站名的电报码：`line_stations` 为主，`tele_aliases` 补齐。
+    pub fn station_tele_codes(&self) -> rusqlite::Result<HashMap<String, String>> {
+        let mut codes = HashMap::new();
+        if self.has_table("line_stations") {
+            let mut stmt = self.conn.prepare_cached(
+                "SELECT station, tele_code FROM line_stations
+                 WHERE tele_code IS NOT NULL AND tele_code <> ''
+                 ORDER BY station, tele_code",
+            )?;
+            let rows = stmt.query_map([], |row| Ok((text(row, 0)?, text(row, 1)?)))?;
+            for row in rows {
+                let (station, code) = row?;
+                codes.entry(station).or_insert(code);
+            }
+        }
+        if self.has_table("tele_aliases") {
+            let mut stmt = self.conn.prepare_cached(
+                "SELECT station, tele_code FROM tele_aliases ORDER BY station, tele_code",
+            )?;
+            let rows = stmt.query_map([], |row| Ok((text(row, 0)?, text(row, 1)?)))?;
+            for row in rows {
+                let (station, code) = row?;
+                codes.entry(station).or_insert(code);
+            }
+        }
+        Ok(codes)
     }
 
     /// 按 group_id 装载完整组（head 插到首位）。
@@ -616,12 +657,15 @@ mod tests {
         let Some(db) = fixture() else {
             return;
         };
-        if !db.has_table("tele_aliases") {
-            return;
+        // 线路表覆盖大部分站；老库没有它时退回 sn.dat 的别名表。
+        if db.has_table("line_stations") {
+            assert_eq!(db.tele_code("北京").unwrap().as_deref(), Some("BJP"));
+            let codes = db.station_tele_codes().unwrap();
+            assert_eq!(codes.get("北京南").map(String::as_str), Some("VNP"));
         }
-        // 只有部分站有电报码别名。
-        assert_eq!(db.tele_code("北京").unwrap(), None);
-        assert!(db.tele_code("一步滩").unwrap().is_some());
+        if db.has_table("tele_aliases") {
+            assert!(db.tele_code("一步滩").unwrap().is_some());
+        }
     }
 
     #[test]
