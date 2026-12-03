@@ -4107,11 +4107,7 @@ fn header_ui(
             let previous = previous
                 .map(|(_, code)| measure(&format!("← {code}")) + theme::GAP_S)
                 .unwrap_or(0.0);
-            let stop_count = stop_columns
-                .picked
-                .as_ref()
-                .map_or(stop_columns.auto.len(), Vec::len);
-            let columns = measure(&format!("列 {stop_count}")) + pad + theme::GAP_S;
+            let columns = measure("列设置") + pad + theme::GAP_S;
             close + previous + columns + theme::GAP_S
         };
         let title_width = (ui.available_width() - reserve).max(96.0);
@@ -5916,7 +5912,7 @@ fn close_columns_ui(ctx: &egui::Context) -> bool {
     closed
 }
 
-/// 「列 N」按钮：点开一张表的列清单，「显示哪些列」和「什么顺序」在这里一次改完。
+/// 「列设置」按钮：点开一张表的列清单，「显示哪些列」和「什么顺序」在这里一次改完。
 ///
 /// 桌面弹在按钮下面，触屏整页弹（手指在小弹层里拖排序容易拖飞）；两种形态共用
 /// [`column_list`]，勾选与拖动都直接改调用方传进来的 `picked`，下一帧就生效。
@@ -5943,8 +5939,10 @@ fn column_picker<C: Copy + PartialEq + Send + Sync + 'static>(
     let touch = theme::pointer() == theme::Pointer::Touch;
     let count = picked.as_ref().map_or(auto.len(), Vec::len);
     let response = ui
-        .add(egui::Button::new(meta(format!("列 {count}"))))
-        .on_hover_text("表格的列：勾选显示哪些列、拖动调整顺序（桌面也能右键表头打开）");
+        .add(egui::Button::new(meta("列设置")))
+        .on_hover_text(format!(
+            "表格的列（当前 {count} 列）：勾选显示哪些列、拖动调整顺序（桌面也能右键表头打开）"
+        ));
     // 表头右键写下的「请打开」：表头比按钮后画，所以要到下一帧才被读到。
     let requested = ui
         .data_mut(|data| data.remove_temp::<bool>(egui::Id::unique((salt, "open_request"))))
@@ -7187,7 +7185,7 @@ fn table_header_drag<C: Copy>(
         } else if response.hovered() && armed {
             ui.set_cursor_icon(egui::CursorIcon::Grab);
         }
-        // 桌面：右键表头直接调出这张表的列清单（触屏没有右键，用查询行那个「列 N」）。
+        // 桌面：右键表头直接调出这张表的列清单（触屏没有右键，用查询行那个「列设置」）。
         // 表和按钮不在同一处画，借 `ui.data` 传一下，下一帧由 `column_picker` 消费。
         if response.secondary_clicked() {
             ui.data_mut(|data| {
