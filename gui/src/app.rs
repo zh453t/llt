@@ -11,6 +11,7 @@ use jiff::civil::Date;
 
 use crate::columns::ColumnGroup;
 use crate::config::Tab;
+use crate::online::{OnlineFare, OnlineFares};
 use crate::{columns, config, fonts, theme};
 use lltdb::date::{date_window, date_ymd, origin_ymd, today, weekday_cn, ymd};
 use lltdb::extras::{DiningCar, Duty, DutySegment, ViaPoint};
@@ -250,6 +251,8 @@ pub struct LltApp {
     od_to: String,
     /// 模糊搜索：出发/到达都按同城组匹配。
     od_fuzzy: bool,
+    /// 站站票价是否优先查 12306；失败逐行回落本地表。
+    online_fares: bool,
     /// 结果表按实际出发站/到达站筛选。
     od_filter_from: Option<String>,
     od_filter_to: Option<String>,
@@ -263,6 +266,8 @@ pub struct LltApp {
     selected: Option<i64>,
     /// 站站票价缓存：只有结果表里显示到票价时才算，避免每次重查。
     fare_cache: FareCache,
+    /// 站站在线票价：后台查询 + 内存缓存。
+    online: OnlineFares,
     /// 站站结果的排序（会话内有效；新一次查询沿用同一选择）。
     od_sort: SortState,
     /// 车站结果的排序。
@@ -412,6 +417,7 @@ impl LltApp {
             od_from: settings.od.from.clone(),
             od_to: settings.od.to.clone(),
             od_fuzzy: settings.od.fuzzy,
+            online_fares: settings.od.online_fares,
             od_filter_from: None,
             od_filter_to: None,
             od_last: OdField::From,
@@ -423,6 +429,7 @@ impl LltApp {
             selected: None,
             table_cursor: TableCursor::default(),
             fare_cache: FareCache::default(),
+            online: OnlineFares::default(),
             od_sort: SortState::default(),
             station_sort: SortState::default(),
             detail: None,
@@ -487,6 +494,7 @@ impl LltApp {
     fn open_db(&mut self) {
         self.db = None;
         self.fare_cache.clear();
+        self.online.reset();
         self.db_suspended = false;
         self.data_version = None;
         self.db_error = None;
@@ -668,6 +676,7 @@ impl LltApp {
                 from: self.od_from.clone(),
                 to: self.od_to.clone(),
                 fuzzy: self.od_fuzzy,
+                online_fares: self.online_fares,
                 date: Some(self.dates.od),
             },
             detail: config::DetailSettings {
@@ -892,6 +901,7 @@ impl LltApp {
 
     fn refresh_od(&mut self) {
         self.error = None;
+        self.online.cancel();
         self.od_results.clear();
         self.od_truncated = false;
         self.od_message = None;
@@ -2130,6 +2140,8 @@ impl LltApp {
                     ui.add_space(theme::GAP_S);
                 }
                 counts_line(ui, note, running_count, row_count - running_count);
+                ui.add_space(theme::GAP_S);
+                online_control(ui, &mut self.online_fares, &mut self.online);
             });
             ui.add_space(theme::GAP_XS);
         }
@@ -2147,6 +2159,23 @@ impl LltApp {
         {
             self.table_cursor.row = Some(index);
         }
+        // 在线票价：当前结果里出现过的站对去重后交给后台 worker；排序不影响键集合。
+        let online_keys: Vec<crate::online::Key> = rows
+            .iter()
+            .map(|hit| crate::online::Key::from_hit(date, hit))
+            .collect();
+        self.online.sync(
+            ui.ctx(),
+            self.db.as_ref(),
+            self.online_fares,
+            date,
+            &online_keys,
+        );
+        let online_rows: Vec<Option<OnlineFare>> = if self.online_fares {
+            rows.iter().map(|hit| self.online.fare(date, hit)).collect()
+        } else {
+            Vec::new()
+        };
         let clicked = Self::od_rows_table(
             ui,
             &rows,
@@ -2155,6 +2184,7 @@ impl LltApp {
             self.via_page_open || self.plan_page_open,
             self.db.as_ref(),
             &mut self.fare_cache,
+            &online_rows,
             "od_results",
             self.od_columns.as_deref(),
         );
@@ -2214,6 +2244,7 @@ impl LltApp {
         through_modal: bool,
         db: Option<&Db>,
         fares: &mut FareCache,
+        online_rows: &[Option<OnlineFare>],
         salt: &str,
         custom: Option<&[columns::OdColumn]>,
     ) -> Option<i64> {
@@ -2240,7 +2271,8 @@ impl LltApp {
                 } else {
                     None
                 };
-                od_cell(ui, column, hit, running, fare.as_ref());
+                let online = online_rows.get(index).and_then(Option::as_ref);
+                od_cell(ui, column, hit, running, fare.as_ref(), online);
             },
         )
     }
@@ -2836,6 +2868,7 @@ impl eframe::App for LltApp {
         // 数据页的后台任务（启动时的版本检查、下载重建）在任何页面都要收尾：
         // 否则用户不打开「设置」就永远看不到结果，库也一直不重开。
         self.poll_data(ui.ctx());
+        self.online.poll();
         self.sync_zoom(ui.ctx());
         self.persist(ui.ctx());
         self.sync_system_bars(ui.ctx());
@@ -3202,6 +3235,7 @@ impl LltApp {
             columns::OdColumn::spec,
             screen,
         );
+        online_control(ui, &mut self.online_fares, &mut self.online);
         let (running, not_running) = self.running_split();
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             counts_line(ui, None, running, not_running);
@@ -7652,64 +7686,133 @@ fn od_fare(db: &Db, cache: &mut FareCache, hit: &OdResult) -> Option<Fare> {
         .clone()
 }
 
+/// 票价列的数据来源：在线优先，单行内不混用两种来源。
+#[derive(Clone, Copy)]
+enum FareView<'a> {
+    Local(&'a Fare),
+    Online(&'a OnlineFare),
+}
+
+impl<'a> FareView<'a> {
+    fn from_parts(fare: Option<&'a Fare>, online: Option<&'a OnlineFare>) -> Option<Self> {
+        online.map(Self::Online).or_else(|| fare.map(Self::Local))
+    }
+
+    fn lowest(self) -> Option<i64> {
+        match self {
+            Self::Local(fare) => fare.hard.into_iter().chain(fare.soft).min(),
+            Self::Online(online) => online.lowest(),
+        }
+    }
+
+    fn hard(self) -> Option<i64> {
+        match self {
+            Self::Local(fare) => fare.hard,
+            Self::Online(online) => online.hard_price(),
+        }
+    }
+
+    fn soft(self) -> Option<i64> {
+        match self {
+            Self::Local(fare) => fare.soft,
+            Self::Online(online) => online.soft_price(),
+        }
+    }
+
+    fn hard_sleeper_text(self) -> Option<String> {
+        match self {
+            Self::Local(fare) => local_sleeper_values(&fare.hard_sleepers),
+            Self::Online(online) => online.hard_sleeper_price().map(yuan),
+        }
+    }
+
+    fn soft_sleeper_text(self) -> Option<String> {
+        match self {
+            Self::Local(fare) => local_sleeper_values(&fare.soft_sleepers),
+            Self::Online(online) => online.soft_sleeper_price().map(yuan),
+        }
+    }
+
+    fn tip(self) -> String {
+        match self {
+            Self::Local(fare) => local_fare_tip(fare),
+            Self::Online(online) => online_fare_tip(online),
+        }
+    }
+}
+
 /// 票价列：显示最低价（硬座 / 软座里便宜的），悬停看完整分档。
-fn fare_cell(ui: &mut Ui, fare: Option<&Fare>) {
-    let Some(fare) = fare else {
+fn fare_cell(ui: &mut Ui, view: Option<FareView<'_>>) {
+    let Some(view) = view else {
         ui.label(meta("—"));
         return;
     };
-    let Some(lowest) = fare.hard.into_iter().chain(fare.soft).min() else {
+    let Some(lowest) = view.lowest() else {
         ui.label(meta("—"));
         return;
     };
     ui.label(RichText::new(format!("￥{}", yuan(lowest))).monospace())
-        .on_hover_text(fare_tip(fare));
+        .on_hover_text(view.tip());
 }
 
 /// 硬座 / 软座列：一格一档，右对齐；悬停看全部分档。
-fn fare_value_cell(ui: &mut Ui, fare: Option<&Fare>, value: Option<i64>) {
+fn fare_value_cell(ui: &mut Ui, view: Option<FareView<'_>>, value: Option<i64>) {
     let Some(value) = value else {
         right_label(ui, meta("—"));
         return;
     };
-    fare_text_cell(ui, yuan(value), fare);
+    fare_text_cell(ui, yuan(value), view);
 }
 
-/// 硬卧 / 软卧列：三档 / 两档价格并排一格，超宽省略号收尾，悬停看带位次的全名。
-fn fare_sleeper_cell(ui: &mut Ui, fare: Option<&Fare>, hard: bool) {
-    let Some(fare) = fare else {
+/// 硬卧 / 软卧列：本地并排三档 / 两档，在线只有一个价；超宽省略号收尾。
+fn fare_sleeper_cell(ui: &mut Ui, view: Option<FareView<'_>>, hard: bool) {
+    let text = view.and_then(|view| {
+        if hard {
+            view.hard_sleeper_text()
+        } else {
+            view.soft_sleeper_text()
+        }
+    });
+    let Some(text) = text else {
         right_label(ui, meta("—"));
         return;
     };
-    let values = if hard {
-        &fare.hard_sleepers
-    } else {
-        &fare.soft_sleepers
-    };
-    if values.is_empty() {
-        right_label(ui, meta("—"));
-        return;
-    }
-    let text = values
-        .iter()
-        .map(|value| yuan(*value))
-        .collect::<Vec<_>>()
-        .join("/");
-    fare_text_cell(ui, text, Some(fare));
+    fare_text_cell(ui, text, view);
 }
 
 /// 票价数字格：等宽、右对齐，窄列省略号收尾。
-fn fare_text_cell(ui: &mut Ui, text: String, fare: Option<&Fare>) {
+fn fare_text_cell(ui: &mut Ui, text: String, view: Option<FareView<'_>>) {
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         let response = ui.add(egui::Label::new(RichText::new(text).monospace()).truncate());
-        if let Some(fare) = fare {
-            response.on_hover_text(fare_tip(fare));
+        if let Some(view) = view {
+            response.on_hover_text(view.tip());
         }
     });
 }
 
-/// 票价悬停：硬座 / 软座 / 硬卧 / 软卧逐档列出，再附上 `p*` / `rwp` / `dwp` 的两价记录。
-fn fare_tip(fare: &Fare) -> String {
+/// 本地卧铺价的展示文本（只有数值，位次放在悬停里）。
+fn local_sleeper_values(values: &[i64]) -> Option<String> {
+    (!values.is_empty()).then(|| {
+        values
+            .iter()
+            .map(|value| yuan(*value))
+            .collect::<Vec<_>>()
+            .join("/")
+    })
+}
+
+/// 本地卧铺价的位次：普通表是「上/中/下」，`pk*` 是「下/中/上」。
+fn local_sleeper_order(source: &lltdb::fare::FareSource, hard: bool) -> &'static str {
+    match (source, hard) {
+        (lltdb::fare::FareSource::Normal { .. }, true) => "上/中/下",
+        (lltdb::fare::FareSource::Pk { .. }, true) => "下/中/上",
+        (lltdb::fare::FareSource::Normal { .. }, false) => "上/下",
+        (lltdb::fare::FareSource::Pk { .. }, false) => "下/上",
+    }
+}
+
+/// 本地票价悬停：硬座 / 软座 / 硬卧 / 软卧逐档列出，再附上 `p*` / `rwp` / `dwp` 的两价记录。
+fn local_fare_tip(fare: &Fare) -> String {
     let mut tip = Vec::new();
     if let Some(value) = fare.hard {
         tip.push(format!("硬座 {}", yuan(value)));
@@ -7717,21 +7820,19 @@ fn fare_tip(fare: &Fare) -> String {
     if let Some(value) = fare.soft {
         tip.push(format!("软座 {}", yuan(value)));
     }
-    if !fare.hard_sleepers.is_empty() {
-        let order = match fare.source {
-            lltdb::fare::FareSource::Normal { .. } => "上/中/下",
-            lltdb::fare::FareSource::Pk { .. } => "下/中/上",
-        };
-        let values: Vec<String> = fare.hard_sleepers.iter().map(|v| yuan(*v)).collect();
-        tip.push(format!("硬卧{order} {}", values.join("/")));
+    if let Some(values) = local_sleeper_values(&fare.hard_sleepers) {
+        tip.push(format!(
+            "硬卧{} {}",
+            local_sleeper_order(&fare.source, true),
+            values
+        ));
     }
-    if !fare.soft_sleepers.is_empty() {
-        let order = match fare.source {
-            lltdb::fare::FareSource::Normal { .. } => "上/下",
-            lltdb::fare::FareSource::Pk { .. } => "下/上",
-        };
-        let values: Vec<String> = fare.soft_sleepers.iter().map(|v| yuan(*v)).collect();
-        tip.push(format!("软卧{order} {}", values.join("/")));
+    if let Some(values) = local_sleeper_values(&fare.soft_sleepers) {
+        tip.push(format!(
+            "软卧{} {}",
+            local_sleeper_order(&fare.source, false),
+            values
+        ));
     }
     for entry in &fare.pairs {
         let mut detail = Vec::new();
@@ -7748,6 +7849,34 @@ fn fare_tip(fare: &Fare) -> String {
         }
     }
     tip.push("本地票价表估算，仅供参考".to_owned());
+    tip.join("\n")
+}
+
+/// 在线票价悬停：四列对应的席别、价格与余票；卧铺注明未分上下铺。
+fn online_fare_tip(online: &OnlineFare) -> String {
+    let mut tip = Vec::new();
+    let mut push = |seat: Option<&crate::online::SeatFare>, note: &str| {
+        if let Some(seat) = seat {
+            let count = seat
+                .count
+                .as_ref()
+                .map(|count| format!("（余票 {count}）"))
+                .unwrap_or_default();
+            tip.push(format!(
+                "{} {}{count}{note}",
+                seat.seat.label(),
+                yuan(seat.price)
+            ));
+        }
+    };
+    push(online.hard.as_ref(), "");
+    push(online.soft.as_ref(), "");
+    push(online.hard_sleeper.as_ref(), "（未分上中下）");
+    push(online.soft_sleeper.as_ref(), "（未分上下铺）");
+    for seat in &online.extra {
+        push(Some(seat), "");
+    }
+    tip.push("12306 在线票价".to_owned());
     tip.join("\n")
 }
 
@@ -7775,8 +7904,10 @@ fn od_cell(
     hit: &OdResult,
     running: bool,
     fare: Option<&Fare>,
+    online: Option<&OnlineFare>,
 ) {
     use columns::OdColumn as Col;
+    let fare_view = FareView::from_parts(fare, online);
     match column {
         Col::Status => status_cell(ui, running),
         Col::Code => {
@@ -7810,11 +7941,11 @@ fn od_cell(
             ui.add(egui::Label::new(text.as_str()).truncate())
                 .on_hover_text(text);
         }
-        Col::Fare => fare_cell(ui, fare),
-        Col::FareHard => fare_value_cell(ui, fare, fare.and_then(|f| f.hard)),
-        Col::FareSoft => fare_value_cell(ui, fare, fare.and_then(|f| f.soft)),
-        Col::FareHardSleeper => fare_sleeper_cell(ui, fare, true),
-        Col::FareSoftSleeper => fare_sleeper_cell(ui, fare, false),
+        Col::Fare => fare_cell(ui, fare_view),
+        Col::FareHard => fare_value_cell(ui, fare_view, fare_view.and_then(|view| view.hard())),
+        Col::FareSoft => fare_value_cell(ui, fare_view, fare_view.and_then(|view| view.soft())),
+        Col::FareHardSleeper => fare_sleeper_cell(ui, fare_view, true),
+        Col::FareSoftSleeper => fare_sleeper_cell(ui, fare_view, false),
         Col::Km => right_label(ui, format!("{} km", hit.km())),
         Col::Kind => {
             ui.add(egui::Label::new(&hit.kind).truncate());
@@ -7889,6 +8020,22 @@ fn show_counts(ui: &mut Ui, prefix: Option<String>, running: usize, not_running:
 /// `horizontal_wrapped` 里正确换行——一串 label 的宽度要在画完才知道，外层判定
 /// 放不下时它已经画出界，右边会被裁掉（窄窗里实测就是「○ 当日不…」缺一截）。
 /// 圆点比数字小一号、贴着数字，读起来是「● 291」而不是「●  291」。
+/// 在线票价开关 + 状态；桌面放在排序行，触摸屏放在底栏。
+fn online_control(ui: &mut Ui, enabled: &mut bool, online: &mut OnlineFares) {
+    let before = *enabled;
+    ui.checkbox(enabled, meta("在线票价"))
+        .on_hover_text("优先查 12306 公开票价；失败或没有在线价时回落本地票价表");
+    if before && !*enabled {
+        online.cancel();
+    }
+    if let Some(status) = online.status() {
+        ui.add(egui::Label::new(meta(status).weak()).truncate());
+    }
+    if online.has_error() && ui.small_button("重试").clicked() {
+        online.retry();
+    }
+}
+
 fn counts_line(ui: &mut Ui, note: Option<String>, running: usize, not_running: usize) {
     if running + not_running == 0 {
         return;

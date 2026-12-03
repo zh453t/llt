@@ -97,7 +97,7 @@
   "ui":      { "tab": "od" },
   "train":   { "query": "G1" },
   "station": { "query": "北京", "fuzzy": false },
-  "od":      { "from": "北京", "to": "上海", "fuzzy": true },
+  "od":      { "from": "北京", "to": "上海", "fuzzy": true, "online_fares": false },
   "detail":  { "via_stations_only": true },
   "appearance": { "scale_percent": 100, "row_percent": 100 },
   "columns": {
@@ -140,7 +140,7 @@
   这是刻意的——宁可一次性回到默认，也不要带着半个状态运行；
 - 写盘用 `serde_json::to_vec_pretty`，UTF-8 无 BOM、LF、缩进 2、字段顺序固定（`serde` 按声明顺序），保证 diff 友好。
 
-默认值必须与现在硬编码的一致：`train.query=""`、`station.fuzzy=false`、`od.fuzzy=false`、`detail.via_stations_only=true`。这样「没有配置文件」时行为和今天完全一样。
+默认值必须与现在硬编码的一致：`train.query=""`、`station.fuzzy=false`、`od.fuzzy=false`、`od.online_fares=false`、`detail.via_stations_only=true`。这样「没有配置文件」时行为和今天完全一样（默认不联网）。
 
 ---
 

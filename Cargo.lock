@@ -2139,6 +2139,7 @@ dependencies = [
  "jiff",
  "lltdata",
  "lltdb",
+ "lltnet",
  "rusqlite",
  "serde",
  "serde_json",
