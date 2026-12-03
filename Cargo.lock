@@ -2167,6 +2167,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "lltnet"
+version = "0.1.0"
+dependencies = [
+ "jiff",
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
 name = "lock_api"
 version = "0.4.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"

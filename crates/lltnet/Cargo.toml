@@ -1,0 +1,11 @@
+[package]
+name = "lltnet"
+version.workspace = true
+edition.workspace = true
+description = "路路通在线查询：票价 / 余票接口（GUI 与 CLI 共用）"
+publish = false
+
+[dependencies]
+jiff.workspace = true
+serde_json.workspace = true
+ureq.workspace = true
