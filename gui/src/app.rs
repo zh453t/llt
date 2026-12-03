@@ -141,15 +141,6 @@ enum OdField {
     To,
 }
 
-/// 设置页「表格列」里展开的是哪一张表：手风琴，一次只开一个。
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ColumnTable {
-    Od,
-    Train,
-    Station,
-    Stops,
-}
-
 /// 同城查询/车站筛选里的一个车站。
 #[derive(Clone)]
 struct StationOption {
@@ -246,7 +237,6 @@ pub struct LltApp {
     station_columns: Option<Vec<columns::StationColumn>>,
     stop_columns: Option<Vec<columns::StopColumn>>,
     /// 设置页「表格列」展开的是哪张表（`None` = 都收起）。
-    columns_open: Option<ColumnTable>,
     station_suggestions: Vec<String>,
     /// 当前同城组的全部车站，供车站筛选。
     station_options: Vec<StationOption>,
@@ -413,7 +403,6 @@ impl LltApp {
                 .as_deref()
                 .map(|keys| columns::parse(keys, columns::StopColumn::from_key))
                 .filter(|picked| !picked.is_empty()),
-            columns_open: None,
             station_suggestions: Vec::new(),
             station_options: Vec::new(),
             station_selected: BTreeSet::new(),
@@ -1320,6 +1309,7 @@ impl LltApp {
 
     fn train_ui(&mut self, ui: &mut Ui, part: TabPart) {
         let bar = self.bottom_bar();
+        let screen = self.safe_screen(ui.ctx());
         let width = ui.available_width();
         let field_width = (width * 0.34).clamp(140.0, 240.0);
         let mut clear = false;
@@ -1356,6 +1346,18 @@ impl LltApp {
                 None,
             );
             clear = tail.cleared;
+            column_picker(
+                ui,
+                ColumnTable {
+                    salt: "train_results",
+                    title: "车次",
+                    picked: &mut self.train_columns,
+                    auto: columns::TrainColumn::auto(ui.available_width()),
+                },
+                columns::TrainColumn::ALL,
+                columns::TrainColumn::spec,
+                screen,
+            );
         });
         if clear {
             self.train_query.clear();
@@ -1467,6 +1469,7 @@ impl LltApp {
 
     fn station_ui(&mut self, ui: &mut Ui, part: TabPart) {
         let bar = self.bottom_bar();
+        let screen = self.safe_screen(ui.ctx());
         if part == TabPart::Results {
             self.station_results_ui(ui);
             return;
@@ -1524,6 +1527,21 @@ impl LltApp {
             );
             changed |= tail.fuzzy_changed;
             clear = tail.cleared;
+            column_picker(
+                ui,
+                ColumnTable {
+                    salt: "station_board",
+                    title: "车站",
+                    picked: &mut self.station_columns,
+                    auto: columns::StationColumn::auto(
+                        ui.available_width(),
+                        self.station_selected.len() > 1,
+                    ),
+                },
+                columns::StationColumn::ALL,
+                columns::StationColumn::spec,
+                screen,
+            );
         });
         if clear {
             self.station_query.clear();
@@ -1768,6 +1786,7 @@ impl LltApp {
             return;
         }
         let bar = self.bottom_bar();
+        let screen = self.safe_screen(ui.ctx());
         // 输入行只放「出发框 ⇌ 到达框」（模糊挪到日期那一行，见下）。站名最长 5 个
         // 汉字（5 × 15 点 = 75），所以输入框下限取 96 点。
         let swap_width = theme::control_height();
@@ -1878,6 +1897,18 @@ impl LltApp {
             if tail.cleared {
                 self.clear_od();
             }
+            column_picker(
+                ui,
+                ColumnTable {
+                    salt: "od_results",
+                    title: "站站",
+                    picked: &mut self.od_columns,
+                    auto: columns::OdColumn::auto(ui.available_width()),
+                },
+                columns::OdColumn::ALL,
+                columns::OdColumn::spec,
+                screen,
+            );
         });
         if focus_to {
             focus_query_field(ui.ctx(), egui::Id::unique("od-to"), &self.od_to);
@@ -2264,6 +2295,13 @@ impl LltApp {
                 true,
                 previous_code(&previous, detail),
                 &mut header,
+                ColumnTable {
+                    salt: "train_stops",
+                    title: "停站表",
+                    picked: &mut self.stop_columns,
+                    auto: columns::StopColumn::auto(ui.available_width()),
+                },
+                screen,
             );
             ui.add_space(theme::GAP_S);
             if has_via {
@@ -2342,6 +2380,13 @@ impl LltApp {
                             true,
                             previous_code(&previous, detail),
                             &mut header,
+                            ColumnTable {
+                                salt: "train_stops",
+                                title: "停站表",
+                                picked: &mut self.stop_columns,
+                                auto: columns::StopColumn::auto(ui.available_width()),
+                            },
+                            screen,
                         );
                         ui.add_space(theme::GAP_S);
                         ui.separator();
@@ -2413,6 +2458,13 @@ impl LltApp {
                 false,
                 previous_code(&previous, detail),
                 &mut header,
+                ColumnTable {
+                    salt: "train_stops",
+                    title: "停站表",
+                    picked: &mut self.stop_columns,
+                    auto: columns::StopColumn::auto(ui.available_width()),
+                },
+                screen,
             );
             ui.add_space(theme::GAP_S);
             // 宽屏的开行计划入口在下面的入口条里，和经由同一行。
@@ -3240,9 +3292,8 @@ impl LltApp {
         if !ctx.input(|input| input.key_pressed(egui::Key::BrowserBack)) {
             return;
         }
-        if self.columns_open.is_some() {
-            // 触摸屏的表格列弹窗：返回键先收弹窗，再轮到详情/退出。
-            self.columns_open = None;
+        if close_columns_ui(ctx) {
+            // 列清单：返回键先收它，再轮到详情/退出。
         } else if self.plan_page_open {
             // 开行计划是从详情里打开的模态，先于经由 / 详情收。
             self.plan_page_open = false;
@@ -3269,7 +3320,7 @@ impl LltApp {
         }
         // 先看这一下 Esc 有没有「自己的东西」可关；没有就不消费，
         // 留给 egui 的日期选择 / 下拉（它们只在没被吃掉时才能收到 Esc）。
-        let target = if self.columns_open.is_some() {
+        let target = if columns_ui_open(ctx) {
             Some(EscapeTarget::Columns)
         } else if self.plan_page_open {
             Some(EscapeTarget::Plan)
@@ -3289,7 +3340,9 @@ impl LltApp {
             return;
         }
         match target {
-            EscapeTarget::Columns => self.columns_open = None,
+            EscapeTarget::Columns => {
+                close_columns_ui(ctx);
+            }
             EscapeTarget::Plan => {
                 self.plan_page_open = false;
                 self.plan_page_size = None;
@@ -3419,241 +3472,10 @@ impl LltApp {
                 ui.add_space(theme::GAP_XS);
                 ui.separator();
                 ui.add_space(theme::GAP_XS);
-                self.columns_settings_ui(ui);
-                ui.add_space(theme::GAP_XS);
-                ui.separator();
-                ui.add_space(theme::GAP_XS);
                 // 数据是设置的一个子章节：复用它的内容，但滚动容器由本页统一提供。
                 self.data.contents(ui, &self.db_path, &mut outcome);
             });
         self.apply_data_outcome(outcome);
-        // 触摸屏的列清单是整页弹窗：放在滚动区外画，避免被设置页的滚动裁剪。
-        if theme::pointer() == theme::Pointer::Touch {
-            let screen = self.safe_screen(ui.ctx());
-            self.columns_modal(ui.ctx(), screen);
-        }
-    }
-
-    /// 「表格列」小节：四张表各一个按钮，点开在下方展开竖排列清单。
-    ///
-    /// 清单里勾选控制显示、按住行拖动调整顺序；勾「自动」回到按窗口宽度挑列。
-    /// 改动逐帧读，下一帧就生效；落盘由 `persist` 的快照比较负责。
-    fn columns_settings_ui(&mut self, ui: &mut Ui) {
-        ui.label(
-            RichText::new("表格列")
-                .size(theme::FONT_SECTION)
-                .family(fonts::bold_family()),
-        );
-        ui.label(meta("点击按钮以配置相应表格的列。").weak());
-        ui.label(
-            meta("在表格中按住表头的列分隔线并拖动可调整列宽；水平拖动表头可交换列的顺序。").weak(),
-        );
-        ui.add_space(theme::GAP_XS);
-
-        let width = ui.available_width();
-        // 自动列按当前宽度算：既显示在按钮上的列数里，也是展开后「自动」状态的勾选。
-        let od_auto = columns::OdColumn::auto(width);
-        let train_auto = columns::TrainColumn::auto(width);
-        let station_auto = columns::StationColumn::auto(width, self.station_selected.len() > 1);
-        let stop_auto = columns::StopColumn::auto(width);
-        let entries = [
-            (
-                "站站",
-                ColumnTable::Od,
-                self.od_columns.as_ref().map_or(od_auto.len(), Vec::len),
-            ),
-            (
-                "车次",
-                ColumnTable::Train,
-                self.train_columns
-                    .as_ref()
-                    .map_or(train_auto.len(), Vec::len),
-            ),
-            (
-                "车站",
-                ColumnTable::Station,
-                self.station_columns
-                    .as_ref()
-                    .map_or(station_auto.len(), Vec::len),
-            ),
-            (
-                "停站表",
-                ColumnTable::Stops,
-                self.stop_columns.as_ref().map_or(stop_auto.len(), Vec::len),
-            ),
-        ];
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(theme::GAP_XS, theme::GAP_XS);
-            for (label, table, count) in entries {
-                let open = self.columns_open == Some(table);
-                let button = egui::Button::new(setting_label(format!("{label} {count}")))
-                    .selected(open)
-                    .frame_when_inactive(true);
-                if ui.add(button).clicked() {
-                    self.columns_open = if open { None } else { Some(table) };
-                }
-            }
-        });
-
-        // 触摸屏（Android）改成整页弹窗，见 `columns_modal`：设置页本身在滚动，
-        // 清单展开在按钮下面时，按钮容易滚出屏幕，手指也容易点错。
-        if theme::pointer() == theme::Pointer::Touch {
-            return;
-        }
-
-        let Some(open) = self.columns_open else {
-            return;
-        };
-        ui.add_space(theme::GAP_XS);
-        egui::Frame::new()
-            .fill(ui.visuals().faint_bg_color)
-            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-            .corner_radius(6.0)
-            .inner_margin(egui::Margin::symmetric(6, 4))
-            .show(ui, |ui| match open {
-                ColumnTable::Od => column_list(
-                    ui,
-                    "columns_od",
-                    &mut self.od_columns,
-                    od_auto,
-                    columns::OdColumn::ALL,
-                    columns::OdColumn::spec,
-                    false,
-                ),
-                ColumnTable::Train => column_list(
-                    ui,
-                    "columns_train",
-                    &mut self.train_columns,
-                    train_auto,
-                    columns::TrainColumn::ALL,
-                    columns::TrainColumn::spec,
-                    false,
-                ),
-                ColumnTable::Station => column_list(
-                    ui,
-                    "columns_station",
-                    &mut self.station_columns,
-                    station_auto,
-                    columns::StationColumn::ALL,
-                    columns::StationColumn::spec,
-                    false,
-                ),
-                ColumnTable::Stops => column_list(
-                    ui,
-                    "columns_stops",
-                    &mut self.stop_columns,
-                    stop_auto,
-                    columns::StopColumn::ALL,
-                    columns::StopColumn::spec,
-                    false,
-                ),
-            });
-    }
-
-    /// 触摸屏（Android）的表格列清单：整页弹窗。
-    ///
-    /// 设置页本身是一个长滚动区，清单展开在按钮下面时按钮很容易被滚出屏幕；
-    /// 弹窗盖住整页，勾选和拖动都只在一个固定区域里，手指不用来回找。
-    fn columns_modal(&mut self, ctx: &egui::Context, screen: egui::Vec2) {
-        let Some(open) = self.columns_open else {
-            return;
-        };
-        let title = match open {
-            ColumnTable::Od => "站站",
-            ColumnTable::Train => "车次",
-            ColumnTable::Station => "车站",
-            ColumnTable::Stops => "停站表",
-        };
-        // 手机上一屏放得下整张清单：弹窗高度按行数算，下面是空的就不要再撑满整屏。
-        let row_count = match open {
-            ColumnTable::Od => columns::OdColumn::ALL.len(),
-            ColumnTable::Train => columns::TrainColumn::ALL.len(),
-            ColumnTable::Station => columns::StationColumn::ALL.len(),
-            ColumnTable::Stops => columns::StopColumn::ALL.len(),
-        } + 1; // 「自动」行
-        let list_height_needed = row_count as f32 * (theme::popup_column_row_height() + 2.0);
-        let page_w = (screen.x - 24.0).max(240.0);
-        let page_h = (theme::control_height() + theme::GAP_XS + list_height_needed + 24.0)
-            .min(screen.y - 24.0)
-            .max(240.0);
-        let page = egui::vec2(page_w, page_h);
-        let size_key = (page.x.round() as i32, page.y.round() as i32);
-        let inner = page - egui::vec2(24.0, 24.0);
-        let auto_width = inner.x;
-        let visual = ctx.style_of(ctx.theme()).visuals.clone();
-        let frame = egui::Frame::new()
-            .fill(visual.panel_fill)
-            .stroke(visual.widgets.noninteractive.bg_stroke)
-            .corner_radius(egui::CornerRadius::same(10))
-            .inner_margin(12);
-        let mut close = false;
-        let _ = egui::Modal::new(egui::Id::unique(("llt-columns-page", size_key)))
-            .frame(frame)
-            .backdrop_color(egui::Color32::from_black_alpha(140))
-            .show(ctx, |ui| {
-                ui.set_min_size(inner);
-                ui.horizontal(|ui| {
-                    ui.label(bold(format!("表格列 · {title}")).size(theme::FONT_SECTION));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.add(egui::Button::new(setting_label("完成"))).clicked() {
-                            close = true;
-                        }
-                    });
-                });
-                ui.add_space(theme::GAP_XS);
-                let list_height =
-                    (inner.y - theme::control_height() - theme::GAP_XS - 8.0).max(120.0);
-                egui::ScrollArea::vertical()
-                    .id_salt("columns_modal_scroll")
-                    .max_height(list_height)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| match open {
-                        ColumnTable::Od => column_list(
-                            ui,
-                            "columns_od",
-                            &mut self.od_columns,
-                            columns::OdColumn::auto(auto_width),
-                            columns::OdColumn::ALL,
-                            columns::OdColumn::spec,
-                            true,
-                        ),
-                        ColumnTable::Train => column_list(
-                            ui,
-                            "columns_train",
-                            &mut self.train_columns,
-                            columns::TrainColumn::auto(auto_width),
-                            columns::TrainColumn::ALL,
-                            columns::TrainColumn::spec,
-                            true,
-                        ),
-                        ColumnTable::Station => column_list(
-                            ui,
-                            "columns_station",
-                            &mut self.station_columns,
-                            columns::StationColumn::auto(
-                                auto_width,
-                                self.station_selected.len() > 1,
-                            ),
-                            columns::StationColumn::ALL,
-                            columns::StationColumn::spec,
-                            true,
-                        ),
-                        ColumnTable::Stops => column_list(
-                            ui,
-                            "columns_stops",
-                            &mut self.stop_columns,
-                            columns::StopColumn::auto(auto_width),
-                            columns::StopColumn::ALL,
-                            columns::StopColumn::spec,
-                            true,
-                        ),
-                    });
-            });
-        // 打开它的那一下点击可能被背景层当成「点了外面」，所以只认「完成」按钮
-        // 和系统返回键（见 `handle_back`）。
-        if close {
-            self.columns_open = None;
-        }
     }
 
     /// 「查询」小节：深浅色 + 两个模糊开关。
@@ -4240,12 +4062,28 @@ struct HeaderState<'a> {
     back: Option<DetailLink>,
 }
 
+/// 一张表的列配置（清单要的那几样打包，省得调用点排一长串参数）。
+///
+/// `salt` 用表格自己的 salt：弹窗 id、清单里的拖动/顺序状态、以及表头右键写下的
+/// 「请打开」都按它分，三处才对得上。
+struct ColumnTable<'a, C> {
+    salt: &'static str,
+    /// 弹窗标题里的表名（「停站表」「站站」…）。
+    title: &'static str,
+    /// 用户选的列；`None` = 按窗口宽度自动挑。
+    picked: &'a mut Option<Vec<C>>,
+    /// 当前宽度下自动挑的列（「自动」行的勾选状态、按钮上的列数都看它）。
+    auto: Vec<C>,
+}
+
 fn header_ui(
     ui: &mut Ui,
     detail: &TrainDetail,
     compact: bool,
     previous: Option<(i64, &str)>,
     state: &mut HeaderState<'_>,
+    stop_columns: ColumnTable<'_, columns::StopColumn>,
+    screen: egui::Vec2,
 ) {
     let route = format!("{} → {}", detail.summary.first, detail.summary.last);
     ui.horizontal(|ui| {
@@ -4269,7 +4107,12 @@ fn header_ui(
             let previous = previous
                 .map(|(_, code)| measure(&format!("← {code}")) + theme::GAP_S)
                 .unwrap_or(0.0);
-            close + previous + theme::GAP_S
+            let stop_count = stop_columns
+                .picked
+                .as_ref()
+                .map_or(stop_columns.auto.len(), Vec::len);
+            let columns = measure(&format!("列 {stop_count}")) + pad + theme::GAP_S;
+            close + previous + columns + theme::GAP_S
         };
         let title_width = (ui.available_width() - reserve).max(96.0);
         // 标题块的高度：单行取车次那一行，双行取两行之和；再按行高（= 右侧按钮高）
@@ -4338,6 +4181,13 @@ fn header_ui(
             if ui.add(egui::Button::new(meta(state.close_label))).clicked() {
                 state.close = true;
             }
+            column_picker(
+                ui,
+                stop_columns,
+                columns::StopColumn::ALL,
+                columns::StopColumn::spec,
+                screen,
+            );
             if let Some((index, code)) = previous {
                 // `override_text_color` 会盖掉 `Link` 的回退色，这里显式指定。
                 let text = RichText::new(format!("← {code}"))
@@ -6017,6 +5867,198 @@ fn cell_pad_band(ui: &mut Ui, band: Option<f32>, add: impl FnOnce(&mut Ui)) {
     ui.scope_builder(egui::UiBuilder::new().max_rect(inner), add);
 }
 
+/// 列清单的弹窗 id（每张表一个：弹窗开关、表头右键都认它）。
+fn columns_picker_id(salt: &str) -> egui::Id {
+    egui::Id::unique((salt, "picker"))
+}
+
+/// 有列清单的四张表（`salt` 就是表格自己的 salt）。
+const COLUMNS_SALTS: [&str; 4] = [
+    "od_results",
+    "train_results",
+    "station_board",
+    "train_stops",
+];
+
+/// 触摸端整页列清单的开关（桌面那份走 egui 的 popup memory）。
+fn columns_page_id(salt: &str) -> egui::Id {
+    egui::Id::unique((salt, "page"))
+}
+
+/// 有没有哪张表的列清单开着（桌面弹窗或触屏整页）。
+fn columns_ui_open(ctx: &egui::Context) -> bool {
+    COLUMNS_SALTS.iter().any(|salt| {
+        egui::Popup::is_id_open(ctx, columns_picker_id(salt))
+            || ctx
+                .data(|data| data.get_temp::<bool>(columns_page_id(salt)))
+                .unwrap_or(false)
+    })
+}
+
+/// 收掉开着的列清单，返回是否真的收过（返回键 / Esc 用）。
+fn close_columns_ui(ctx: &egui::Context) -> bool {
+    let mut closed = false;
+    for salt in COLUMNS_SALTS {
+        let popup = columns_picker_id(salt);
+        if egui::Popup::is_id_open(ctx, popup) {
+            egui::Popup::close_id(ctx, popup);
+            closed = true;
+        }
+        let page = columns_page_id(salt);
+        if ctx
+            .data(|data| data.get_temp::<bool>(page))
+            .unwrap_or(false)
+        {
+            ctx.data_mut(|data| data.insert_temp(page, false));
+            closed = true;
+        }
+    }
+    closed
+}
+
+/// 「列 N」按钮：点开一张表的列清单，「显示哪些列」和「什么顺序」在这里一次改完。
+///
+/// 桌面弹在按钮下面，触屏整页弹（手指在小弹层里拖排序容易拖飞）；两种形态共用
+/// [`column_list`]，勾选与拖动都直接改调用方传进来的 `picked`，下一帧就生效。
+///
+/// 按钮要放在比表格活得久的地方（查询行 / 详情抬头）：三张结果表在没有结果时都会
+/// 提前 return，那时表头根本不存在，而"先把列配好再查"恰恰是常见顺序。
+///
+/// `salt` 用表格自己的 salt：弹窗 id、清单里的拖动/顺序状态都按它分，
+/// 且表头右键（`table_header_drag`）写下的「请打开」也按这个 key 对上。
+fn column_picker<C: Copy + PartialEq + Send + Sync + 'static>(
+    ui: &mut Ui,
+    table: ColumnTable<'_, C>,
+    all: &[C],
+    spec: fn(C) -> columns::Spec<C>,
+    screen: egui::Vec2,
+) {
+    let ColumnTable {
+        salt,
+        title,
+        picked,
+        auto,
+    } = table;
+    let id = columns_picker_id(salt);
+    let touch = theme::pointer() == theme::Pointer::Touch;
+    let count = picked.as_ref().map_or(auto.len(), Vec::len);
+    let response = ui
+        .add(egui::Button::new(meta(format!("列 {count}"))))
+        .on_hover_text("表格的列：勾选显示哪些列、拖动调整顺序（桌面也能右键表头打开）");
+    // 表头右键写下的「请打开」：表头比按钮后画，所以要到下一帧才被读到。
+    let requested = ui
+        .data_mut(|data| data.remove_temp::<bool>(egui::Id::unique((salt, "open_request"))))
+        .unwrap_or(false);
+    if touch {
+        // 触屏不用 egui 的 popup（整页弹窗是自己画的，没人替它 keep alive）：
+        // 开关存在 data 里，`column_page` 自己认它。
+        let page = columns_page_id(salt);
+        let mut open = ui.data(|data| data.get_temp::<bool>(page)).unwrap_or(false);
+        if response.clicked() {
+            open = !open;
+        }
+        if requested {
+            open = true;
+        }
+        ui.data_mut(|data| data.insert_temp(page, open));
+    } else {
+        if response.clicked() {
+            egui::Popup::toggle_id(ui.ctx(), id);
+        }
+        if requested {
+            egui::Popup::open_id(ui.ctx(), id);
+        }
+    }
+    if touch {
+        column_page(
+            ui.ctx(),
+            ColumnTable {
+                salt,
+                title,
+                picked,
+                auto,
+            },
+            all,
+            spec,
+            screen,
+        );
+    } else {
+        egui::Popup::from_response(&response)
+            .id(id)
+            .open_memory(None)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .width(260.0)
+            .show(|ui| column_list(ui, salt, picked, auto, all, spec, true));
+    }
+}
+
+/// 触摸端的列清单：整页弹窗（表格上方那点空间放不下 13 行 + 拖动手柄）。
+fn column_page<C: Copy + PartialEq + Send + Sync + 'static>(
+    ctx: &egui::Context,
+    table: ColumnTable<'_, C>,
+    all: &[C],
+    spec: fn(C) -> columns::Spec<C>,
+    screen: egui::Vec2,
+) {
+    let open = ctx
+        .data(|data| data.get_temp::<bool>(columns_page_id(table.salt)))
+        .unwrap_or(false);
+    if !open {
+        return;
+    }
+    let ColumnTable {
+        salt,
+        title,
+        picked,
+        auto,
+    } = table;
+    // 一屏放得下整张清单：弹窗高度按行数算，下面空着就不撑满整屏。
+    let rows = all.len() + 1; // 「自动」行
+    let list_needed = rows as f32 * (theme::popup_column_row_height() + 2.0);
+    let page = egui::vec2(
+        (screen.x - 24.0).max(240.0),
+        (theme::control_height() + theme::GAP_XS + list_needed + 24.0)
+            .min(screen.y - 24.0)
+            .max(240.0),
+    );
+    let inner = page - egui::vec2(24.0, 24.0);
+    let visual = ctx.style_of(ctx.theme()).visuals.clone();
+    let frame = egui::Frame::new()
+        .fill(visual.panel_fill)
+        .stroke(visual.widgets.noninteractive.bg_stroke)
+        .corner_radius(egui::CornerRadius::same(10))
+        .inner_margin(12);
+    let mut close = false;
+    let _ = egui::Modal::new(egui::Id::unique(("llt-columns-page", salt)))
+        .frame(frame)
+        .backdrop_color(egui::Color32::from_black_alpha(140))
+        .show(ctx, |ui| {
+            ui.set_min_size(inner);
+            ui.horizontal(|ui| {
+                ui.label(bold(format!("表格列 · {title}")).size(theme::FONT_SECTION));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.add(egui::Button::new(setting_label("完成"))).clicked() {
+                        close = true;
+                    }
+                });
+            });
+            ui.add_space(theme::GAP_XS);
+            let list_height = (inner.y - theme::control_height() - theme::GAP_XS - 8.0).max(120.0);
+            egui::ScrollArea::vertical()
+                .id_salt(("columns_page_scroll", salt))
+                .max_height(list_height)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    column_list(ui, salt, picked, auto, all, spec, true)
+                });
+        });
+    // 打开它的那一下点击会被背景层当成「点了外面」，所以只认「完成」；
+    // 返回键与 Esc 由 `handle_back` / `handle_escape` 收。
+    if close {
+        ctx.data_mut(|data| data.insert_temp(columns_page_id(salt), false));
+    }
+}
+
 /// 一张表的列清单：上半是已显示的列（按用户顺序），下半是没显示的列。
 ///
 /// `picked = None`（自动）时清单显示当前宽度下自动挑的列；任何勾选/拖动都会切成
@@ -7144,6 +7186,13 @@ fn table_header_drag<C: Copy>(
             dragged = Some(index);
         } else if response.hovered() && armed {
             ui.set_cursor_icon(egui::CursorIcon::Grab);
+        }
+        // 桌面：右键表头直接调出这张表的列清单（触屏没有右键，用查询行那个「列 N」）。
+        // 表和按钮不在同一处画，借 `ui.data` 传一下，下一帧由 `column_picker` 消费。
+        if response.secondary_clicked() {
+            ui.data_mut(|data| {
+                data.insert_temp(egui::Id::unique((salt, "open_request")), true);
+            });
         }
     }
     let pointer = ui.input(|input| input.pointer.interact_pos());

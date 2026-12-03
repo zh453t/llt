@@ -164,7 +164,7 @@
   command:false`，用 `Modifiers::COMMAND` 匹配不上。
 - **切页与 Esc 在 `handle_tab_keys` / `handle_escape` 统一处理**：`←/→` 调 `switch_tab(tab, false)`
   （不抢输入框焦点，便于连续翻页），点击标签页用 `switch_tab(tab, true)`；`Esc` 按
-  「列设置 → 开行计划 → 经由 → 详情」顺序收；没有可关的东西时**不要消费 Esc**，
+  「表格列清单 → 开行计划 → 经由 → 详情」顺序收；没有可关的东西时**不要消费 Esc**，
   这样日期选择这类 egui 原生弹窗才能自己收到 Esc（消费了它们就关不掉）。
 - **宽度阈值集中**在 `theme`：`WIDE_MIN_WIDTH`、`STACKED_DETAIL_MAX_WIDTH`、
   `INLINE_DATE_MIN_WIDTH`、`TRAIN_COLUMNS_MIN_WIDTH`、`STATION_COLUMNS_MIN_WIDTH`、
