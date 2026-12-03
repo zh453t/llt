@@ -1336,7 +1336,7 @@ impl LltApp {
                 "train",
                 None,
                 &mut self.train_query,
-                "例如 G1 / K54 / 1461",
+                "车次",
                 field_width,
             );
             self.take_focus(ui, FocusField::Train, &response);
@@ -3901,12 +3901,12 @@ fn query_field(
     width: f32,
 ) -> egui::Response {
     let popup_open = suggestion.is_some_and(|salt| popup_open(ui, salt));
-    // 触摸屏上第一次点进输入框：全选原来的字，打字即替换、原文还看得见；
+    // 点进输入框就全选原来的字（桌面与触屏一致）：打字即替换、原文还看得见；
     // 再点一次才是把光标挪到某个字上（以前是直接清空，连结果一起没了）。
     // 用 `gained_focus` 而不是点击：egui 在按下那一帧就给焦点，`clicked()` 要到松手。
     let id = egui::Id::unique(salt);
     let response = ui.add(query_input(salt, popup_open, text, hint, width));
-    if theme::pointer() == theme::Pointer::Touch && response.gained_focus() && !text.is_empty() {
+    if response.gained_focus() && !text.is_empty() {
         select_all_text(ui.ctx(), id, text);
     }
     response
@@ -3924,11 +3924,9 @@ fn select_all_text(ctx: &egui::Context, id: egui::Id, text: &str) {
     }
 }
 
-/// 把焦点交给某个查询框；触摸屏上顺带全选（与点输入框的第一次点击一致）。
+/// 把焦点交给某个查询框；顺带全选，与点输入框的第一次点击一致。
 fn focus_query_field(ctx: &egui::Context, id: egui::Id, text: &str) {
-    if theme::pointer() == theme::Pointer::Touch {
-        select_all_text(ctx, id, text);
-    }
+    select_all_text(ctx, id, text);
     ctx.memory_mut(|memory| memory.request_focus(id));
 }
 
