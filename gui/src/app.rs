@@ -1346,18 +1346,22 @@ impl LltApp {
                 None,
             );
             clear = tail.cleared;
-            column_picker(
-                ui,
-                ColumnTable {
-                    salt: "train_results",
-                    title: "车次",
-                    picked: &mut self.train_columns,
-                    auto: columns::TrainColumn::auto(ui.available_width()),
-                },
-                columns::TrainColumn::ALL,
-                columns::TrainColumn::spec,
-                screen,
-            );
+            // 桌面：按钮跟在查询行末尾；触屏在底栏（`train_bar`），那里和清空、
+            // 计数并排，永远在屏幕最下面。
+            if !bar {
+                column_picker(
+                    ui,
+                    ColumnTable {
+                        salt: "train_results",
+                        title: "车次",
+                        picked: &mut self.train_columns,
+                        auto: columns::TrainColumn::auto(ui.available_width()),
+                    },
+                    columns::TrainColumn::ALL,
+                    columns::TrainColumn::spec,
+                    screen,
+                );
+            }
         });
         if clear {
             self.train_query.clear();
@@ -1527,21 +1531,23 @@ impl LltApp {
             );
             changed |= tail.fuzzy_changed;
             clear = tail.cleared;
-            column_picker(
-                ui,
-                ColumnTable {
-                    salt: "station_board",
-                    title: "车站",
-                    picked: &mut self.station_columns,
-                    auto: columns::StationColumn::auto(
-                        ui.available_width(),
-                        self.station_selected.len() > 1,
-                    ),
-                },
-                columns::StationColumn::ALL,
-                columns::StationColumn::spec,
-                screen,
-            );
+            if !bar {
+                column_picker(
+                    ui,
+                    ColumnTable {
+                        salt: "station_board",
+                        title: "车站",
+                        picked: &mut self.station_columns,
+                        auto: columns::StationColumn::auto(
+                            ui.available_width(),
+                            self.station_selected.len() > 1,
+                        ),
+                    },
+                    columns::StationColumn::ALL,
+                    columns::StationColumn::spec,
+                    screen,
+                );
+            }
         });
         if clear {
             self.station_query.clear();
@@ -1897,18 +1903,20 @@ impl LltApp {
             if tail.cleared {
                 self.clear_od();
             }
-            column_picker(
-                ui,
-                ColumnTable {
-                    salt: "od_results",
-                    title: "站站",
-                    picked: &mut self.od_columns,
-                    auto: columns::OdColumn::auto(ui.available_width()),
-                },
-                columns::OdColumn::ALL,
-                columns::OdColumn::spec,
-                screen,
-            );
+            if !bar {
+                column_picker(
+                    ui,
+                    ColumnTable {
+                        salt: "od_results",
+                        title: "站站",
+                        picked: &mut self.od_columns,
+                        auto: columns::OdColumn::auto(ui.available_width()),
+                    },
+                    columns::OdColumn::ALL,
+                    columns::OdColumn::spec,
+                    screen,
+                );
+            }
         });
         if focus_to {
             focus_query_field(ui.ctx(), egui::Id::unique("od-to"), &self.od_to);
@@ -3130,14 +3138,12 @@ impl LltApp {
 
     /// 当前页有没有动作可放：没输入时底栏只剩一条空栏，不如收起来。
     ///
-    /// 三个查询页的底栏都是「清空 + 开行统计」，输入为空时两样都没有。
+    /// 三个查询页的底栏是「清空 + 列设置 + 开行统计」。
+    ///
+    /// 「列设置」常驻，所以三个查询页的底栏一直要有——「先把列配好再查」正是没有
+    /// 输入的时候想做的事（数据页没有底栏）。
     fn action_bar_needed(&self) -> bool {
-        match self.tab {
-            Tab::Data => false,
-            Tab::Train => !self.train_query.trim().is_empty(),
-            Tab::Od => !self.od_from.trim().is_empty() || !self.od_to.trim().is_empty(),
-            Tab::Station => !self.station_query.trim().is_empty(),
-        }
+        !matches!(self.tab, Tab::Data)
     }
 
     /// 底栏的动作行：把「不是输入框、又占表格上方空间」的控件收在这里。
@@ -3181,6 +3187,20 @@ impl LltApp {
         {
             self.clear_od();
         }
+        // 列的显隐与顺序也在底栏：触屏没有右键，查询行末尾又容易被键盘顶走。
+        let screen = self.safe_screen(ui.ctx());
+        column_picker(
+            ui,
+            ColumnTable {
+                salt: "od_results",
+                title: "站站",
+                picked: &mut self.od_columns,
+                auto: columns::OdColumn::auto(ui.available_width()),
+            },
+            columns::OdColumn::ALL,
+            columns::OdColumn::spec,
+            screen,
+        );
         let (running, not_running) = self.running_split();
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             counts_line(ui, None, running, not_running);
@@ -3210,6 +3230,20 @@ impl LltApp {
             // 清空是为了立刻重输，焦点留在（还给）输入框。
             self.focus_request = Some(FocusField::Train);
         }
+        // 列的显隐与顺序也在底栏：触屏没有右键，查询行末尾又容易被键盘顶走。
+        let screen = self.safe_screen(ui.ctx());
+        column_picker(
+            ui,
+            ColumnTable {
+                salt: "train_results",
+                title: "车次",
+                picked: &mut self.train_columns,
+                auto: columns::TrainColumn::auto(ui.available_width()),
+            },
+            columns::TrainColumn::ALL,
+            columns::TrainColumn::spec,
+            screen,
+        );
         let (running, not_running) = self.running_split();
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             counts_line(ui, None, running, not_running);
@@ -3232,6 +3266,23 @@ impl LltApp {
             self.station_board.clear();
             self.focus_request = Some(FocusField::Station);
         }
+        // 列的显隐与顺序也在底栏：触屏没有右键，查询行末尾又容易被键盘顶走。
+        let screen = self.safe_screen(ui.ctx());
+        column_picker(
+            ui,
+            ColumnTable {
+                salt: "station_board",
+                title: "车站",
+                picked: &mut self.station_columns,
+                auto: columns::StationColumn::auto(
+                    ui.available_width(),
+                    self.station_selected.len() > 1,
+                ),
+            },
+            columns::StationColumn::ALL,
+            columns::StationColumn::spec,
+            screen,
+        );
         let (running, not_running) = self.running_split();
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             counts_line(ui, None, running, not_running);
@@ -5937,12 +5988,17 @@ fn column_picker<C: Copy + PartialEq + Send + Sync + 'static>(
     } = table;
     let id = columns_picker_id(salt);
     let touch = theme::pointer() == theme::Pointer::Touch;
-    let count = picked.as_ref().map_or(auto.len(), Vec::len);
-    let response = ui
-        .add(egui::Button::new(meta("列设置")))
-        .on_hover_text(format!(
-            "表格的列（当前 {count} 列）：勾选显示哪些列、拖动调整顺序（桌面也能右键表头打开）"
-        ));
+    let tip = match picked.as_ref() {
+        Some(cols) => format!(
+            "表格的列（当前 {} 列）：勾选显示哪些列、拖动调整顺序（桌面也能右键表头打开）",
+            cols.len()
+        ),
+        None => {
+            "表格的列（自动按窗口宽度挑）：勾选显示哪些列、拖动调整顺序（桌面也能右键表头打开）"
+                .to_owned()
+        }
+    };
+    let response = ui.add(egui::Button::new(meta("列设置"))).on_hover_text(tip);
     // 表头右键写下的「请打开」：表头比按钮后画，所以要到下一帧才被读到。
     let requested = ui
         .data_mut(|data| data.remove_temp::<bool>(egui::Id::unique((salt, "open_request"))))
