@@ -1466,7 +1466,7 @@ impl LltApp {
     fn station_ui(&mut self, ui: &mut Ui, part: TabPart) {
         let bar = self.bottom_bar();
         if part == TabPart::Results {
-            self.station_results_ui(ui, bar);
+            self.station_results_ui(ui);
             return;
         }
         let mut clear = false;
@@ -1623,12 +1623,12 @@ impl LltApp {
         }
 
         if part == TabPart::Stacked {
-            self.station_results_ui(ui, bar);
+            self.station_results_ui(ui);
         }
     }
 
     /// 按车站的结果半页：空状态或按到达时刻排序的停站表。
-    fn station_results_ui(&mut self, ui: &mut Ui, bar: bool) {
+    fn station_results_ui(&mut self, ui: &mut Ui) {
         ui.add_space(theme::GAP_S);
         if self.station_board_for.is_none() {
             if self.station_query.trim().is_empty() {
@@ -1676,9 +1676,19 @@ impl LltApp {
                 .and_then(|row| before.get(row))
                 .map(|stop| (stop.train_index, stop.station.clone()))
         };
-        let sort_changed = !self.bottom_bar()
-            && row_count > 1
-            && sort_chips(ui, &mut self.station_sort, &STATION_SORT_OPTIONS);
+        // 和站站页一样：桌面端「排序 + 计数」并排一行，窄了计数自动换行；
+        // 触摸屏两者都在底栏，这里不画。
+        let mut sort_changed = false;
+        if !self.bottom_bar() {
+            ui.horizontal_wrapped(|ui| {
+                if row_count > 1 {
+                    sort_changed = sort_chips(ui, &mut self.station_sort, &STATION_SORT_OPTIONS);
+                    ui.add_space(theme::GAP_S);
+                }
+                counts_line(ui, None, running.len(), row_count - running.len());
+            });
+            ui.add_space(theme::GAP_XS);
+        }
         if sort_changed {
             sort_station(&mut running, self.station_sort);
             sort_station(&mut not_running, self.station_sort);
@@ -1694,9 +1704,6 @@ impl LltApp {
                 .position(|stop| stop.train_index == train && stop.station == station)
         {
             self.table_cursor.row = Some(index);
-        }
-        if !bar {
-            show_counts(ui, None, running_count, rows.len() - running_count);
         }
         let show_station = self.station_selected.len() > 1;
         let clicked = Self::station_rows_table(
@@ -1782,88 +1789,87 @@ impl LltApp {
         let mut to_response = None;
         // 选完出发站（候选或回车）后把焦点交给到达框；到达框里已经有字时只在回车时跳。
         let mut focus_to = false;
-        // 触摸屏上「清空 / 计数」在底栏（`od_bar`），这里只留两个输入框与交换按钮。
-        // 这一行不换行：出发 + ⇌ + 到达 必须并排（换行会让到达框单独掉到下一行）。
-        ui.horizontal(|ui| {
+        // 触摸屏上「清空 / 计数」在底栏（`od_bar`），这里只有输入框、交换按钮、日期与模糊。
+        // 它们排在同一条流里：宽屏一行放得下就并排（右边本来也是空着），放不下时
+        // `horizontal_wrapped` 自动换到下一行，窄屏仍是原来的两行。输入框这一组自己
+        // 不换行——`出发 ⇌ 到达` 必须并排，拆开会让到达框单独掉到下一行。
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = theme::GAP_S;
-            // 输入框宽度按「模糊之后还剩多少」现算：侧栏（横屏左栏）本来就窄，
-            // 用估算常量会算多半行，到达框就被挤到下一行去了。
-            // TextEdit 的 `desired_width` 不含它自己的左右内边距（合计约 8 点），
-            // 所以每个框要多预留一份，否则两个框加起来会超出这一行。
-            const INPUT_CHROME: f32 = 10.0;
-            let rest = ui.available_width();
-            let field_width =
-                ((rest - swap_width - theme::GAP_S * 2.0) / 2.0 - INPUT_CHROME).clamp(96.0, 200.0);
-            // 两个框不再带标签：占位符已经说明了是出发站还是到达站，省下的宽度给输入。
-            let picked = suggestion_keys(ui, "od_candidates_from", &self.od_suggestions);
-            let from_picked = picked.is_some();
-            if let Some(station) = &picked {
-                self.od_from = station.clone();
-            }
-            let from = query_field(
-                ui,
-                "od-from",
-                Some("od_candidates_from"),
-                &mut self.od_from,
-                "出发站",
-                field_width,
-            );
-            self.take_focus(ui, FocusField::OdFrom, &from);
-            if from.changed() || picked.is_some() {
-                self.od_last = OdField::From;
-                changed = true;
-            }
-            from_response = Some(from.clone());
-            // 在出发框按 Enter / 软键盘「下一项」：焦点直接落到到达框。
-            // 候选列表开着时 Enter 归列表（选中高亮项），不跳格。
-            let advance =
-                !popup_open(ui, "od_candidates_from") && from.has_focus() && enter_pressed(ui);
-            // 从候选里挑好了出发站、到达框还空着：接着让用户填到达站。
-            if advance || (from_picked && self.od_to.trim().is_empty()) {
-                focus_to = true;
-            }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::GAP_S;
+                // 输入框宽度按「模糊之后还剩多少」现算：侧栏（横屏左栏）本来就窄，
+                // 用估算常量会算多半行，到达框就被挤到下一行去了。
+                // TextEdit 的 `desired_width` 不含它自己的左右内边距（合计约 8 点），
+                // 所以每个框要多预留一份，否则两个框加起来会超出这一行。
+                const INPUT_CHROME: f32 = 10.0;
+                let rest = ui.available_width();
+                let field_width = ((rest - swap_width - theme::GAP_S * 2.0) / 2.0 - INPUT_CHROME)
+                    .clamp(96.0, 200.0);
+                // 两个框不再带标签：占位符已经说明了是出发站还是到达站，省下的宽度给输入。
+                let picked = suggestion_keys(ui, "od_candidates_from", &self.od_suggestions);
+                let from_picked = picked.is_some();
+                if let Some(station) = &picked {
+                    self.od_from = station.clone();
+                }
+                let from = query_field(
+                    ui,
+                    "od-from",
+                    Some("od_candidates_from"),
+                    &mut self.od_from,
+                    "出发站",
+                    field_width,
+                );
+                self.take_focus(ui, FocusField::OdFrom, &from);
+                if from.changed() || picked.is_some() {
+                    self.od_last = OdField::From;
+                    changed = true;
+                }
+                from_response = Some(from.clone());
+                // 在出发框按 Enter / 软键盘「下一项」：焦点直接落到到达框。
+                // 候选列表开着时 Enter 归列表（选中高亮项），不跳格。
+                let advance =
+                    !popup_open(ui, "od_candidates_from") && from.has_focus() && enter_pressed(ui);
+                // 从候选里挑好了出发站、到达框还空着：接着让用户填到达站。
+                if advance || (from_picked && self.od_to.trim().is_empty()) {
+                    focus_to = true;
+                }
 
-            // 交换放在两个框中间：箭头方向就是「对调」的意思。
-            // 字号按「字形行高 + 按钮内边距 ≤ 控件高度」反推，而不是写死 22 点：
-            // 写死时桌面（控件 30 点、按钮内边距 5+5）会被撑到 36 点，整行就对不齐。
-            let glyph = swap_glyph_size(ui, swap_width);
-            let swap = ui
-                .add(
-                    egui::Button::new(RichText::new("⇌").size(glyph))
-                        .min_size(egui::vec2(swap_width, swap_width))
-                        .wrap_mode(egui::TextWrapMode::Extend),
-                )
-                .on_hover_text("对调出发站与到达站");
-            if swap.clicked() {
-                std::mem::swap(&mut self.od_from, &mut self.od_to);
-                changed = true;
-            }
+                // 交换放在两个框中间：箭头方向就是「对调」的意思。
+                // 字号按「字形行高 + 按钮内边距 ≤ 控件高度」反推，而不是写死 22 点：
+                // 写死时桌面（控件 30 点、按钮内边距 5+5）会被撑到 36 点，整行就对不齐。
+                let glyph = swap_glyph_size(ui, swap_width);
+                let swap = ui
+                    .add(
+                        egui::Button::new(RichText::new("⇌").size(glyph))
+                            .min_size(egui::vec2(swap_width, swap_width))
+                            .wrap_mode(egui::TextWrapMode::Extend),
+                    )
+                    .on_hover_text("对调出发站与到达站");
+                if swap.clicked() {
+                    std::mem::swap(&mut self.od_from, &mut self.od_to);
+                    changed = true;
+                }
 
-            let picked = suggestion_keys(ui, "od_candidates_to", &self.od_suggestions);
-            if let Some(station) = &picked {
-                self.od_to = station.clone();
-            }
-            let to = query_field(
-                ui,
-                "od-to",
-                Some("od_candidates_to"),
-                &mut self.od_to,
-                "到达站",
-                field_width,
-            );
-            self.take_focus(ui, FocusField::OdTo, &to);
-            if to.changed() || picked.is_some() {
-                self.od_last = OdField::To;
-                changed = true;
-            }
-            to_response = Some(to.clone());
-        });
-        if focus_to {
-            focus_query_field(ui.ctx(), egui::Id::unique("od-to"), &self.od_to);
-        }
-        ui.add_space(theme::GAP_XS);
-        // 日期 + 「模糊站名」同一行：放在输入框下面、车站筛选上面（竖屏与侧栏都一样）。
-        ui.horizontal(|ui| {
+                let picked = suggestion_keys(ui, "od_candidates_to", &self.od_suggestions);
+                if let Some(station) = &picked {
+                    self.od_to = station.clone();
+                }
+                let to = query_field(
+                    ui,
+                    "od-to",
+                    Some("od_candidates_to"),
+                    &mut self.od_to,
+                    "到达站",
+                    field_width,
+                );
+                self.take_focus(ui, FocusField::OdTo, &to);
+                if to.changed() || picked.is_some() {
+                    self.od_last = OdField::To;
+                    changed = true;
+                }
+                to_response = Some(to.clone());
+            });
+            ui.add_space(theme::GAP_S);
             date_picker(ui, &mut self.dates.od, "od_date", true);
             ui.add_space(theme::GAP_S);
             if ui
@@ -1874,6 +1880,9 @@ impl LltApp {
                 changed = true;
             }
         });
+        if focus_to {
+            focus_query_field(ui.ctx(), egui::Id::unique("od-to"), &self.od_to);
+        }
         if changed {
             self.refresh_od();
         }
@@ -1970,8 +1979,8 @@ impl LltApp {
                 ui.spacing_mut().button_padding = theme::chip_padding();
                 ui.spacing_mut().item_spacing.x = theme::GAP_XS;
                 ui.spacing_mut().item_spacing.y = 3.0;
-                // 出发、到达各占一行：「筛选」两个字省了，方向由 chip 前面的标签说明；
-                // 分成两行后每侧都能多放几个站名，不再混在一起换行。
+                // 出发、到达排进同一条可换行的流：宽屏一行铺得下就并排（两个筛选
+                // 各占一行会平白多出一行的高度），窄屏自动换行，行数跟以前差不多。
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = theme::GAP_XS;
                     ui.spacing_mut().item_spacing.y = 3.0;
@@ -1982,10 +1991,7 @@ impl LltApp {
                         &from_available,
                         &mut self.od_filter_from,
                     );
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = theme::GAP_XS;
-                    ui.spacing_mut().item_spacing.y = 3.0;
+                    ui.add_space(theme::GAP_M);
                     Self::filter_chips(
                         ui,
                         "到达",
@@ -2064,19 +2070,39 @@ impl LltApp {
                     )
                 })
         };
-        // 触摸屏的排序在底栏，表格上方不再占一行。
-        let sort_changed = !self.bottom_bar()
-            && row_count > 1
-            && sort_chips(ui, &mut self.od_sort, &OD_SORT_OPTIONS);
+        // 桌面端的「排序 + 计数」并排一行：宽了就横向铺开，窄到放不下时计数自动
+        // 换到下一行（跟以前一样两行）。触摸屏两者都在底栏，这里不画。
+        let running_count = running.len();
+        let counts = (!self.bottom_bar()).then(|| {
+            if self.od_truncated {
+                format!("仅显示前 {OD_RESULT_LIMIT} 趟直达")
+            } else if filtered.len() != self.od_results.len() {
+                format!(
+                    "{} 趟直达（共 {} 趟）",
+                    filtered.len(),
+                    self.od_results.len()
+                )
+            } else {
+                format!("{} 趟直达", filtered.len())
+            }
+        });
+        let mut sort_changed = false;
+        if let Some(count) = counts {
+            ui.horizontal_wrapped(|ui| {
+                if row_count > 1 {
+                    sort_changed = sort_chips(ui, &mut self.od_sort, &OD_SORT_OPTIONS);
+                    ui.add_space(theme::GAP_S);
+                }
+                counts_line(ui, Some(count), running_count, row_count - running_count);
+            });
+            ui.add_space(theme::GAP_XS);
+        }
         if sort_changed {
             sort_od(&mut running, self.od_sort);
             sort_od(&mut not_running, self.od_sort);
-        }
-        let rows: Vec<&OdResult> = running.iter().chain(not_running.iter()).copied().collect();
-        let running_count = running.len();
-        if sort_changed {
             self.table_cursor.reveal = true;
         }
+        let rows: Vec<&OdResult> = running.iter().chain(not_running.iter()).copied().collect();
         // 排序可能来自表格上方或底栏，任何时候都把光标挪到同一趟车上。
         if let Some((train, from, to)) = cursor_row
             && let Some(index) = rows.iter().position(|hit| {
@@ -2084,20 +2110,6 @@ impl LltApp {
             })
         {
             self.table_cursor.row = Some(index);
-        }
-        if !self.bottom_bar() {
-            // 触摸屏上这一行在底栏（`od_bar` 的计数），桌面仍留在表格上方。
-            let mut count = format!("{} 趟直达", filtered.len());
-            if self.od_truncated {
-                count = format!("仅显示前 {OD_RESULT_LIMIT} 趟直达");
-            } else if filtered.len() != self.od_results.len() {
-                count = format!(
-                    "{} 趟直达（共 {} 趟）",
-                    filtered.len(),
-                    self.od_results.len()
-                );
-            }
-            show_counts(ui, Some(count), running_count, rows.len() - running_count);
         }
         let clicked = Self::od_rows_table(
             ui,
@@ -7594,27 +7606,66 @@ fn route_cell(ui: &mut Ui, first: &str, last: &str) {
 
 /// 在合并后的列表上方显示两组数量；列表本身按“开行在前、不开行在后”排序。
 fn show_counts(ui: &mut Ui, prefix: Option<String>, running: usize, not_running: usize) {
-    let accent = theme::accent(ui);
-    let weak = theme::meta_color(ui);
     // 计数只有一行文字，用比控件更矮的行高，避免结果列表上方出现多余留白。
     ui.scope(|ui| {
         ui.spacing_mut().interact_size.y = 22.0;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 5.0;
-            if let Some(prefix) = prefix {
-                ui.label(meta(prefix));
-                ui.add_space(theme::GAP_XS);
-                ui.label(RichText::new("·").weak());
-                ui.add_space(theme::GAP_XS);
-            }
-            ui.label(RichText::new("●").size(10.0).color(accent));
-            ui.label(meta(format!("当日开行 {running} 趟")));
-            ui.add_space(theme::GAP_M);
-            ui.label(RichText::new("○").size(10.0).color(weak));
-            ui.label(meta(format!("当日不开行 {not_running} 趟")).weak());
-        });
+        ui.horizontal(|ui| counts_line(ui, prefix, running, not_running));
     });
     ui.add_space(theme::GAP_XS);
+}
+
+/// 计数那一行：`N 趟直达 · ● 当日开行 x 趟 ○ 当日不开行 y 趟`。
+///
+/// 单拎出来是因为它有时独占一行（触摸端的结果半页、车次 / 车站页），有时和排序
+/// 挤在同一行（桌面站站页）。
+///
+/// 拼成**一段富文本**而不是一串 `ui.label`：只有「一个控件」才能在
+/// `horizontal_wrapped` 里正确换行——一串 label 的宽度要在画完才知道，外层判定
+/// 放不下时它已经画出界，右边会被裁掉（窄窗里实测就是「○ 当日不…」缺一截）。
+fn counts_line(ui: &mut Ui, prefix: Option<String>, running: usize, not_running: usize) {
+    let accent = theme::accent(ui);
+    let weak = theme::meta_color(ui);
+    let text = theme::meta_color(ui);
+    let mut job = egui::text::LayoutJob::default();
+    let push = |job: &mut egui::text::LayoutJob, text: &str, color: egui::Color32, size: f32| {
+        job.append(
+            text,
+            0.0,
+            egui::TextFormat {
+                font_id: egui::FontId::proportional(size),
+                color,
+                ..Default::default()
+            },
+        );
+    };
+    let meta_size = theme::FONT_META;
+    if let Some(prefix) = prefix {
+        push(&mut job, &prefix, text, meta_size);
+        push(&mut job, "  ·  ", text, meta_size);
+    }
+    push(&mut job, "● ", accent, 10.0);
+    push(&mut job, &format!("当日开行 {running} 趟"), text, meta_size);
+    push(&mut job, "    ", text, meta_size);
+    push(&mut job, "○ ", weak, 10.0);
+    push(
+        &mut job,
+        &format!("当日不开行 {not_running} 趟"),
+        weak,
+        meta_size,
+    );
+    // 整行放得下就「不许内部折行」，让外层 `horizontal_wrapped` 把它整体挪到下一行
+    // （和排序 chip 挤一行时，窄窗才不会折成「○ 当日不 / 开行 32 趟」）；
+    // 连一整行都放不下（极窄）时才退回自动折行。
+    let text_width = ui
+        .ctx()
+        .fonts_mut(|fonts| fonts.layout_job(job.clone()))
+        .size()
+        .x;
+    let mut label = egui::Label::new(job).selectable(false);
+    if text_width <= ui.max_rect().width() {
+        label = label.wrap_mode(egui::TextWrapMode::Extend);
+    }
+    ui.add(label);
 }
 
 /// 底栏里的计数：`● 68 ○ 0`。两者之和就是总数，不再另写一遍「N 条」。
