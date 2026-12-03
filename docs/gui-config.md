@@ -99,7 +99,7 @@
   "station": { "query": "北京", "fuzzy": false },
   "od":      { "from": "北京", "to": "上海", "fuzzy": true },
   "detail":  { "via_stations_only": true },
-  "appearance": { "scale_percent": 100 },
+  "appearance": { "scale_percent": 100, "row_percent": 100 },
   "columns": {
     "od":      ["status", "code", "from", "depart", "arrive"],
     "train":   null,
@@ -122,8 +122,14 @@
 缺省或第一次启动是 `od`（站站，界面第一页）。
 
 `appearance.scale_percent` 是界面缩放百分比（80–160，缺省 100）：通过
-`egui::Context::set_zoom_factor` 让字号、按钮、行高与间距一起缩放，`Ctrl +` / `Ctrl -` /
+`egui::Context::set_zoom_factor` 让字号、按钮与间距一起缩放，`Ctrl +` / `Ctrl -` /
 `Ctrl 0` 改的也是同一个值，下一次落盘时写回这里；超出范围按 100% 处理。
+
+`appearance.row_percent` 是表格行高的百分比（90–180，缺省 100）：**只动行距不动字号**，
+结果是 `表格行高 × 界面缩放`，两个百分比相乘。它走 `theme::set_row_percent` 写一个进程级
+数值，由 `theme::list_row_height` / `detail_row_height`（以及它们的表头版本）乘上去；
+行高不会被压到贴字——低于「一行正文 + 2 点」时按这个下限算（桌面 28 × 90% = 25.2 仍在
+下限之上，所以 90% 是实打实的 90%）。超出范围按 100% 处理。
 
 兼容规则：
 

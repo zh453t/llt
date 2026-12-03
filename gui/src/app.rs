@@ -227,6 +227,8 @@ pub struct LltApp {
     theme: config::ThemeChoice,
     /// 界面缩放（1.0 = 100%）：字号、按钮、间距一起放大。
     ui_scale: f32,
+    /// 表格行高百分比（90–180），和 `ui_scale` 相乘：行高 = 基准 × 百分比 × 缩放。
+    row_percent: u16,
     /// 刚调用过 `set_zoom_factor`、等 egui 在帧末生效的目标值。
     pending_zoom: Option<f32>,
     /// 三个查询页各自的查询日期（互不影响，各自落盘）。
@@ -360,6 +362,9 @@ impl LltApp {
         // 界面缩放：字号与控件尺寸一起缩放（Ctrl +/-/0 也是同一套）。
         let ui_scale = settings.appearance.scale();
         cc.egui_ctx.set_zoom_factor(ui_scale);
+        // 表格行高：只动行距，字号与控件不跟（缩放已经在上面乘进 egui 了）。
+        let row_percent = settings.appearance.row_percent();
+        theme::set_row_percent(row_percent);
         let data_page = crate::data::DataPage::new(platform.dirs.clone(), platform.files.clone());
         let mut app = Self {
             db: None,
@@ -373,6 +378,7 @@ impl LltApp {
             tab: settings.ui.tab,
             theme: settings.ui.theme,
             ui_scale,
+            row_percent,
             pending_zoom: Some(ui_scale),
             dates: Dates {
                 od: startup_date(settings.od.date),
@@ -679,6 +685,7 @@ impl LltApp {
             },
             appearance: config::AppearanceSettings {
                 scale_percent: (self.ui_scale * 100.0).round().clamp(80.0, 160.0) as u16,
+                row_percent: self.row_percent,
             },
             columns: config::ColumnSettings {
                 od: self
@@ -3678,7 +3685,7 @@ impl LltApp {
         ctx.set_zoom_factor(scale);
     }
 
-    /// 「外观」小节：界面缩放（字号、按钮、间距一起变）。
+    /// 「外观」小节：界面缩放（字号、按钮、间距一起变）与表格行高（只动行距）。
     fn appearance_settings_ui(&mut self, ui: &mut Ui) {
         ui.label(
             RichText::new("外观")
@@ -3686,33 +3693,29 @@ impl LltApp {
                 .family(fonts::bold_family()),
         );
         ui.add_space(theme::GAP_XS);
-        ui.horizontal(|ui| {
-            setting_label_cell(ui, "界面缩放", theme::SETTING_LABEL_WIDTH);
-            // 用 − / + 而不是滑杆：egui 的滑杆没有键盘步进，鼠标拖动在远程桌面 /
-            // 触摸屏上也不稳；按钮可点、可 Tab 聚焦、可回车，步长 5%。
-            if ui
-                .add_enabled(self.ui_scale > 0.8, egui::Button::new("−"))
-                .clicked()
-            {
-                self.set_ui_scale(ui.ctx(), self.ui_scale - 0.05);
-            }
-            ui.add_sized(
-                [52.0, theme::control_height()],
-                egui::Label::new(
-                    RichText::new(format!("{}%", (self.ui_scale * 100.0).round() as i32)).strong(),
-                ),
-            );
-            if ui
-                .add_enabled(self.ui_scale < 1.6, egui::Button::new("+"))
-                .clicked()
-            {
-                self.set_ui_scale(ui.ctx(), self.ui_scale + 0.05);
-            }
-            if ui.button(meta("重置")).clicked() {
-                self.set_ui_scale(ui.ctx(), 1.0);
-            }
-        });
+        let label_width = theme::SETTING_LABEL_WIDTH_WIDE;
+        let scale = (self.ui_scale * 100.0).round() as u16;
+        if let Some(percent) = percent_setting_row(ui, "界面缩放", label_width, scale, 80, 160)
+        {
+            self.set_ui_scale(ui.ctx(), f32::from(percent) / 100.0);
+        }
         ui.label(meta("字号、按钮和间距一起缩放；Ctrl + / Ctrl - / Ctrl 0 也能调。").weak());
+        if let Some(percent) = percent_setting_row(
+            ui,
+            "表格行高（相对）",
+            label_width,
+            self.row_percent,
+            90,
+            180,
+        ) {
+            self.set_row_percent(percent);
+        }
+    }
+
+    /// 设置表格行高百分比（90–180）；行高下一帧直接跟上，不用等 egui 应用什么。
+    fn set_row_percent(&mut self, percent: u16) {
+        theme::set_row_percent(percent);
+        self.row_percent = theme::row_percent();
     }
 
     fn query_settings_ui(&mut self, ui: &mut Ui) {
@@ -4109,13 +4112,56 @@ fn setting_label(text: impl Into<String>) -> RichText {
 /// 设置页「标签 + 控件」一行里的标签格：固定宽度，右一列的控件才能对得齐。
 fn setting_label_cell(ui: &mut Ui, text: &str, width: f32) {
     let height = ui.spacing().interact_size.y;
-    ui.allocate_ui_with_layout(
-        egui::vec2(width, height),
-        Layout::left_to_right(Align::Center),
-        |ui| {
-            ui.label(setting_label(text));
-        },
+    // 先把这一格按固定宽度占下来（光标按它推进），再在格子左侧把字画出来。
+    // 不能写成 `allocate_ui_with_layout(... left_to_right ...)`：那种子 Ui 只占内容
+    // 宽度，「界面缩放」和「表格行高（相对）」就会因为标签字数不同而左右错开；
+    // 而占位之后再用 `scope_builder` 画，又会把光标退回内容宽度。
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    let mut label_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::left_to_right(Align::Center)),
     );
+    label_ui.add(egui::Label::new(setting_label(text)).truncate());
+}
+
+/// 设置页里「标签 + − 百分比 + + + 重置」一行；返回用户改后的百分比。
+///
+/// 用 − / + 而不是滑杆：egui 的滑杆没有键盘步进，鼠标拖动在远程桌面 / 触摸屏上
+/// 也不稳；按钮可点、可 Tab 聚焦、可回车。步长固定 5%，到边界自动置灰。
+fn percent_setting_row(
+    ui: &mut Ui,
+    label: &str,
+    label_width: f32,
+    value: u16,
+    min: u16,
+    max: u16,
+) -> Option<u16> {
+    const STEP: u16 = 5;
+    let mut changed = None;
+    ui.horizontal(|ui| {
+        setting_label_cell(ui, label, label_width);
+        if ui
+            .add_enabled(value > min, egui::Button::new("−"))
+            .clicked()
+        {
+            changed = Some(value.saturating_sub(STEP).max(min));
+        }
+        ui.add_sized(
+            [52.0, theme::control_height()],
+            egui::Label::new(RichText::new(format!("{value}%")).strong()),
+        );
+        if ui
+            .add_enabled(value < max, egui::Button::new("+"))
+            .clicked()
+        {
+            changed = Some((value + STEP).min(max));
+        }
+        if ui.button(meta("重置")).clicked() {
+            changed = Some(100);
+        }
+    });
+    changed
 }
 
 /// 真粗体：`RichText::strong()` 只改颜色，真正加粗要指定字体族。

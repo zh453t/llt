@@ -67,19 +67,27 @@ pub struct UiSettings {
     pub theme: ThemeChoice,
 }
 
-/// 外观：目前只有一档「界面缩放」，字号、按钮与间距一起缩放。
+/// 外观：一档「界面缩放」，再加一档「表格行高」。
 ///
 /// 用整数百分比而不是 f32：配置结构体保持 `Eq`，手改文件也直观。
+/// 两个百分比是相乘关系：最终高度 = 基准 × 行高% × 缩放%。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppearanceSettings {
     /// 100 = 默认；允许 80–160，超出范围按 100 处理。
     pub scale_percent: u16,
+    /// 表格行高，100 = 默认；允许 90–180，超出范围按 100 处理。
+    ///
+    /// 只动行距不动字号，且不会矮到压字（见 `theme::row_height` 的下限）。
+    pub row_percent: u16,
 }
 
 impl Default for AppearanceSettings {
     fn default() -> Self {
-        Self { scale_percent: 100 }
+        Self {
+            scale_percent: 100,
+            row_percent: 100,
+        }
     }
 }
 
@@ -90,6 +98,15 @@ impl AppearanceSettings {
             f32::from(self.scale_percent) / 100.0
         } else {
             1.0
+        }
+    }
+
+    /// 表格行高的百分比（90–180，坏值回到 100）。
+    pub fn row_percent(&self) -> u16 {
+        if (90..=180).contains(&self.row_percent) {
+            self.row_percent
+        } else {
+            100
         }
     }
 }
@@ -341,7 +358,10 @@ mod tests {
     fn sample() -> Settings {
         Settings {
             version: CONFIG_VERSION,
-            appearance: AppearanceSettings { scale_percent: 125 },
+            appearance: AppearanceSettings {
+                scale_percent: 125,
+                row_percent: 120,
+            },
             ui: UiSettings {
                 tab: Tab::Station,
                 theme: ThemeChoice::Dark,
@@ -519,6 +539,21 @@ mod tests {
         assert_eq!(appearance.scale(), 1.0);
         appearance.scale_percent = 500;
         assert_eq!(appearance.scale(), 1.0);
+    }
+
+    #[test]
+    fn appearance_row_percent_keeps_its_range() {
+        let mut appearance = AppearanceSettings::default();
+        assert_eq!(appearance.row_percent(), 100);
+        appearance.row_percent = 90;
+        assert_eq!(appearance.row_percent(), 90);
+        appearance.row_percent = 180;
+        assert_eq!(appearance.row_percent(), 180);
+        // 超出范围按 100：宁可回到默认，也不要一个看不清的行高。
+        for bad in [0, 89, 181, 1000] {
+            appearance.row_percent = bad;
+            assert_eq!(appearance.row_percent(), 100);
+        }
     }
 
     #[test]

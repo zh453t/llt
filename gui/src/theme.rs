@@ -102,18 +102,23 @@ pub fn bar_height() -> f32 {
 
 /// 查询结果列表行高。
 pub fn list_row_height() -> f32 {
-    match pointer() {
+    let base = match pointer() {
         Pointer::Mouse => LIST_ROW_HEIGHT_MOUSE,
         Pointer::Touch => LIST_ROW_HEIGHT_TOUCH,
-    }
+    };
+    row_height(base, row_percent())
 }
 
 /// 列表表头高度。
+///
+/// 跟行高一起乘同一个百分比：表头不跟就会「表头比行还高」，
+/// 而且 `table_resize_handles` 是拿 `第一行上沿 - 表头高度` 反推分隔线基准的。
 pub fn list_header_height() -> f32 {
-    match pointer() {
+    let base = match pointer() {
         Pointer::Mouse => LIST_HEADER_HEIGHT_MOUSE,
         Pointer::Touch => LIST_HEADER_HEIGHT_TOUCH,
-    }
+    };
+    row_height(base, row_percent())
 }
 
 /// 设置页「表格列」清单的行高：触摸时按手指放宽。
@@ -174,12 +179,53 @@ pub fn chip_padding() -> Vec2 {
     }
 }
 
+/// 正文一行在我们这套字体下的高度（15 点的字实测 21.59）。
+///
+/// 只用来给「表格行高」设下限：行可以更紧，但不能紧到把字压掉。
+const BODY_LINE_HEIGHT: f32 = 21.6;
+/// 表格行的最小上下留白：再紧字就贴边了（90% 时还有 2.7 点可用）。
+const MIN_ROW_PAD: f32 = 2.0;
+
+/// 用户设的表格行高百分比（90–180），由 [`set_row_percent`] 写入。
+///
+/// 跟 [`POINTER`] 一样是进程级状态：尺寸访问函数都是无参的自由函数，
+/// 几十个调用点不可能逐个传配置。界面缩放（`set_zoom_factor`）是在这之上
+/// 再乘一次，两者互不干涉。
+static ROW_PERCENT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(100);
+
+/// 设置表格行高的百分比（90–180，越界按 100）。
+pub fn set_row_percent(percent: u16) {
+    use std::sync::atomic::Ordering;
+    let percent = if (90..=180).contains(&percent) {
+        percent
+    } else {
+        100
+    };
+    ROW_PERCENT.store(u32::from(percent), Ordering::Relaxed);
+}
+
+/// 当前表格行高百分比；没设置过（例如单元测试）时是 100。
+pub fn row_percent() -> u16 {
+    use std::sync::atomic::Ordering;
+    ROW_PERCENT.load(Ordering::Relaxed).clamp(90, 180) as u16
+}
+
+/// 按用户百分比算表格行高，并保证不矮到压字。
+///
+/// `base` 是该表在鼠标 / 触摸下的默认行高，`percent` 见 [`row_percent`]。
+/// 下限是「一行正文 + [`MIN_ROW_PAD`]」：低于这个就宁愿不降，也不让 15 点正文贴边。
+pub fn row_height(base: f32, percent: u16) -> f32 {
+    let scaled = base * f32::from(percent) / 100.0;
+    scaled.max(BODY_LINE_HEIGHT + MIN_ROW_PAD)
+}
+
 /// 详情里的停站表 / 经由表行高。
 pub fn detail_row_height() -> f32 {
-    match pointer() {
+    let base = match pointer() {
         Pointer::Mouse => DETAIL_ROW_HEIGHT_MOUSE,
         Pointer::Touch => DETAIL_ROW_HEIGHT_TOUCH,
-    }
+    };
+    row_height(base, row_percent())
 }
 
 /// 换行行里「标记那一行」的高度（下限）：一行 [`FONT_META`] 文字加一点上下余量。
@@ -190,12 +236,13 @@ pub fn detail_marker_line_height() -> f32 {
     FONT_META * 1.5 + GAP_XS * 0.5
 }
 
-/// 详情表格表头高度。
+/// 详情表格表头高度（跟行高一起乘同一个百分比，理由同 [`list_header_height`]）。
 pub fn detail_header_height() -> f32 {
-    match pointer() {
+    let base = match pointer() {
         Pointer::Mouse => DETAIL_HEADER_HEIGHT_MOUSE,
         Pointer::Touch => DETAIL_HEADER_HEIGHT_TOUCH,
-    }
+    };
+    row_height(base, row_percent())
 }
 
 /// 开行计划日历的格子边长（下限）。
@@ -283,6 +330,12 @@ pub const CELL_PAD_X: f32 = 4.0;
 /// 按最长的标签（「模糊查询」四个汉字，正文 15 点）量出来的：宽了浪费，
 /// 窄了 4 个字的标签会被挤成省略号。两行共用同一个宽度才能上下对齐。
 pub const SETTING_LABEL_WIDTH: f32 = 68.0;
+
+/// 「外观」小节的标签列：要放下「表格行高（相对）」这种带括号的八字符标签。
+///
+/// 只给这一小节用——其它地方沿用 [`SETTING_LABEL_WIDTH`]，否则数据页那些
+/// 很长的路径列会被挤掉一截。
+pub const SETTING_LABEL_WIDTH_WIDE: f32 = 122.0;
 
 /// 「数据」页里「标签 + 值」那一列的标签宽度（数据 / 结构 / 构建于 / 大小 / 位置）。
 ///
@@ -572,4 +625,28 @@ fn dark_visuals() -> egui::Visuals {
         line_strong,
     });
     visuals
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn row_height_scales_but_keeps_text_inside() {
+        // 100% 就是基准值，不多不少。
+        assert_eq!(row_height(28.0, 100), 28.0);
+        assert_eq!(row_height(30.0, 100), 30.0);
+        // 放大按比例。
+        assert!((row_height(30.0, 150) - 45.0).abs() < 0.001);
+        assert!((row_height(28.0, 180) - 50.4).abs() < 0.001);
+        // 缩小仍按比例，只要不矮到贴字：90% 在三张表上都还裁得下。
+        assert!((row_height(28.0, 90) - 25.2).abs() < 0.001);
+        assert!((row_height(30.0, 90) - 27.0).abs() < 0.001);
+        // 再往下就被抬到「一行正文 + 最小留白」。
+        let tiny = row_height(28.0, 50);
+        assert!(
+            (tiny - (BODY_LINE_HEIGHT + MIN_ROW_PAD)).abs() < 0.001,
+            "{tiny}"
+        );
+    }
 }
