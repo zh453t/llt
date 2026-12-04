@@ -6263,12 +6263,18 @@ fn column_page<C: Copy + PartialEq + Send + Sync + 'static + ColumnGroup>(
         .stroke(visual.widgets.noninteractive.bg_stroke)
         .corner_radius(egui::CornerRadius::same(10))
         .inner_margin(12);
+    // 与经由页同一个坑：`Area` 按 id 记住上一帧的尺寸，横屏开过再转回竖屏会沿用
+    // 横屏那份宽度（比屏还宽，控件直接看不见），而且关掉重开还是同一个 id，一直错下去。
+    // 所以把算出来的页面尺寸编进 id，并顺手把内容宽度钉死在 `inner.x`，
+    // 让每份状态报回去的尺寸就是这一屏算出来的尺寸。
+    let size_key = (page.x.round() as i32, page.y.round() as i32);
     let mut close = false;
-    let _ = egui::Modal::new(egui::Id::unique(("llt-columns-page", salt)))
+    let _ = egui::Modal::new(egui::Id::unique(("llt-columns-page", salt, size_key)))
         .frame(frame)
         .backdrop_color(egui::Color32::from_black_alpha(140))
         .show(ctx, |ui| {
-            ui.set_min_size(inner);
+            ui.set_width(inner.x);
+            ui.set_min_height(inner.y);
             ui.horizontal(|ui| {
                 ui.label(bold(format!("表格列 · {title}")).size(theme::FONT_SECTION));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
