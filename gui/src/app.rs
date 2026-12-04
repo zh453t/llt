@@ -256,6 +256,9 @@ pub struct LltApp {
     /// 结果表按实际出发站/到达站筛选。
     od_filter_from: Option<String>,
     od_filter_to: Option<String>,
+    /// 触摸屏上「出发 / 到达」两组筛选是否展开：默认收成一行摘要（见 `od_ui`）。
+    /// 只在本次查询里有效，换查询 / 换日期 / 清除筛选都收起。
+    od_filter_open: bool,
     od_last: OdField,
     od_missing: Option<OdField>,
     od_suggestions: Vec<String>,
@@ -420,6 +423,7 @@ impl LltApp {
             online_fares: settings.od.online_fares,
             od_filter_from: None,
             od_filter_to: None,
+            od_filter_open: false,
             od_last: OdField::From,
             od_missing: None,
             od_suggestions: Vec::new(),
@@ -919,6 +923,7 @@ impl LltApp {
         self.od_suggestions.clear();
         self.od_filter_from = None;
         self.od_filter_to = None;
+        self.od_filter_open = false;
 
         let from = normalize_station(&self.od_from);
         let to = normalize_station(&self.od_to);
@@ -2031,6 +2036,12 @@ impl LltApp {
 
         if from_options.len() > 1 || to_options.len() > 1 {
             let had_filter = self.od_filter_from.is_some() || self.od_filter_to.is_some();
+            // 触摸屏上两组 chips 合起来能铺四行（北京 → 天津 + 模糊就是 4 行 ≈ 屏高
+            // 的六分之一），把结果表挤得只剩六七行；默认收成一行摘要，点摘要才展开
+            // 完整 chips。展开后不再多占一行（「收起」跟在 chips 末尾），桌面一行铺得
+            // 下，保持原样，少一次点击。
+            let foldable = self.bottom_bar();
+            let collapsed = foldable && !self.od_filter_open;
             ui.add_space(theme::GAP_XS);
             // 这一块是「筛子」，不是主操作：整块压矮一档，别把表格挤下去。
             ui.scope(|ui| {
@@ -2038,34 +2049,64 @@ impl LltApp {
                 ui.spacing_mut().button_padding = theme::chip_padding();
                 ui.spacing_mut().item_spacing.x = theme::GAP_XS;
                 ui.spacing_mut().item_spacing.y = 3.0;
-                // 出发、到达排进同一条可换行的流：宽屏一行铺得下就并排（两个筛选
-                // 各占一行会平白多出一行的高度），窄屏自动换行，行数跟以前差不多。
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = theme::GAP_XS;
-                    ui.spacing_mut().item_spacing.y = 3.0;
-                    Self::filter_chips(
-                        ui,
-                        "出发",
-                        &from_options,
-                        &from_available,
-                        &mut self.od_filter_from,
-                    );
-                    ui.add_space(theme::GAP_M);
-                    Self::filter_chips(
-                        ui,
-                        "到达",
-                        &to_options,
-                        &to_available,
-                        &mut self.od_filter_to,
-                    );
-                    if had_filter {
-                        ui.add_space(theme::GAP_S);
-                        if ui.add(egui::Button::new(meta("清除筛选"))).clicked() {
+                if collapsed {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = theme::GAP_S;
+                        ui.spacing_mut().item_spacing.y = 3.0;
+                        for (label, picked) in [
+                            ("出发", self.od_filter_from.as_deref()),
+                            ("到达", self.od_filter_to.as_deref()),
+                        ] {
+                            let text = format!("{label}：{}", picked.unwrap_or("全部"));
+                            let response = ui.add(egui::Button::new(
+                                RichText::new(text).size(theme::FONT_META),
+                            ));
+                            if response.clicked() {
+                                self.od_filter_open = true;
+                            }
+                        }
+                        if had_filter && ui.add(egui::Button::new(meta("清除筛选"))).clicked() {
                             self.od_filter_from = None;
                             self.od_filter_to = None;
                         }
-                    }
-                });
+                    });
+                } else {
+                    // 出发、到达排进同一条可换行的流：宽屏一行铺得下就并排（两个筛选
+                    // 各占一行会平白多出一行的高度），窄屏自动换行，行数跟以前差不多。
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+                        ui.spacing_mut().item_spacing.y = 3.0;
+                        Self::filter_chips(
+                            ui,
+                            "出发",
+                            &from_options,
+                            &from_available,
+                            &mut self.od_filter_from,
+                        );
+                        ui.add_space(theme::GAP_M);
+                        Self::filter_chips(
+                            ui,
+                            "到达",
+                            &to_options,
+                            &to_available,
+                            &mut self.od_filter_to,
+                        );
+                        if had_filter {
+                            ui.add_space(theme::GAP_S);
+                            if ui.add(egui::Button::new(meta("清除筛选"))).clicked() {
+                                self.od_filter_from = None;
+                                self.od_filter_to = None;
+                                self.od_filter_open = false;
+                            }
+                        }
+                        if foldable {
+                            ui.add_space(theme::GAP_S);
+                            if ui.add(egui::Button::new(meta("收起"))).clicked() {
+                                self.od_filter_open = false;
+                            }
+                        }
+                    });
+                }
             });
         }
 
