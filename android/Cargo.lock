@@ -2014,6 +2014,7 @@ dependencies = [
  "jiff",
  "lltdata",
  "lltdb",
+ "lltnet",
  "rusqlite",
  "serde",
  "serde_json",
@@ -2050,6 +2051,15 @@ version = "0.1.0"
 dependencies = [
  "jiff",
  "rusqlite",
+]
+
+[[package]]
+name = "lltnet"
+version = "0.1.0"
+dependencies = [
+ "jiff",
+ "serde_json",
+ "ureq",
 ]
 
 [[package]]
