@@ -315,6 +315,14 @@ pub const OD_TOUCH_SCROLL_WIDTH: f32 = 640.0;
 pub const LANDSCAPE_MAX_HEIGHT: f32 = 520.0;
 pub const LANDSCAPE_MIN_WIDTH: f32 = 640.0;
 
+/// 横屏最左边那条竖排入口窄栏的宽度（展开 / 折叠都在）。
+///
+/// 里面只有两个汉字的按钮（站站 / 车次 / 车站 / 设置 / 展开）：[`FONT_BODY`] 的汉字
+/// 约 15×2 = 30 点宽，加上左右各 [`GAP_XS`] 的按钮内边距（窄栏里把 `button_padding.x`
+/// 收到这个值）与两侧 [`PANEL_MARGIN_X`] 的面板内边距，72 点刚好把按钮撑到 48 点宽：
+/// 手指仍然点得中，又只占 851×393 横屏的 8%。
+pub const LANDSCAPE_RAIL_WIDTH: f32 = 72.0;
+
 /// 常用间距，全部取 4 的倍数。
 pub const GAP_XS: f32 = 4.0;
 pub const GAP_S: f32 = 8.0;

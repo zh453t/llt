@@ -194,6 +194,12 @@
 - **宽度阈值集中**在 `theme`：`WIDE_MIN_WIDTH`、`STACKED_DETAIL_MAX_WIDTH`、
   `INLINE_DATE_MIN_WIDTH`、`TRAIN_COLUMNS_MIN_WIDTH`、`STATION_COLUMNS_MIN_WIDTH`、
   `OD_COLUMNS_MIN_WIDTH`。新增响应式列时从这里取，不要写字面量。
+- **横屏（触摸、高 < 520、宽 ≥ 640）的入口是竖排窄栏**（`landscape_rail`）：站站 / 车次 /
+  车站 / 设置竖着排，宽度 `theme::LANDSCAPE_RAIL_WIDTH`（72 点），**不要再把入口横铺成一行**——
+  那是 43 点 `bar_height` 加一条分隔线，横屏最紧的正是高度。控件列底部那行的「折叠」只收起
+  控件列（`landscape_collapsed`，会话状态、不落盘），窄栏底部这时换成「展开」；折叠时
+  站站 / 车次 / 车站的空状态由结果区自己说（`od_results_ui` 里区分「没查过」和「筛选筛空」），
+  控件列不再重复画。
 
 ## 修改约束
 

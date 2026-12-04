@@ -282,6 +282,11 @@ pub struct LltApp {
     extras: TrainExtras,
     /// 经由列表是否只看车站（记住用户选择，切换车次时不重置）。
     via_stations_only: bool,
+    /// 横屏（矮而宽）时左栏是否折叠成一条竖排标签窄栏。
+    ///
+    /// 折叠后左栏只剩四个入口 + 「展开」，控件、动作行、版本 / 主题全部收起，
+    /// 宽度还给结果表。只在本次会话里有效，不落盘（和 `via_side_open` 一样）。
+    landscape_collapsed: bool,
     /// 窄屏时经由改成独立页面弹出，这里记录页面是否打开。
     via_page_open: bool,
     /// 打开经由页时的窗口尺寸；尺寸变化时关掉页面，避免模态停在旧位置。
@@ -439,6 +444,7 @@ impl LltApp {
             detail: None,
             extras: TrainExtras::default(),
             via_stations_only: settings.detail.via_stations_only,
+            landscape_collapsed: false,
             via_page_open: false,
             via_page_size: None,
             via_side_open: false,
@@ -1223,6 +1229,59 @@ impl LltApp {
         }
     }
 
+    /// 横屏左栏那条竖排入口窄栏：站站 / 车次 / 车站 / 设置，折叠时再加一条「展开」。
+    ///
+    /// 入口横着铺成一行要吃掉一整行高度（[`theme::bar_height`] 43 点 + 分隔线，
+    /// 约横屏高度的七分之一），竖排就一点高度也不占：展开只是多出一列控件，
+    /// 折叠则把那列收起来、宽度全还给结果表——窄栏 [`theme::LANDSCAPE_RAIL_WIDTH`]
+    /// 把 851×393 横屏里的结果表从约 450 点拉到 780 点（六列不再被挤）。
+    /// 文字都只有两个汉字，窄栏里正好排开。
+    fn landscape_rail(&mut self, ui: &mut Ui) {
+        let tabs = [
+            (Tab::Od, "站站"),
+            (Tab::Train, "车次"),
+            (Tab::Station, "车站"),
+            (Tab::Data, "设置"),
+        ];
+        let entered = self.tab;
+        let height = theme::bar_height();
+        let width = ui.available_width();
+        // 窄栏里的按钮只有两个字，左右内边距收到最小，宽度全给可点区域。
+        ui.spacing_mut().button_padding.x = theme::GAP_XS;
+        // 四个入口贴在一起（同底栏那一整块）；折叠时下面再加一条「展开」，用细线分开。
+        ui.spacing_mut().item_spacing.y = 2.0;
+        for (tab, label) in tabs {
+            let button = egui::Button::selectable(
+                self.tab == tab,
+                RichText::new(label).size(theme::FONT_BODY),
+            );
+            if ui.add_sized([width, height], button).clicked() {
+                // 折叠着的时候输入框不在画面上：别把焦点预存给看不见的控件，
+                // 否则展开的那一帧会顺势把软键盘弹出来。
+                let focus_input = !self.landscape_collapsed;
+                self.switch_tab(tab, focus_input);
+            }
+        }
+        if self.tab != entered && self.tab == Tab::Data {
+            // 进数据页时重读一次：库可能刚被命令行或别的进程换掉。
+            self.data.refresh(&self.db_path);
+        }
+        // 设置页没有可展开的控件（那一页自己有版本与深浅色）：不画「展开」。
+        if !self.landscape_collapsed || self.tab == Tab::Data {
+            return;
+        }
+        ui.add_space(theme::GAP_S);
+        ui.separator();
+        ui.add_space(theme::GAP_S);
+        if ui
+            .add_sized([width, height], egui::Button::new(meta("展开")))
+            .on_hover_text("展开左栏，显示查询控件")
+            .clicked()
+        {
+            self.landscape_collapsed = false;
+        }
+    }
+
     /// 浅色 / 深色切换。
     /// 切换深浅色并记住选择（头部按钮与设置页共用同一个入口）。
     fn set_theme(&mut self, ctx: &egui::Context, choice: config::ThemeChoice) {
@@ -1995,7 +2054,9 @@ impl LltApp {
         }
 
         if self.od_results.is_empty() {
-            if self.od_message.is_none() {
+            // 横屏的控件列不重复写空状态：右边结果区已经写着同一句话（那个区域
+            // 折叠后就是整块结果区，所以它必须自己说清楚）。
+            if part == TabPart::Stacked && self.od_message.is_none() {
                 empty_state(ui, "站站", "输入出发站和到达站，查询可直达的列车。");
             }
             return;
@@ -2132,11 +2193,21 @@ impl LltApp {
             .collect();
         if filtered.is_empty() {
             ui.add_space(theme::GAP_XS);
-            empty_state(
-                ui,
-                "当前筛选没有车次",
-                "调整出发站/到达站筛选，或清除筛选。",
-            );
+            // 横屏右栏（折叠后就是整块结果区）只有这半边：没查过时说「输入…」；
+            // 查过但没直达 / 站名没解析出来时把左边那句 `od_message` 再摆一次
+            // （折叠后左栏整块收起，提示不能只画在看不见的地方）；
+            // 真的被筛选筛空时才说「当前筛选没有车次」。
+            match self.od_message.as_deref() {
+                Some(message) => empty_state(ui, "站站", message),
+                None if self.od_results.is_empty() => {
+                    empty_state(ui, "站站", "输入出发站和到达站，查询可直达的列车。")
+                }
+                None => empty_state(
+                    ui,
+                    "当前筛选没有车次",
+                    "调整出发站/到达站筛选，或清除筛选。",
+                ),
+            }
             return;
         }
 
@@ -3106,49 +3177,65 @@ impl LltApp {
         }
         set_side_panels_width(ui, side_panels);
 
-        // 横屏：改成左右两栏——左栏标签 + 控件 + 动作，右栏只放结果表。
+        // 横屏：改成左右三栏——竖排入口窄栏 + 控件列 + 结果表。
         if landscape && !touch_page {
-            // 0.44 是量出来的：站站那行要「模糊 + 两个 96 点的框 + ⇌ + 间距」≈ 312 点，
-            // 侧栏内容宽（扣掉左右各 12 点留白）得比它再宽一点才不会换行。
-            let side_width = (ui.available_width() * 0.44).clamp(312.0, 400.0);
-            egui::Panel::left("query_side")
+            // 入口横着铺成一行要吃掉一整行（43 点 + 分隔线 = 横屏高度的七分之一），
+            // 所以这里跟折叠后一样竖排：入口常驻，折叠只收起右边的控件列。
+            egui::Panel::left("query_rail")
                 .resizable(false)
-                .exact_size(side_width)
+                .exact_size(theme::LANDSCAPE_RAIL_WIDTH)
                 .frame(theme::panel_frame(ui))
-                .show(ui, |ui| {
-                    // 底部：版本 + 主题（头部在横屏隐藏了，这里补上）+ 动作行。
-                    egui::Panel::bottom("side_actions")
-                        .frame(egui::Frame::NONE)
-                        .show(ui, |ui| {
-                            ui.add_space(theme::GAP_XS);
-                            ui.separator();
-                            ui.horizontal(|ui| {
-                                if let Some(version) = self.data_version {
-                                    ui.label(
-                                        theme::mono(format!("数据 {}", date_ymd(version))).weak(),
-                                    )
-                                    .on_hover_text("数据包版本（库内 meta.data_version）");
-                                }
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    self.theme_button(ui);
+                .show(ui, |ui| self.landscape_rail(ui));
+            // 设置页没有查询控件，不占那一列（页内自己就写着数据版本与深浅色）。
+            if !self.landscape_collapsed && self.tab != Tab::Data {
+                // 0.44 是量出来的：站站那行要「模糊 + 两个 96 点的框 + ⇌ + 间距」≈ 312 点，
+                // 侧栏内容宽（扣掉左右各 12 点留白）得比它再宽一点才不会换行。
+                let side_width = (ui.available_width() * 0.44).clamp(312.0, 400.0);
+                egui::Panel::left("query_side")
+                    .resizable(false)
+                    .exact_size(side_width)
+                    .frame(theme::panel_frame(ui))
+                    .show(ui, |ui| {
+                        // 底部：版本 + 主题（头部在横屏隐藏了，这里补上）+ 折叠 + 动作行。
+                        egui::Panel::bottom("side_actions")
+                            .frame(egui::Frame::NONE)
+                            .show(ui, |ui| {
+                                ui.add_space(theme::GAP_XS);
+                                ui.separator();
+                                ui.horizontal(|ui| {
+                                    if let Some(version) = self.data_version {
+                                        ui.label(
+                                            theme::mono(format!("数据 {}", date_ymd(version)))
+                                                .weak(),
+                                        )
+                                        .on_hover_text("数据包版本（库内 meta.data_version）");
+                                    }
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        // 右到左：先放的在最右，所以「折叠」落在浅色右边、
+                                        // 紧贴它要折叠的那一栏。
+                                        if ui
+                                            .add(egui::Button::new(meta("折叠")))
+                                            .on_hover_text("收起左栏，只留标签页入口")
+                                            .clicked()
+                                        {
+                                            self.landscape_collapsed = true;
+                                        }
+                                        self.theme_button(ui);
+                                    });
                                 });
+                                if self.action_bar_needed() {
+                                    self.action_bar(ui);
+                                }
                             });
-                            if self.action_bar_needed() {
-                                self.action_bar(ui);
-                            }
-                        });
-                    egui::ScrollArea::vertical()
-                        .id_salt("side_controls")
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            self.tab_bar_segments(ui);
-                            ui.add_space(theme::GAP_XS);
-                            ui.separator();
-                            ui.add_space(theme::GAP_XS);
-                            self.notice_banner(ui);
-                            self.tab_ui(ui, TabPart::Controls);
-                        });
-                });
+                        egui::ScrollArea::vertical()
+                            .id_salt("side_controls")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                self.notice_banner(ui);
+                                self.tab_ui(ui, TabPart::Controls);
+                            });
+                    });
+            }
             egui::CentralPanel::default()
                 .frame(theme::panel_frame(ui))
                 .show(ui, |ui| self.tab_ui(ui, TabPart::Results));
