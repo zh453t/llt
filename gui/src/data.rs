@@ -455,23 +455,7 @@ impl DataPage {
                 }
             }
         }
-
-        if let Some(remote) = &self.remote {
-            ui.add_space(theme::GAP_XS);
-            let text = match remote {
-                Ok(remote) => {
-                    let version = remote.data_version.as_deref().unwrap_or("未知");
-                    let decision = lltdata::decide(self.local.as_ref(), Some(remote), self.force);
-                    match decision {
-                        Decision::UpToDate => format!("线上数据 {version} · 已是最新"),
-                        Decision::Rebuild(reason) => format!("线上数据 {version} · {reason}"),
-                        Decision::LocalNewer => format!("线上数据 {version} · 本地更新"),
-                    }
-                }
-                Err(err) => format!("线上版本获取失败：{err}"),
-            };
-            ui.label(meta(text));
-        }
+        // 线上版本那行归「更新」小节（[`Self::remote_ui`]）：同一个结论只在页面里出现一次。
     }
 
     fn task_ui(&mut self, ui: &mut Ui, db_path: &Path, outcome: &mut DataOutcome) {
@@ -542,6 +526,35 @@ impl DataPage {
                 ui.visuals().error_fg_color
             };
             ui.label(meta(notice.text.as_str()).color(color));
+        }
+
+        self.remote_ui(ui);
+    }
+
+    /// 「线上数据 20261212 · 已是最新」那一行：归「更新」小节，启动时的静默检查与
+    /// 「检查更新」按钮拿到的是同一份结论（口径见 [`lltdata::decide`]），
+    /// 「当前数据」里不再重复一遍。
+    fn remote_ui(&self, ui: &mut Ui) {
+        let Some(remote) = &self.remote else {
+            return;
+        };
+        ui.add_space(theme::GAP_XS);
+        match remote {
+            Ok(remote) => {
+                let version = remote.data_version.as_deref().unwrap_or("未知");
+                let decision = lltdata::decide(self.local.as_ref(), Some(remote), self.force);
+                let text = match decision {
+                    Decision::UpToDate => format!("线上数据 {version} · 已是最新"),
+                    Decision::Rebuild(reason) => format!("线上数据 {version} · {reason}"),
+                    Decision::LocalNewer => format!("线上数据 {version} · 本地更新"),
+                };
+                ui.label(meta(text));
+            }
+            Err(err) => {
+                ui.label(
+                    meta(format!("线上版本获取失败：{err}")).color(ui.visuals().error_fg_color),
+                );
+            }
         }
     }
 
@@ -850,23 +863,21 @@ impl DataPage {
                 self.task = None;
                 match result {
                     Ok(done) => {
-                        self.notice = Some(Notice {
-                            ok: true,
-                            text: match &done {
-                                TaskDone::Remote(remote) => format!(
-                                    "线上数据 {}",
-                                    remote.data_version.as_deref().unwrap_or("未知")
-                                ),
-                                TaskDone::Rebuilt(text) => text.clone(),
-                                TaskDone::Exported(path) => {
-                                    format!("已导出到 {}", path.display())
-                                }
-                            },
-                        });
-                        match done {
-                            TaskDone::Remote(remote) => self.remote = Some(Ok(remote)),
-                            TaskDone::Rebuilt(_) => {}
-                            TaskDone::Exported(_) => {}
+                        // 检查更新的结论只写在 `remote` 上（「更新」小节那一行，
+                        // 见 [`Self::remote_ui`]），不再另发一条 notice，
+                        // 否则同一句话会在页面上出现两遍。
+                        let text = match done {
+                            TaskDone::Remote(remote) => {
+                                self.remote = Some(Ok(remote));
+                                None
+                            }
+                            TaskDone::Rebuilt(text) => Some(text),
+                            TaskDone::Exported(path) => {
+                                Some(format!("已导出到 {}", path.display()))
+                            }
+                        };
+                        if let Some(text) = text {
+                            self.notice = Some(Notice { ok: true, text });
                         }
                         // 下载/重建/导入都可能替换库文件；结束（含失败）后统一重开，
                         // 之前为了释放文件句柄已经把连接关了。
@@ -878,10 +889,16 @@ impl DataPage {
                         if matches!(kind, TaskKind::Build | TaskKind::Import) {
                             outcome.reload_db = true;
                         }
-                        self.notice = Some(Notice {
-                            ok: false,
-                            text: err,
-                        });
+                        // 检查失败的原文也走 `remote`：「更新」小节那行换一句话，
+                        // 不再与 notice 叠成两条。
+                        if kind == TaskKind::Check {
+                            self.remote = Some(Err(err));
+                        } else {
+                            self.notice = Some(Notice {
+                                ok: false,
+                                text: err,
+                            });
+                        }
                     }
                 }
                 self.refresh(db_path);
