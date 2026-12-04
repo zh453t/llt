@@ -2006,7 +2006,7 @@ checksum = "4744e383959f0db86ede514b809b1c53251889093803c05267acc7d4e7030d70"
 
 [[package]]
 name = "llt-gui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "eframe",
@@ -2022,7 +2022,7 @@ dependencies = [
 
 [[package]]
 name = "llt-gui-android"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "android-activity",
  "eframe",
@@ -2032,7 +2032,7 @@ dependencies = [
 
 [[package]]
 name = "lltdata"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "csv",
@@ -2047,7 +2047,7 @@ dependencies = [
 
 [[package]]
 name = "lltdb"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "jiff",
  "rusqlite",
@@ -2055,7 +2055,7 @@ dependencies = [
 
 [[package]]
 name = "lltnet"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "jiff",
  "serde_json",
