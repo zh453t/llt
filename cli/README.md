@@ -290,8 +290,8 @@ N5    新空调特快  北京西 → 南宁      2495     3  2026-11-25 起
 
 ## 产物
 
-三张数据表与 `tools/decode_llt.py` 相同（`stops` 再多一列 `platform` 写站台），
-另外多一张 `meta` 表（版本信息）：
+`SQLite` 的表结构与 `tools/decode_llt.py` 完全一致（含 `meta`、附加表与票价表），
+两边生成的库可以互相替代：
 
 | 文件 | 内容 |
 |---|---|
@@ -308,7 +308,7 @@ N5    新空调特快  北京西 → 南宁      2495     3  2026-11-25 起
 | `prices.csv` | 票价站对：文件、站名、kind（default/override/pk）、车型、flag、条目序号、值序号、元 |
 | `meta.json` | `--csv` 的版本标记：数据版本 / schema / 构建时间 / 来源 / 行数 |
 
-SQLite 里的附加表（`llt build` 写入，`tools/decode_llt.py` 不写）：
+SQLite 里的附加表（Rust 与 Python 两个生成器都会写入）：
 
 | 表 | 内容 |
 |---|---|
@@ -361,7 +361,7 @@ WHERE g.is_city_node = 1 AND g.group_name = '成都' ORDER BY m.seq;
 SQLite 用 bundled SQLite 写入：先写同目录的临时文件，成功后再改名，避免留下半个库；
 若目标文件被占用（例如 `llt-gui` 正开着）会给出明确提示。
 
-CSV 与 Python 版的 BOM / 行尾 / 引号规则相同；`stops.csv` 比 Python 版多 `platform`、`is_turn` 两列。
+CSV 与 Python 版的 BOM / 行尾 / 引号规则、列集合相同。
 
 ## 数据版本与时间
 
@@ -402,7 +402,7 @@ SELECT value FROM meta WHERE key = 'built_at';      -- 2026-10-31T13:15:07Z
 ```
 
 注意 `trains.date_from` / `date_to` 是车次的**开行区间**，不是数据更新日期。
-Python 版 `decode_llt.py` 不写 `meta` 表，对比两个库的内容时忽略它即可。
+Python 版 `decode_llt.py` 也会写 `meta`；对比两个库时可按 `generator`（`llt 0.1.0` / `llt py`）区分来源。
 
 ## 构建与测试
 

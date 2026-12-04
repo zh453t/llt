@@ -268,7 +268,7 @@ S6 int32 n;  n×(1B len + UTF-8 "站名,城市")                 站名→城市
 ```bash
 curl -o /tmp/an.db http://down.lltskb.com/an.db
 unzip -o /tmp/an.db -d out/data/an          # 包内是大写 T0.dat
-python tools/decode_llt.py -d out/data/an -o out/timetable
+python tools/decode_llt.py -d out/data/an -o out/py-timetable
 python tools/decode_sp.py                      # sp.dat：车次内部编号 + 车站行政区
 python tools/decode_sp.py --dump out/timetable/sp
 python tools/decode_jlb.py                     # jlb.dat：交路/编组/担当/餐车
