@@ -47,6 +47,10 @@
 - 避免硬编码重复的样式参数。
 - 避免不必要的内存分配和数据复制。
 - 不在 UI 绘制过程中执行耗时数据库操作。
+- **库用不了就别进查询页**：`LltApp::open_db` 先 `data.refresh` 再问 `DataPage::local_problem`
+  （`lltdata::check::local_problem`，与 `decide` 同一口径），有原因就不开库，`body` 直接画
+  恢复页（`DataPage::recovery_ui`）。结构过旧的库 `Db::open` 也能打开，之后每条查询都报
+  `no such column: …`，用户看不出该重建；新增「打不开 / 不完整」的情形也走这一页。
 - 不引入没有明确必要性的依赖。
 - **表行里的嵌套 `ui.horizontal` 会把子 Ui 撑到 `interact_size.y`（触摸 37 点）**，不是文字行高：在矮行（停站表 28–30 点）里用它排「一行小字」会让整个块比行高矮不了，文字被压到行的下缘。要指定高度就用 `allocate_ui_with_layout(vec2(w, h), …)`，按 `fonts.row_height(font)` 量出来的行高给。
 

@@ -469,7 +469,6 @@ impl LltApp {
         // 打开就能打字：焦点落在恢复出来的那一页的输入框。
         app.focus_request = Some(app.focus_field(app.tab));
         app.open_db();
-        app.data.refresh(&app.db_path);
         // 启动时静默查一次线上数据版本（后台线程，不在首帧里联网）：
         // 有更新的数据会在顶栏下面提示一句，用户不必自己去「设置」里点「检查更新」。
         app.data.check_on_startup(&cc.egui_ctx);
@@ -498,6 +497,14 @@ impl LltApp {
         self.db_suspended = false;
         self.data_version = None;
         self.db_error = None;
+
+        // 先读一遍本地状态（「数据」页用的就是这一份）：结构过旧的库 `Db::open` 也放得进来
+        // ——它只看三张主表在不在，之后每条查询都在界面上怼 `no such column: …`。认出来就不
+        // 开库，界面落到恢复页（下载并重建 / 导入备份），而不是把一串 SQL 错怼给用户。
+        self.data.refresh(&self.db_path);
+        if self.data.local_problem().is_some() {
+            return;
+        }
 
         match Db::open(&self.db_path) {
             Ok(db) => {
@@ -2968,35 +2975,20 @@ impl LltApp {
     /// 除系统栏缩进以外的主体布局。
     fn body(&mut self, ui: &mut Ui) {
         if self.db.is_none() && !self.db_suspended {
-            // 没有库时直接落到数据页：第一次启动（Android 不再内置数据库）与
-            // 「库被删了」都该在同一个地方解决——下载 / 导入。
+            // 没有可用库时直接落到恢复页：第一次启动（Android 不再内置数据库）、应用升级后
+            // 的旧结构库、库被删了或打不开，都在同一个地方解决——下载重建 / 导入备份。
             egui::Panel::top("header")
                 .frame(theme::panel_frame(ui))
                 .show(ui, |ui| self.header(ui));
             egui::CentralPanel::default()
                 .frame(theme::panel_frame(ui))
                 .show(ui, |ui| {
-                    // 库文件压根不存在时别把 SQLite 的原话怼到脸上：那是「还没下载」，
-                    // 不是「坏了」。真正的打开失败（文件在但结构不对）才显示原文。
-                    let missing = !self.db_path.is_file();
-                    if missing {
-                        ui.label(
-                            RichText::new("还没有时刻表数据")
-                                .size(theme::FONT_SECTION)
-                                .family(fonts::bold_family()),
-                        );
-                        ui.label(meta("下载一份数据，或导入之前的备份。"));
-                        ui.add_space(theme::GAP_S);
-                    }
-                    if let Some(error) = self.db_error.as_ref().filter(|_| !missing) {
-                        ui.label(
-                            RichText::new(error)
-                                .size(theme::FONT_META)
-                                .color(ui.visuals().error_fg_color),
-                        );
-                        ui.add_space(theme::GAP_S);
-                    }
-                    self.data_ui(ui);
+                    // 真正打开失败（文件在、元信息也对，却读不出来）时把 SQLite 的原话递过去。
+                    let open_error = self.db_error.clone();
+                    let outcome = self
+                        .data
+                        .recovery_ui(ui, &self.db_path, open_error.as_deref());
+                    self.apply_data_outcome(outcome);
                 });
             return;
         }
@@ -3663,12 +3655,6 @@ impl LltApp {
         });
     }
 
-    /// 「数据」页：当前库、检查更新、下载重建、备份导入导出。
-    fn data_ui(&mut self, ui: &mut Ui) {
-        let outcome = self.data.ui(ui, &self.db_path);
-        self.apply_data_outcome(outcome);
-    }
-
     /// 数据页的副作用：替换库文件前放开连接，完成后重开并重跑查询。
     fn apply_data_outcome(&mut self, outcome: crate::data::DataOutcome) {
         if outcome.close_db && self.db.is_some() {
@@ -3677,8 +3663,8 @@ impl LltApp {
         }
         if outcome.reload_db {
             self.db_suspended = false;
+            // `open_db` 自己会重读一遍本地状态（与「数据」页用的是同一份），这里不再重复 refresh。
             self.open_db();
-            self.data.refresh(&self.db_path);
         }
     }
 

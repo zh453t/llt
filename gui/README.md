@@ -245,6 +245,12 @@ GUI 读 `trains`、`stops`、`stations` 三张主表；交路 / 车型 / 餐车 
 - 「数据」页（`gui/src/data.rs`）在两端共用：检查更新、下载重建、备份导入导出。
   耗时动作在后台线程里跑，结果用 channel 回传；Android 的导入导出由
   `files::FilePicker` 转给系统的文件选择器，桌面直接读写可执行文件旁的目录。
+- **库用不了时不进查询页**，先过一道 `lltdata::check::local_problem`（与 `decide` 同一口径）：
+  没有库、缺表 / 行数不符、结构版本不符都落到恢复页（`DataPage::recovery_ui`）——一句原因、
+  一个主按钮（「下载数据」/「下载并重建」，重建带 `force`）、备用的「导入备份」。结构过旧的库
+  `Db::open` 也放得进来（只看三张主表在不在），之后每条查询都报 `no such column: …`，
+  用户看不出这是「应用更新了、数据要重建」。`open_db` 现在会先 `data.refresh` 再开库，
+  所以重开库只有一条入口（设置页的「数据」小节用的就是这份本地状态）。
 - `rusqlite` + bundled SQLite，单文件可执行，无需系统安装 SQLite。
 - 中文字体：正文依赖 eframe 默认自带的 `system_fonts`，缺字时按需从系统中文字体回退；
   需要真正加粗的文字（应用标题、车次号、表头、终到站）额外加载

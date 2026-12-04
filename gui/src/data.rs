@@ -1,4 +1,5 @@
-//! 「数据」页：当前库状态、检查更新、下载重建、备份的导入导出。
+//! 「数据」页：当前库状态、检查更新、下载重建、备份的导入导出；
+//! 库用不了（没有 / 结构过旧 / 打不开）时先出恢复页（[`DataPage::recovery_ui`]）。
 //!
 //! 这一页在桌面和 Android 上是同一份代码，差别只有目录（见 [`DataDirs`]）：
 //! 桌面是「可执行文件旁」（延续绿色版的习惯），Android 是应用私有目录 +
@@ -217,6 +218,17 @@ impl DataPage {
         self.local.as_ref()?.data_version.as_deref()
     }
 
+    /// 当前库能不能用：`Some(原因)` 就表示放不进查询页（缺库 / 缺表 / 结构过旧）。
+    ///
+    /// 与 [`lltdata::check::decide`] 同一套口径，界面用它决定要不要开库：结构过旧的库
+    /// `Db::open` 也能打开，之后每条查询都会在界面上报 `no such column: …`。
+    pub fn local_problem(&self) -> Option<String> {
+        match self.local.as_ref() {
+            Some(state) => lltdata::check::local_problem(state),
+            None => Some("本地还没有数据库".to_owned()),
+        }
+    }
+
     /// 有任务在跑时，别的会改库的按钮都要禁用。
     pub fn busy(&self) -> bool {
         self.task.is_some()
@@ -254,17 +266,127 @@ impl DataPage {
         self.poll_task(db_path, outcome);
     }
 
-    /// 画这一页。返回是否需要重开数据库。
-    /// 独立成页时用（首次启动没有库、落在「数据」页）：自带滚动容器。
-    pub fn ui(&mut self, ui: &mut Ui, db_path: &Path) -> DataOutcome {
+    /// 库用不了时的唯一一页：没有库、结构过旧、打不开都落在这里。
+    ///
+    /// 以前结构过旧的库照样能进查询页（`Db::open` 只看三张主表在不在），之后每条查询都在
+    /// 界面上甩一句 `no such column: …`——用户看不出这是「应用更新了、数据要重建」。
+    /// 这一页只说清原因、给一个主按钮（下载并重建），再留「导入备份」兜底。
+    pub fn recovery_ui(
+        &mut self,
+        ui: &mut Ui,
+        db_path: &Path,
+        open_error: Option<&str>,
+    ) -> DataOutcome {
         let mut outcome = DataOutcome::default();
+        self.pump_picker(ui.ctx(), db_path, &mut outcome);
+        self.poll_task(db_path, &mut outcome);
         egui::ScrollArea::vertical()
-            .id_salt("data_scroll")
+            .id_salt("data_recovery")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                self.contents(ui, db_path, &mut outcome);
+                self.recovery_contents(ui, db_path, open_error, &mut outcome);
             });
         outcome
+    }
+
+    fn recovery_contents(
+        &mut self,
+        ui: &mut Ui,
+        db_path: &Path,
+        open_error: Option<&str>,
+        outcome: &mut DataOutcome,
+    ) {
+        let missing = !db_path.is_file();
+        let problem = if missing {
+            None
+        } else {
+            // `local_problem` 说的是「库本身怎么了」；文件在、元信息也对却打不开（文件损坏、
+            // 被占用）则由调用方把 `Db::open` 的原话递进来。
+            self.local_problem()
+                .or_else(|| open_error.map(str::to_owned))
+        };
+        // 结构过旧（应用升级了）与库坏了是两件事：前者只点重建，后者还得说一句「也能导入备份」。
+        let stale = self.local.as_ref().is_some_and(|state| {
+            state.usable() && !state.schema_current(lltdata::export::SCHEMA_VERSION)
+        });
+
+        let (title, hint) = if missing {
+            (
+                "还没有时刻表数据",
+                "下载一份数据，或导入之前的备份（.sqlite）。",
+            )
+        } else if stale {
+            (
+                "数据需要重建",
+                "应用更新后旧的库不再兼容，需要重新生成一份。重建会下载数据包并写出新库，\
+                 大约需要 90 MB 临时空间；界面偏好和导入过的备份都不受影响。",
+            )
+        } else {
+            (
+                "数据打不开",
+                "可以重新下载一份数据覆盖它，或导入之前的备份。重建会写出新库，\
+                 大约需要 90 MB 临时空间；界面偏好和导入过的备份都不受影响。",
+            )
+        };
+        heading(ui, title);
+        ui.label(body(hint));
+        if let Some(problem) = &problem {
+            // 结构版本这种细节用灰字：用户要的是「怎么办」，不是 v7 / v8。
+            // 真打不开（SQLite 的原话）才标红，那是得看一眼的错误。
+            let color = if open_error.is_some() {
+                ui.visuals().error_fg_color
+            } else {
+                ui.visuals().weak_text_color()
+            };
+            ui.add_space(theme::GAP_XS);
+            ui.add(egui::Label::new(meta(problem.as_str()).color(color)).wrap());
+        }
+        ui.add_space(theme::GAP_S);
+
+        // 主按钮：重建。结构过旧时强制重建——版本接口说「本地更新」也不该停在坏库上。
+        let busy = self.busy();
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = theme::GAP_S;
+            let label = if missing {
+                "下载数据"
+            } else {
+                "下载并重建"
+            };
+            let primary = egui::Button::new(
+                RichText::new(label)
+                    .size(theme::FONT_BODY)
+                    .color(theme::primary_text()),
+            )
+            .fill(theme::primary_fill(ui))
+            .min_size(egui::vec2(0.0, theme::control_height()))
+            .corner_radius(6);
+            if ui.add(primary).clicked() && !busy {
+                self.start_build(ui.ctx(), db_path, true, true);
+                outcome.close_db = true;
+            }
+            if button(ui, "导入备份").clicked() && !busy {
+                self.pick_backup(ui.ctx());
+            }
+        });
+        // 线上版本由启动时的静默检查报在一行提示里（`progress_ui`），这里不再重复。
+        self.progress_ui(ui);
+
+        // 自定义路径（`--db`）：重建写的是同目录下的标准文件名，先说清楚，
+        // 免得用户点完发现「还是旧库」。
+        if missing
+            || db_path.file_name().and_then(|name| name.to_str())
+                != Some(lltdata::export::SQLITE_FILE)
+        {
+            ui.add_space(theme::GAP_S);
+            ui.label(
+                meta(format!(
+                    "重建写在 {}，文件名固定为 {}",
+                    db_path.parent().unwrap_or(db_path).display(),
+                    lltdata::export::SQLITE_FILE
+                ))
+                .weak(),
+            );
+        }
     }
 
     /// 数据小节的内容本体（不建滚动容器）：设置页会把几段放进同一个滚动区。
@@ -374,12 +496,19 @@ impl DataPage {
                 "下载数据"
             };
             if button(ui, download_label).clicked() && !busy {
-                self.start_build(ui.ctx(), db_path, true);
+                let force = self.force;
+                self.start_build(ui.ctx(), db_path, true, force);
                 outcome.close_db = true;
             }
             ui.checkbox(&mut self.force, "强制重建");
         });
 
+        self.progress_ui(ui);
+    }
+
+    /// 正在跑的任务（进度条 + 最近几条提示）与上一次的结果：
+    /// 数据页与恢复页共用同一块。
+    fn progress_ui(&mut self, ui: &mut Ui) {
         if let Some(task) = &self.task {
             ui.add_space(theme::GAP_S);
             ui.label(body(task.kind.label()));
@@ -526,7 +655,14 @@ impl DataPage {
         });
     }
 
-    fn start_build(&mut self, ctx: &egui::Context, db_path: &Path, check_version: bool) {
+    /// 联网（默认）或本地重建。`force` 跳版本比对直接建，`check_version` 决定要不要先问版本。
+    fn start_build(
+        &mut self,
+        ctx: &egui::Context,
+        db_path: &Path,
+        check_version: bool,
+        force: bool,
+    ) {
         let Some(dir) = db_path.parent().map(Path::to_path_buf) else {
             self.notice = Some(Notice {
                 ok: false,
@@ -540,7 +676,7 @@ impl DataPage {
             out_dir: dir,
             url: None,
             ver_url: lltdata::DEFAULT_VERSION_URL.to_owned(),
-            force: self.force,
+            force,
             csv: false,
             check_version,
             temp_dir: Some(self.dirs.temp.clone()),
