@@ -786,6 +786,9 @@ impl LltApp {
 
     fn refresh_train_search(&mut self) {
         self.error = None;
+        // 车次号原地转大写再查（像 CSS 的 `text-transform: uppercase`）：输入 g1 当场
+        // 变成 G1，显示、落盘、结果三者一个口径；改写只在这里做，别的入口都会走一遍。
+        uppercase_in_place(&mut self.train_query);
         let query = normalize_code(&self.train_query);
         if query.is_empty() {
             self.train_results.clear();
@@ -3864,6 +3867,26 @@ fn query_input<'a>(
     } else {
         edit
     }
+}
+
+/// 就地转大写，且保证字符数不变。
+///
+/// `text-transform: uppercase` 只是显示层的把戏，egui 的输入框没有这一层，只能改文本本身。
+/// 光标 / 选区在 `TextEditState` 里按字符下标存，长度一变下标就错位，所以只接受「一个大写
+/// 字符换一个字符」的映射，`ß` → `SS` 这种变长的原样留着——车次号里本来也只有数字和字母。
+fn uppercase_in_place(text: &mut String) {
+    if !text.chars().any(|c| c.is_lowercase()) {
+        return;
+    }
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        let mut upper = c.to_uppercase();
+        match (upper.next(), upper.next()) {
+            (Some(single), None) => out.push(single),
+            _ => out.push(c),
+        }
+    }
+    *text = out;
 }
 
 /// 首帧根据屏幕大小收敛一次窗口尺寸，避免高 DPI/远程桌面下窗口超出屏幕。
@@ -8187,6 +8210,29 @@ mod tests {
         assert_eq!(pair_prices(0, 385).as_deref(), Some("－ / 38.5"));
         assert_eq!(pair_prices(615, 0).as_deref(), Some("61.5 / －"));
         assert_eq!(pair_prices(1365, 1305).as_deref(), Some("136.5 / 130.5"));
+    }
+
+    #[test]
+    fn uppercase_in_place_keeps_char_count() {
+        let mut code = "g1".to_owned();
+        uppercase_in_place(&mut code);
+        assert_eq!(code, "G1");
+
+        // 已经是小写以外的内容：不动（包括全角、汉字、已经大写的）。
+        let mut mixed = "G105".to_owned();
+        uppercase_in_place(&mut mixed);
+        assert_eq!(mixed, "G105");
+
+        // 全角小写字母也是「一换一」，跟着转。
+        let mut wide = "ｇ1".to_owned();
+        uppercase_in_place(&mut wide);
+        assert_eq!(wide, "Ｇ1");
+
+        // 变长的映射原样保留，光标下标才不会错位。
+        let mut sharp = "ß1".to_owned();
+        uppercase_in_place(&mut sharp);
+        assert_eq!(sharp.chars().count(), 2);
+        assert_eq!(sharp, "ß1");
     }
 
     /// 造一条停站，只把测试关心的字段填上真值。

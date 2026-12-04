@@ -175,6 +175,10 @@
   `gained_focus` 判断第一次进入（egui 按下那一帧就给焦点，`clicked()` 要到松手）；
   站站选完出发站会把焦点交给到达框（`focus_query_field`），到达框里已有的字同样全选。
   只填出发站时 `refresh_od` 也会准备候选，`od_ui` 不能因此提前 return（空状态还要画）。
+- **车次号一律大写，改写放在 `refresh_train_search` 开头**（`uppercase_in_place`）：egui 没有
+  CSS 的 `text-transform` 那一层，只能改文本本身，所以「显示大写」＝「存的就是大写」。光标 / 选区
+  在 `TextEditState` 里按字符下标存，改写**必须保持字符数不变**（`ß` → `SS` 这种变长的原样留着）；
+  别在画输入框的地方改文本，否则光标会在打字时跳位。落盘与查库因此天然同一个口径。
 - **全局快捷键用 `Modifiers::CTRL` / `MAC_CMD`**：物理 Ctrl 在 egui 里是 `ctrl:true,
   command:false`，用 `Modifiers::COMMAND` 匹配不上。
 - **切页与 Esc 在 `handle_tab_keys` / `handle_escape` 统一处理**：`←/→` 调 `switch_tab(tab, false)`
