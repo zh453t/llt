@@ -72,8 +72,8 @@ llt query pair 佳木斯 宝林                   # 票价表里某站对的原�
 
 | 本地状态 | 线上 `version.data` | 行为 |
 |---|---|---|
-| 没有库 / 没有 `meta`（Python 建的库） | 任意 | 重建 |
-| `schema_version` 低于当前工具 | 任意 | 重建（提示工具升级） |
+| 没有库 / 没有 `meta` | 任意 | 重建 |
+| `schema_version` 与当前工具不一致 | 任意 | 重建（只接受完整 schema 的库） |
 | 缺表、行数与 `meta.*_count` 不符 | 任意 | 重建（上次构建被占用或中断） |
 | 结构最新、版本相同、库完整 | 相同 | **跳过**，打印版本与构建时间 |
 | 版本不同 | 较新 | 下载镜像 → 重建 |
@@ -220,7 +220,7 @@ N5    新空调特快  北京西 → 南宁      2495     3  2026-11-25 起
 | `duties` | 交路：`company`（担当）、`formation`（编组）、`chain`、`segments`（`label` / `code` / `current`） |
 | `via` | 经由：`seq`、`station`、`line`（线路名，跨线 `A/B`）、`km`（累计里程）、`is_station`（是否车站）、`station_index`（车站下标，非车站为 `null`） |
 | `dining_cars` | 餐车：`coach` 与生效区间 |
-| `fare` | 全程票价：`hard` / `soft` / `hard_sleepers` / `soft_sleepers`（元字符串）、`source`（普通票价表行号或 `pk` 文件）、`pairs`；库里没有票价表时为 `null` |
+| `fare` | 全程票价：`hard` / `soft` / `hard_sleepers` / `soft_sleepers`（元字符串）、`source`（普通票价表行号或 `pk` 文件）、`pairs`；算不出票价时为 `null` |
 
 数据缺失（例如用旧版工具建的库）时这三个字段是空数组，其余查询不受影响。
 
@@ -381,7 +381,7 @@ CSV 与 Python 版的 BOM / 行尾 / 引号规则相同；`stops.csv` 比 Python
 
 | key | 含义 |
 |---|---|
-| `schema_version` | 表结构版本（当前 7） |
+| `schema_version` | 表结构版本（当前 8） |
 | `generator` | 生成工具，如 `llt 0.1.0` |
 | `data_version` / `data_date` | `ver.txt` 原文 / `2026-11-08` |
 | `built_at` | 本库生成时间（UTC，RFC3339，精确到秒） |

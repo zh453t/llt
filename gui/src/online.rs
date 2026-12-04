@@ -455,7 +455,7 @@ mod tests {
             date_from: 0,
             date_to: 0,
             rule_index: None,
-            seat_mask: None,
+            seat_mask: 0xFFFF,
         };
         let date = Date::new(2026, 12, 5).unwrap();
         let key = Key::from_hit(date, &hit);

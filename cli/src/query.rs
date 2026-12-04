@@ -245,7 +245,7 @@ fn stops(args: &StopsArgs) -> Result<()> {
             ]
         )
     );
-    // 有车次变化 / 站台数据时才加列，老库的输出保持原样。
+    // 有车次变化 / 站台数据时才加列，避免没有意义的空列。
     let show_display = detail
         .stops
         .iter()
@@ -353,7 +353,7 @@ fn price(args: &PriceArgs) -> Result<()> {
             "{}",
             style::err(
                 format!(
-                    "{}：库里没有票价表或车型信息（用新版 llt build 重建后可用）",
+                    "{}：算不出票价（车型信息缺失或站点不在这趟车的停站里）",
                     summary.code
                 ),
                 WARN
@@ -497,9 +497,6 @@ fn pair(args: &PairArgs) -> Result<()> {
     ) else {
         bail!("「{name_a}」或「{name_b}」不在车站表里");
     };
-    if !db.has_prices() {
-        bail!("库里没有票价表（用新版 llt build 重建后可用）");
-    }
     let pair = db.price_pair(a, b).map_err(anyhow::Error::msg)?;
 
     if args.base.json {
@@ -562,7 +559,7 @@ fn find_stop<'a>(stops: &'a [Stop], name: &str, train: &str) -> Result<&'a Stop>
         .ok_or_else(|| anyhow!("{train} 不含「{name}」"))
 }
 
-/// 全程票价（首站 → 末站）；没有票价表或车型信息时为 `None`。
+/// 全程票价（首站 → 末站）；车型信息缺失或站不在停站里时为 `None`。
 fn full_route_fare(db: &Db, summary: &TrainSummary, stops: &[Stop]) -> Option<Fare> {
     let (first, last) = (stops.first()?, stops.last()?);
     db.fare(FareQuery {
@@ -747,7 +744,7 @@ fn pair_json(pair: &PricePair) -> Value {
 
 // ---------------------------------------------------------------- 车站
 
-/// 停站表的列：有车次变化 / 站台 / 调向数据时才加列，老库的输出保持原样。
+/// 停站表的列：有车次变化 / 站台 / 调向数据时才加列，避免多余空列。
 /// 单位写进表头，单元格只留数字，里程 / 停留 / 天数才对齐得起来。
 fn stop_header(display: bool, platform: bool, turn: bool) -> Vec<&'static str> {
     let mut header = vec!["序"];
@@ -1704,7 +1701,7 @@ mod tests {
         };
         let details = details_for(&db, &train, None);
         if details.is_empty() {
-            return; // 旧库没有附加表
+            return; // 这趟车没有附加数据
         }
         // 交路里应能定位到本车次，并渲染成 [G1]。
         let duty = details.duties.first().expect("G1 的交路");
@@ -1724,7 +1721,7 @@ mod tests {
         };
         let names = same_city_names(&db, "北京");
         if names.is_empty() {
-            return; // 旧库没有同城表
+            return; // 没有同城组
         }
         assert_eq!(names.len(), 11, "{names:?}");
         assert_eq!(names[0], "北京", "自身应排最前");
@@ -1764,7 +1761,7 @@ mod tests {
         let detail = db.train_detail(train.index).unwrap();
         let via = db.via_points(train.index).unwrap();
         if via.is_empty() {
-            return; // 旧库没有经由表
+            return; // 这趟车没有经由数据
         }
         let matched = match_stops(&via, &detail.stops);
         assert_eq!(matched.len(), via.len(), "每个经由点都要有一对一结果");

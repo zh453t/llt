@@ -16,14 +16,11 @@
 //! tele_aliases (station, tele_code)
 //! ```
 //!
-//! Python 版 `tools/decode_llt.py` 生成的旧库没有这些表，
-//! 因此所有查询在表缺失时返回空结果而不是报错，界面/CLI 可以照常工作。
+//! 这些表由 `llt build` 一次写全；查询按完整 schema 直接读取，不再做缺表回退。
 
 use std::collections::HashMap;
 
-use rusqlite::OptionalExtension;
-
-use crate::{Db, has_column, int, text};
+use crate::{Db, int, text};
 
 /// 经由上的一个点。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -128,35 +125,12 @@ impl DiningCar {
 }
 
 impl Db {
-    /// 表是否存在；旧库缺少附加表时返回 `false`。
-    fn has_table(&self, name: &str) -> bool {
-        self.conn
-            .query_row(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
-                [name],
-                |_| Ok(()),
-            )
-            .optional()
-            .ok()
-            .flatten()
-            .is_some()
-    }
-
     /// 某趟车的经由（按站序）。
     pub fn via_points(&self, train_index: i64) -> rusqlite::Result<Vec<ViaPoint>> {
-        if !self.has_table("train_routes") {
-            return Ok(Vec::new());
-        }
-        // 早期版本没有 is_station / station_index 两列，缺列时按 0 / NULL 处理。
-        let annotated = has_column(&self.conn, "train_routes", "is_station");
-        let sql = if annotated {
+        let mut stmt = self.conn.prepare_cached(
             "SELECT seq, station, line, km, is_station, station_index FROM train_routes
-             WHERE train_index = ?1 ORDER BY seq"
-        } else {
-            "SELECT seq, station, line, km, 0, NULL FROM train_routes
-             WHERE train_index = ?1 ORDER BY seq"
-        };
-        let mut stmt = self.conn.prepare_cached(sql)?;
+             WHERE train_index = ?1 ORDER BY seq",
+        )?;
         let points = stmt
             .query_map([train_index], |row| {
                 Ok(ViaPoint {
@@ -177,13 +151,6 @@ impl Db {
     /// 段与车次的对应关系在 `llt build` 时已经解析好（`duty_trains` 表），
     /// 因此 `Z158/5` 与 `Z155/Z158` 这类不同写法也能命中同一条交路。
     pub fn duties_for(&self, train_index: i64) -> rusqlite::Result<Vec<Duty>> {
-        if !self.has_table("duties")
-            || !self.has_table("duty_segments")
-            || !self.has_table("duty_trains")
-        {
-            return Ok(Vec::new());
-        }
-
         let mut stmt = self.conn.prepare_cached(
             "SELECT d.duty_id, d.start_date, d.end_date, d.company, d.formation, d.chain
              FROM duties d
@@ -245,9 +212,6 @@ impl Db {
     /// 数据里有互为镜像的组（如天津的 `192(滨海)` 与 `2310(天津)`，成员仅差自身），
     /// 因此一个车站可能返回多个组；把它们的 `members` 取并集才是完整同城列表。
     pub fn same_city(&self, station_index: i64) -> rusqlite::Result<Vec<SameCityGroup>> {
-        if !self.has_table("same_city_groups") || !self.has_table("same_city_members") {
-            return Ok(Vec::new());
-        }
         let mut stmt = self.conn.prepare_cached(
             "SELECT group_id FROM same_city_groups WHERE group_id = ?1
              UNION
@@ -261,9 +225,6 @@ impl Db {
 
     /// 按城市名节点查同城组（`s.i` 里没有「成都」，但城市名节点有）。
     pub fn city_groups(&self, city: &str) -> rusqlite::Result<Vec<SameCityGroup>> {
-        if !self.has_table("same_city_groups") || !self.has_table("same_city_members") {
-            return Ok(Vec::new());
-        }
         let mut stmt = self.conn.prepare_cached(
             "SELECT group_id FROM same_city_groups
              WHERE is_city_node = 1 AND group_name = ?1 ORDER BY group_id",
@@ -278,9 +239,6 @@ impl Db {
     ///
     /// `is_city_node = 1` 的城市名组（如成都）优先，其次才是以车站为头的组（如北京）。
     pub fn same_city_named(&self, name: &str) -> rusqlite::Result<Vec<SameCityGroup>> {
-        if !self.has_table("same_city_groups") || !self.has_table("same_city_members") {
-            return Ok(Vec::new());
-        }
         let mut stmt = self.conn.prepare_cached(
             "SELECT group_id FROM same_city_groups
              WHERE group_name = ?1
@@ -341,7 +299,7 @@ impl Db {
 
     /// 同城组名的候选（输入「北」时给出「北京」等）。
     pub fn city_suggestions(&self, query: &str, limit: usize) -> rusqlite::Result<Vec<String>> {
-        if !self.has_table("same_city_groups") || query.is_empty() || limit == 0 {
+        if query.is_empty() || limit == 0 {
             return Ok(Vec::new());
         }
         let contains = format!("%{query}%");
@@ -364,19 +322,14 @@ impl Db {
 
     /// 站名 -> 电报码：优先 `line_stations`（线路表覆盖全），缺失时用 `tele_aliases`。
     pub fn tele_code(&self, station: &str) -> rusqlite::Result<Option<String>> {
-        if self.has_table("line_stations") {
-            let mut stmt = self.conn.prepare_cached(
-                "SELECT tele_code FROM line_stations
-                 WHERE station = ?1 AND tele_code IS NOT NULL AND tele_code <> ''
-                 ORDER BY tele_code LIMIT 1",
-            )?;
-            let mut rows = stmt.query([station])?;
-            if let Some(row) = rows.next()? {
-                return Ok(Some(text(row, 0)?));
-            }
-        }
-        if !self.has_table("tele_aliases") {
-            return Ok(None);
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT tele_code FROM line_stations
+             WHERE station = ?1 AND tele_code IS NOT NULL AND tele_code <> ''
+             ORDER BY tele_code LIMIT 1",
+        )?;
+        let mut rows = stmt.query([station])?;
+        if let Some(row) = rows.next()? {
+            return Ok(Some(text(row, 0)?));
         }
         let mut stmt = self.conn.prepare_cached(
             "SELECT tele_code FROM tele_aliases WHERE station = ?1 ORDER BY tele_code",
@@ -391,27 +344,23 @@ impl Db {
     /// 全部站名的电报码：`line_stations` 为主，`tele_aliases` 补齐。
     pub fn station_tele_codes(&self) -> rusqlite::Result<HashMap<String, String>> {
         let mut codes = HashMap::new();
-        if self.has_table("line_stations") {
-            let mut stmt = self.conn.prepare_cached(
-                "SELECT station, tele_code FROM line_stations
-                 WHERE tele_code IS NOT NULL AND tele_code <> ''
-                 ORDER BY station, tele_code",
-            )?;
-            let rows = stmt.query_map([], |row| Ok((text(row, 0)?, text(row, 1)?)))?;
-            for row in rows {
-                let (station, code) = row?;
-                codes.entry(station).or_insert(code);
-            }
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT station, tele_code FROM line_stations
+             WHERE tele_code IS NOT NULL AND tele_code <> ''
+             ORDER BY station, tele_code",
+        )?;
+        let rows = stmt.query_map([], |row| Ok((text(row, 0)?, text(row, 1)?)))?;
+        for row in rows {
+            let (station, code) = row?;
+            codes.entry(station).or_insert(code);
         }
-        if self.has_table("tele_aliases") {
-            let mut stmt = self.conn.prepare_cached(
-                "SELECT station, tele_code FROM tele_aliases ORDER BY station, tele_code",
-            )?;
-            let rows = stmt.query_map([], |row| Ok((text(row, 0)?, text(row, 1)?)))?;
-            for row in rows {
-                let (station, code) = row?;
-                codes.entry(station).or_insert(code);
-            }
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT station, tele_code FROM tele_aliases ORDER BY station, tele_code",
+        )?;
+        let rows = stmt.query_map([], |row| Ok((text(row, 0)?, text(row, 1)?)))?;
+        for row in rows {
+            let (station, code) = row?;
+            codes.entry(station).or_insert(code);
         }
         Ok(codes)
     }
@@ -467,9 +416,6 @@ impl Db {
 
     /// 某趟车的餐车信息。
     pub fn dining_cars(&self, train_index: i64) -> rusqlite::Result<Vec<DiningCar>> {
-        if !self.has_table("dining_cars") {
-            return Ok(Vec::new());
-        }
         let mut stmt = self.conn.prepare_cached(
             "SELECT start_date, end_date, coach FROM dining_cars
              WHERE train_index = ?1 ORDER BY start_date",
@@ -519,7 +465,7 @@ mod tests {
         };
         let points = db.via_points(train.index).unwrap();
         if points.is_empty() {
-            return; // 旧库没有经由表
+            return; // 这趟车没有经由数据
         }
         assert!(points.len() > 10);
         assert_eq!(points[0].seq, 1);
@@ -552,7 +498,7 @@ mod tests {
         };
         let duties = db.duties_for(g1).unwrap();
         if duties.is_empty() {
-            return; // 旧库没有交路表
+            return; // 这趟车没有交路数据
         }
         let duty = &duties[0];
         assert!(!duty.company.is_empty());
@@ -598,7 +544,7 @@ mod tests {
         };
         let groups = db.same_city(index).unwrap();
         if groups.is_empty() {
-            return; // 旧库没有同城表
+            return; // 没有同城组
         }
         let group = &groups[0];
         assert_eq!(group.group_name, "北京");
@@ -653,19 +599,14 @@ mod tests {
     }
 
     #[test]
-    fn tele_codes_are_optional() {
+    fn tele_codes_come_from_line_stations() {
         let Some(db) = fixture() else {
             return;
         };
-        // 线路表覆盖大部分站；老库没有它时退回 sn.dat 的别名表。
-        if db.has_table("line_stations") {
-            assert_eq!(db.tele_code("北京").unwrap().as_deref(), Some("BJP"));
-            let codes = db.station_tele_codes().unwrap();
-            assert_eq!(codes.get("北京南").map(String::as_str), Some("VNP"));
-        }
-        if db.has_table("tele_aliases") {
-            assert!(db.tele_code("一步滩").unwrap().is_some());
-        }
+        assert_eq!(db.tele_code("北京").unwrap().as_deref(), Some("BJP"));
+        let codes = db.station_tele_codes().unwrap();
+        assert_eq!(codes.get("北京南").map(String::as_str), Some("VNP"));
+        assert!(db.tele_code("一步滩").unwrap().is_some());
     }
 
     #[test]

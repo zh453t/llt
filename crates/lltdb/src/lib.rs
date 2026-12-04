@@ -1,7 +1,7 @@
 //! 路路通离线时刻表 SQLite 的只读查询层，供 `llt-gui` 与 `llt`（CLI 的查询子命令）共用。
 //!
-//! 数据库由 `cli/`（Rust）或 `tools/decode_llt.py`（Python）生成，表结构见
-//! `out/timetable/README.md`；`meta` 表由 CLI 额外写入，用于记录数据版本：
+//! 数据库由 `cli/` 的 `llt build` 生成，表结构见 `out/timetable/README.md`；
+//! `meta` 表记录数据版本与 schema 版本：
 //!
 //! ```sql
 //! meta    (key, value)
@@ -12,7 +12,8 @@
 //!          arrive, depart, dwell_min, day, arrive_min, depart_min)
 //! ```
 //!
-//! 附加表（经由 / 交路 / 餐车）见 [`extras`]，旧库缺少它们时相关查询返回空结果。
+//! 附加表（经由 / 交路 / 餐车 / 同城 / 票价）见 [`extras`] 与 [`fare`]；
+//! 查询只接受完整 schema 的库，结构不符应在 `llt build` 阶段重建。
 
 // 公开项都要有文档：这一层是 GUI / CLI / 数据管线的共同契约，`cargo doc` 应该能直接看。
 #![warn(missing_docs)]
@@ -27,24 +28,13 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params, params_from_iter};
 
-/// 车次行的列。老库（`tools/decode_llt.py` 或旧版 `llt build`）没有 `rule_index` /
-/// `type_id` 列，那时用 `NULL` 占位，`map_train` 读到的就是 NULL。
-fn train_columns(conn: &Connection) -> String {
-    format!(
-        "train_index, train, type, first_station, last_station, total_km, days, \
-         date_from, date_to, {}, {}",
-        if has_column(conn, "trains", "rule_index") {
-            "rule_index"
-        } else {
-            "NULL"
-        },
-        if has_column(conn, "trains", "type_id") {
-            "type_id"
-        } else {
-            "NULL"
-        },
-    )
-}
+/// 车次行的列（完整 schema）。
+const TRAIN_COLUMNS: &str = "train_index, train, type, first_station, last_station, total_km, \
+                            days, date_from, date_to, rule_index, type_id";
+
+/// 停站行的列（完整 schema）。
+const STOP_COLUMNS: &str = "seq, station, station_index, arrive, depart, dwell_min, km, day, \
+                           arrive_min, depart_min, display_train, platform, is_turn";
 
 /// 库里的行数，界面「当前数据」栏显示用。
 #[derive(Clone, Copy, Debug, Default)]
@@ -93,11 +83,11 @@ pub struct Stop {
     pub station: String,
     /// `s.i` 下标（算票价、跳转用）。
     pub station_index: i64,
-    /// 这一站显示的车次号（车次变化之后的写法）；老库没有该列时为车次名的第一段。
+    /// 这一站显示的车次号（车次变化之后的写法）；数据为空时取车次名的第一段。
     pub display_train: String,
     /// 站台 / 出站口提示（`plat.dat`）；没有数据时为空字符串。
     pub platform: String,
-    /// 该站是这趟车的调向站（`extra.dat` S4）；老库没有该列时为 `false`。
+    /// 该站是这趟车的调向站（`extra.dat` S4）。
     pub is_turn: bool,
     /// 到达时刻（`HH:MM`）。
     pub arrive: String,
@@ -133,7 +123,7 @@ pub struct StationStop {
     pub train_index: i64,
     /// `trains.train` 全名（可能带 `/`，如 `Z322/Z323`）。
     pub code: String,
-    /// 该站显示的车次（`xw.dat` 车次变化后）；老库回落为 `code` 的 `/` 前第一段。
+    /// 该站显示的车次（`xw.dat` 车次变化后）；为空时取 `code` 的 `/` 前第一段。
     pub display_train: String,
     /// 车型名。
     pub kind: String,
@@ -166,7 +156,7 @@ pub struct OdResult {
     pub train_index: i64,
     /// `trains.train` 全名（可能带 `/`）。
     pub code: String,
-    /// **出发站**显示的车次（`stops.display_train`）；老库回落为 `code` 的 `/` 前第一段。
+    /// **出发站**显示的车次（`stops.display_train`）；为空时取 `code` 的 `/` 前第一段。
     pub display_train: String,
     /// 车型名。
     pub kind: String,
@@ -204,8 +194,8 @@ pub struct OdResult {
     pub date_to: i64,
     /// `train_rules` 的行号；老数据没有这一列时是 `None`。
     pub rule_index: Option<i64>,
-    /// 席别掩码（`xw.dat` 的 `seatMask`）；老库没有这一列时是 `None`，按全 1 处理。
-    pub seat_mask: Option<i64>,
+    /// 席别掩码（`xw.dat` 的 `seatMask`）；决定四列票价显不显示。
+    pub seat_mask: i64,
 }
 
 impl TrainSummary {
@@ -243,24 +233,10 @@ impl OdResult {
 
 /// 只读数据库句柄。
 ///
-/// 打开时一次性探测老库缺哪几列（`rule_index` / `type_id` / `display_train` /
-/// `platform` / `is_turn` / 票价表），拼成 SQL 片段存起来；之后的查询都直接用，
-/// 不再逐次探测。所有查询在附加表（经由 / 交路 / 同城…）缺失时返回空结果，
-/// 不会因此报错。
+/// 只接受完整 schema（`lltdata::export::SCHEMA_VERSION`）的库；由 `llt build` 生成。
+/// 打开时只做最基本的表结构校验，查询一律按完整 DDL。
 pub struct Db {
     conn: Connection,
-    /// 车次列清单：老库没有 `rule_index` / `type_id` 列时换成 `NULL` 占位。
-    train_columns: String,
-    /// 停站列清单：`display_train` / `platform` 依库里有哪几列逐个换。
-    stop_columns: String,
-    /// 车站 / 站站查询里取 `rule_index` 的那一段，同上。
-    rule_column: &'static str,
-    /// 库里有没有 `stops.display_train`（车站 / 站站查询的「该站显示车次」）。
-    has_display_train: bool,
-    /// 库里有没有 `trains.seat_mask`（schema ≥ 8 才有）。
-    has_seat_mask: bool,
-    /// 库里有没有票价表（`llt build` schema ≥ 6 才有）。
-    has_prices: bool,
 }
 
 impl Db {
@@ -290,45 +266,7 @@ impl Db {
         conn.prepare_cached("SELECT count(*) FROM stops")
             .map_err(|e| format!("数据库不兼容：{e}"))?;
 
-        // 老库没有 rule_index / type_id 列：逐列探测后拼出清单。
-        let has_rule = has_column(&conn, "trains", "rule_index");
-        let train_columns = train_columns(&conn);
-        let rule_column = if has_rule { "t.rule_index" } else { "NULL" };
-
-        // 停站的两个新列是分开加的：`tools/decode_llt.py` 的老库有 `display_train`
-        // 但没有 `platform`，所以逐列探测。
-        let has_display_train = has_column(&conn, "stops", "display_train");
-        let stop_columns = format!(
-            "seq, station, station_index, arrive, depart, dwell_min, km, day, \
-             arrive_min, depart_min, {}, {}, {}",
-            if has_display_train {
-                "display_train"
-            } else {
-                "NULL"
-            },
-            if has_column(&conn, "stops", "platform") {
-                "platform"
-            } else {
-                "NULL"
-            },
-            if has_column(&conn, "stops", "is_turn") {
-                "is_turn"
-            } else {
-                "NULL"
-            },
-        );
-        let has_prices = has_column(&conn, "price_rates", "km_from")
-            && has_column(&conn, "price_pairs", "pair_id");
-        let has_seat_mask = has_column(&conn, "trains", "seat_mask");
-        Ok(Self {
-            conn,
-            train_columns,
-            stop_columns,
-            rule_column,
-            has_display_train,
-            has_seat_mask,
-            has_prices,
-        })
+        Ok(Self { conn })
     }
 
     /// 主表行数（`trains` / `stations` / `stops`）。
@@ -346,7 +284,7 @@ impl Db {
         })
     }
 
-    /// `meta` 表里的一个值；由 `tools/decode_llt.py` 生成的旧库没有该表，返回 `None`。
+    /// `meta` 表里的一个值；缺行时返回 `None`。
     fn meta_value(&self, key: &str) -> Option<String> {
         self.conn
             .query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
@@ -357,8 +295,8 @@ impl Db {
 
     /// 数据包版本（`ver.txt` 原文的 `YYYYMMDD` 整数，例如 `20261108`）。
     ///
-    /// 先读 `meta.data_version`，没有 `meta` 表时退回 `PRAGMA user_version`
-    /// （`llt build` 两者都写，`decode_llt.py` 两者都没有）；都拿不到时返回 `None`。
+    /// 先读 `meta.data_version`，缺行时退回 `PRAGMA user_version`（`llt build` 两者都写）；
+    /// 都拿不到时返回 `None`。
     pub fn data_version(&self) -> Option<i64> {
         let from_meta = self
             .meta_value("data_version")
@@ -407,7 +345,7 @@ impl Db {
                       (train_no = ?3) DESC,
                       length(train), train
              LIMIT ?4",
-            self.train_columns
+            TRAIN_COLUMNS
         ))?;
 
         let rows = stmt.query_map(params![prefix, slash_segment, query, limit], map_train)?;
@@ -477,20 +415,14 @@ impl Db {
         let placeholders = std::iter::repeat_n("?", indices.len())
             .collect::<Vec<_>>()
             .join(",");
-        let display = if self.has_display_train {
-            "s.display_train"
-        } else {
-            "NULL"
-        };
         let sql = format!(
             "SELECT s.station, t.train_index, t.train, t.type, t.first_station, t.last_station,
                     s.arrive, s.depart, s.dwell_min, s.day, s.km, t.date_from, t.date_to,
-                    {}, {}
+                    t.rule_index, s.display_train
              FROM stops s
              JOIN trains t ON t.train_index = s.train_index
              WHERE s.station_index IN ({placeholders})
-             ORDER BY s.depart, s.depart_min, t.train",
-            self.rule_column, display
+             ORDER BY s.depart, s.depart_min, t.train"
         );
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(params_from_iter(indices.iter()), |row| {
@@ -513,7 +445,7 @@ impl Db {
             })
         })?;
         let mut rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-        // 老库没有 `display_train`（或旧数据为空）：用 `/` 前第一段兜底。
+        // 数据里没写 `display_train`：用 `/` 前第一段兜底。
         for row in &mut rows {
             if row.display_train.is_empty() {
                 row.display_train = row.code.split('/').next().unwrap_or(&row.code).to_owned();
@@ -561,26 +493,15 @@ impl Db {
                     s1.depart, s1.depart_min, s1.day, s1.km,
                     s2.arrive, s2.arrive_min, s2.day, s2.km,
                     s1.station, s2.station,
-                    t.date_from, t.date_to, {}, {},
-                    s1.station_index, s2.station_index, {}
+                    t.date_from, t.date_to, t.rule_index, s1.display_train,
+                    s1.station_index, s2.station_index, t.seat_mask
              FROM stops s1
              JOIN stops s2 ON s2.train_index = s1.train_index AND s2.seq > s1.seq
              JOIN trains t ON t.train_index = s1.train_index
              WHERE s1.station_index IN ({from_marks})
                AND s2.station_index IN ({to_marks})
              ORDER BY s1.depart, s1.depart_min, t.train
-             LIMIT ?",
-            self.rule_column,
-            if self.has_display_train {
-                "s1.display_train"
-            } else {
-                "NULL"
-            },
-            if self.has_seat_mask {
-                "t.seat_mask"
-            } else {
-                "NULL"
-            }
+             LIMIT ?"
         );
         let mut params: Vec<i64> = from_indices.iter().chain(to_indices).copied().collect();
         params.push((limit as i64) + 1);
@@ -611,10 +532,10 @@ impl Db {
                 date_from: int(row, 15)?,
                 date_to: int(row, 16)?,
                 rule_index: row.get::<_, Option<i64>>(17)?,
-                seat_mask: row.get::<_, Option<i64>>(21)?,
+                seat_mask: row.get(21)?,
             });
         }
-        // 老库没有 display_train：用 `/` 前第一段兜底。
+        // 数据里没写 display_train：用 `/` 前第一段兜底。
         for row in &mut out {
             if row.display_train.is_empty() {
                 row.display_train = row.code.split('/').next().unwrap_or(&row.code).to_owned();
@@ -636,7 +557,7 @@ impl Db {
             .conn
             .prepare("SELECT rule_index, period, mask FROM train_rules")
         else {
-            // 老库没有这张表：返回空表，界面退回「区间内天天开行」。
+            // 读不到规则时返回空表，界面按「区间内天天开行」处理。
             return out;
         };
         let Ok(rows) = stmt.query_map([], |row| Ok((int(row, 0)?, (int(row, 1)?, int(row, 2)?))))
@@ -651,23 +572,18 @@ impl Db {
 
     /// 开行周期 `(period, mask)`：`train_rules` 里的一行。
     ///
-    /// 老库没有 `train_rules` 表时返回 `Ok(None)`——界面据此退回「区间内天天开行」。
+    /// 没有这条规则时返回 `Ok(None)`——界面据此退回「区间内天天开行」。
     pub fn train_rule(&self, rule_index: Option<i64>) -> rusqlite::Result<Option<(i64, i64)>> {
         let Some(rule_index) = rule_index else {
             return Ok(None);
         };
-        let found = self.conn.query_row(
-            "SELECT period, mask FROM train_rules WHERE rule_index = ?1",
-            [rule_index],
-            |row| Ok((int(row, 0)?, int(row, 1)?)),
-        );
-        match found {
-            Ok(rule) => Ok(Some(rule)),
-            // 表不存在（老库）或这一行缺失，都当作没有规则。
-            Err(rusqlite::Error::SqliteFailure(_, _))
-            | Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(err) => Err(err),
-        }
+        self.conn
+            .query_row(
+                "SELECT period, mask FROM train_rules WHERE rule_index = ?1",
+                [rule_index],
+                |row| Ok((int(row, 0)?, int(row, 1)?)),
+            )
+            .optional()
     }
 
     /// 某一天这趟车开不开行。
@@ -686,17 +602,13 @@ impl Db {
     /// 车次详情（含全部停站）。
     pub fn train_detail(&self, train_index: i64) -> rusqlite::Result<TrainDetail> {
         let summary = self.conn.query_row(
-            &format!(
-                "SELECT {} FROM trains WHERE train_index = ?1",
-                self.train_columns
-            ),
+            &format!("SELECT {TRAIN_COLUMNS} FROM trains WHERE train_index = ?1"),
             [train_index],
             map_train,
         )?;
 
         let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT {} FROM stops WHERE train_index = ?1 ORDER BY seq",
-            self.stop_columns
+            "SELECT {STOP_COLUMNS} FROM stops WHERE train_index = ?1 ORDER BY seq"
         ))?;
         let mut stops = stmt
             .query_map([train_index], |row| {
@@ -718,7 +630,7 @@ impl Db {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
 
-        // 老库没有 `display_train`：用 `/` 前的第一段兜底（无车次变化时的显示值）。
+        // 数据里没写 `display_train`：用 `/` 前的第一段兜底（无车次变化时的显示值）。
         if stops.iter().any(|stop| stop.display_train.is_empty()) {
             let shown = summary.code.split('/').next().unwrap_or(&summary.code);
             for stop in &mut stops {
@@ -751,12 +663,6 @@ fn map_train(row: &Row<'_>) -> rusqlite::Result<TrainSummary> {
 
 fn text(row: &Row<'_>, index: usize) -> rusqlite::Result<String> {
     Ok(row.get::<_, Option<String>>(index)?.unwrap_or_default())
-}
-
-/// 表里有没有这一列（老库用）。
-fn has_column(conn: &Connection, table: &str, column: &str) -> bool {
-    conn.prepare(&format!("SELECT {column} FROM {table} LIMIT 1"))
-        .is_ok()
 }
 
 fn int(row: &Row<'_>, index: usize) -> rusqlite::Result<i64> {
@@ -793,115 +699,6 @@ mod tests {
     }
 
     #[test]
-    fn legacy_db_without_rule_index_still_queries() {
-        // 旧库的 trains 表没有 rule_index，也没有 train_rules：列清单要退回 NULL 占位，
-        // 否则 SELECT 直接报 "no such column"。开行计划那边按「区间内天天开行」处理。
-        let path = std::env::temp_dir().join(format!(
-            "llt-legacy-test-{}-{:?}.sqlite",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = std::fs::remove_file(&path);
-        {
-            let conn = Connection::open(&path).unwrap();
-            conn.execute_batch(
-                "CREATE TABLE stations (station_index INTEGER PRIMARY KEY, station TEXT NOT NULL);
-                 CREATE TABLE trains (train_index INTEGER PRIMARY KEY, train TEXT NOT NULL,
-                     train_no TEXT, type TEXT, date_from INTEGER, date_to INTEGER,
-                     total_km INTEGER, days INTEGER, first_station TEXT, last_station TEXT);
-                 CREATE TABLE stops (train_index INTEGER, train TEXT, seq INTEGER,
-                     station_index INTEGER, station TEXT, km INTEGER, arrive TEXT, depart TEXT,
-                     dwell_min INTEGER, day INTEGER, arrive_min INTEGER, depart_min INTEGER);
-                 INSERT INTO stations VALUES (0, '北京'), (1, '上海');
-                 INSERT INTO trains VALUES (7, 'K54', '54', '新空调快速', 20260101, 20261231,
-                                            1000, 1, '北京', '上海');
-                 INSERT INTO stops VALUES (7, 'K54', 1, 0, '北京', 0, '08:00', '08:00', 0, 1,
-                                           480, 480),
-                                          (7, 'K54', 2, 1, '上海', 1000, '18:00', '18:00', 0, 1,
-                                           1080, 1080);",
-            )
-            .unwrap();
-        }
-        let db = Db::open(&path).unwrap();
-        let hits = db.search_trains("K54", None).unwrap();
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].code, "K54");
-        assert_eq!(hits[0].rule_index, None);
-        assert!(db.all_rules().is_empty());
-        assert_eq!(db.train_rule(None).unwrap(), None);
-        // 没有周期表：区间内一律开行。
-        let state = db.run_state(&hits[0], 20260601);
-        assert_eq!(state, date::RunState::Running);
-        // 车站 / 站站查询的 SQL 里也带着 rule_index，老库要能跑通（曾经在这里炸成
-        // 「站站查询失败：no such column: t.rule_index」）。
-        let board = db.station_board_multi(&[0]).unwrap();
-        assert_eq!(board.len(), 1);
-        assert_eq!(board[0].rule_index, None);
-        // 老库没有 display_train：车站时刻表回落成车次名第一段。
-        assert_eq!(board[0].display_train, "K54");
-        let (od, _) = db.od_search_multi(&[0], &[1], 10).unwrap();
-        assert_eq!(od.len(), 1);
-        assert_eq!(od[0].rule_index, None);
-        assert_eq!(od[0].seat_mask, None);
-        // 停站也没有 display_train / platform 列：显示车次退回车次名第一段，站台为空。
-        let detail = db.train_detail(7).unwrap();
-        assert_eq!(detail.stops.len(), 2);
-        assert_eq!(detail.stops[0].display_train, "K54");
-        assert_eq!(detail.stops[0].platform, "");
-        assert!(!detail.stops[0].is_turn);
-        // 没有票价表：算不出票价（不报错）。
-        assert!(!db.has_prices());
-        assert!(
-            db.fare(crate::fare::FareQuery {
-                train_index: 7,
-                from_station: 0,
-                to_station: 1,
-            })
-            .unwrap()
-            .is_none()
-        );
-        let _ = std::fs::remove_file(&path);
-    }
-
-    #[test]
-    fn python_db_with_display_train_but_no_platform_still_queries() {
-        // `tools/decode_llt.py` 的老库有 display_train 但没 platform：两列要分开探测。
-        let path = std::env::temp_dir().join(format!(
-            "llt-python-legacy-test-{}-{:?}.sqlite",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = std::fs::remove_file(&path);
-        {
-            let conn = Connection::open(&path).unwrap();
-            conn.execute_batch(
-                "CREATE TABLE stations (station_index INTEGER PRIMARY KEY, station TEXT NOT NULL);
-                 CREATE TABLE trains (train_index INTEGER PRIMARY KEY, train TEXT NOT NULL,
-                     train_no TEXT, type TEXT, date_from INTEGER, date_to INTEGER,
-                     total_km INTEGER, days INTEGER, first_station TEXT, last_station TEXT);
-                 CREATE TABLE stops (train_index INTEGER, train TEXT, display_train TEXT, seq INTEGER,
-                     station_index INTEGER, station TEXT, km INTEGER, arrive TEXT, depart TEXT,
-                     dwell_min INTEGER, day INTEGER, arrive_min INTEGER, depart_min INTEGER);
-                 INSERT INTO stations VALUES (0, '北京');
-                 INSERT INTO trains VALUES (7, 'Z322/Z323', '322', '直达特快', 20260101, 20261231,
-                                            1000, 1, '北京', '北京');
-                 INSERT INTO stops VALUES (7, 'Z322/Z323', 'Z322', 1, 0, '北京', 0, '08:00',
-                                           '08:00', 0, 1, 480, 480);",
-            )
-            .unwrap();
-        }
-        let db = Db::open(&path).unwrap();
-        let detail = db.train_detail(7).unwrap();
-        assert_eq!(detail.stops[0].display_train, "Z322");
-        assert_eq!(detail.stops[0].platform, "");
-        // 车站时刻表也读 display_train，而不是 trains.train 全名。
-        let board = db.station_board("北京").unwrap();
-        assert_eq!(board[0].code, "Z322/Z323");
-        assert_eq!(board[0].display_train, "Z322");
-        let _ = std::fs::remove_file(&path);
-    }
-
-    #[test]
     fn data_version_falls_back_to_pragma() {
         let path = std::env::temp_dir().join(format!(
             "llt-version-test-{}-{:?}.sqlite",
@@ -910,7 +707,7 @@ mod tests {
         ));
         let _ = std::fs::remove_file(&path);
 
-        // 旧库（decode_llt.py）没有 meta 表，只可能从 PRAGMA user_version 拿到版本。
+        // 没有 meta 行时，只可能从 PRAGMA user_version 拿到版本。
         {
             let conn = Connection::open(&path).unwrap();
             conn.execute_batch(

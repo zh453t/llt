@@ -314,7 +314,7 @@ cargo run -p llt --release -- query pair 佳木斯 宝林 # 票价表里某站�
 `stops` 表另带 `display_train`（`xw.dat` 车次变化后该站显示的车次）、`platform`
 （`plat.dat` 站台 / 出站口）与 `is_turn`（`extra.dat` S4：该站是这趟车的调向站）三列，
 `trains` 另有 `type_id`（票价公式用的车型 id）与 `seat_mask`（`xw.dat` 的席别掩码，
-决定四列票价显不显示；schema ≥ 8 才有）。
+决定四列票价显不显示）。
 `query stops` 会直接展示站台、调向与全程票价，`query price` 复刻 `PriceQuery` 的算法。
 解析实现见 `crates/lltdata/src/routes.rs`、`duty.rs`、`spdata.rs`、`samecity.rs`、
 `xw.rs`、`platform.rs`、`price.rs`、`extra.rs`；票价公式在 `crates/lltdb/src/fare.rs`。

@@ -116,19 +116,10 @@ pub fn yuan(tenths: i64) -> String {
 }
 
 impl Db {
-    /// 库里有没有票价表（`llt build` 的 schema ≥ 6 才有）。
-    pub fn has_prices(&self) -> bool {
-        self.has_prices
-    }
-
     /// 算该车次这两个站之间的票价。
     ///
-    /// 返回 `None` 表示算不出来：没有票价表、库里缺车型 id（老库），
-    /// 或者这两站不在这趟车的停站里。
+    /// 返回 `None` 表示算不出来：库里缺车型 id，或者这两站不在这趟车的停站里。
     pub fn fare(&self, query: FareQuery) -> rusqlite::Result<Option<Fare>> {
-        if !self.has_prices {
-            return Ok(None);
-        }
         let type_id = self
             .conn
             .query_row(
@@ -499,9 +490,6 @@ mod tests {
         let Some(db) = fixture() else {
             return;
         };
-        if !db.has_prices() {
-            return;
-        }
         // Z132/Z133 北京丰台 → 广州白云：2280 km（与 `decode_price.py` 的输出对照）。
         // 车次与停站会随数据版本调整，缺了就直接跳过这段数值断言。
         let hits = db.search_trains("Z132/Z133", None).unwrap();

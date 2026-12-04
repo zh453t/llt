@@ -121,7 +121,7 @@ impl LocalState {
         if state.schema_version.is_none() {
             state
                 .problems
-                .push("没有 meta 表（可能是 tools/decode_llt.py 生成的旧库）".to_owned());
+                .push("没有 meta 表（不是 llt build 生成的库）".to_owned());
         }
 
         let missing: Vec<&str> = REQUIRED_TABLES

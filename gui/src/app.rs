@@ -153,8 +153,7 @@ struct StationOption {
 
 /// 车次详情里的附加数据（交路 / 经由 / 餐车）。
 ///
-/// 旧库（`tools/decode_llt.py` 生成）没有这些表，三个字段都会是空数组，
-/// 详情面板相应只显示停站表，不占额外空间。
+/// 某趟车没有某一类数据时字段为空数组，详情面板相应隐藏那一块，不占额外空间。
 #[derive(Default)]
 struct TrainExtras {
     duties: Vec<Duty>,
@@ -484,7 +483,7 @@ impl LltApp {
     /// 某一天这趟车开不开行：区间内还要过开行周期那一关。
     ///
     /// 口径与 `docs/llt-format-reverse-engineering.md` §12 一致；`rule_index` 查不到
-    /// （老库没有 `train_rules`）时退回「区间内天天开行」。
+    /// 对应规则时退回「区间内天天开行」。
     fn running(&self, date: i64, from: i64, to: i64, rule_index: Option<i64>) -> bool {
         let (period, mask) = rule_index
             .and_then(|index| self.rules.get(&index).copied())
@@ -1040,7 +1039,7 @@ impl LltApp {
                 Ok(d) => detail = Some(d),
                 Err(err) => error = Some(format!("读取车次详情失败：{err}")),
             }
-            // 附加数据缺失（旧库）时返回空数组，不影响停站表。
+            // 某类附加数据缺失时返回空数组，不影响停站表。
             extras.duties = db.duties_for(index).unwrap_or_default();
             extras.via = db.via_points(index).unwrap_or_default();
             extras.dining = db.dining_cars(index).unwrap_or_default();
@@ -3953,7 +3952,7 @@ fn find_train(db: &Db, code: &str, date: i64) -> rusqlite::Result<Option<i64>> {
 /// 交路明细要用的「每段车次：出发站/时刻 → 到达站/时刻」。
 ///
 /// 选中车次时一次查完（每段两个轻查），查不到的那段不放进 map——展开后
-/// 那一行就只写车次号（回送 / 检测车、旧库缺数据都是这种情况）。
+/// 那一行就只写车次号（回送 / 检测车、数据缺失都是这种情况）。
 fn duty_runs(db: &Db, duties: &[Duty], date: i64) -> HashMap<(i64, i64), DutyRun> {
     let mut runs = HashMap::new();
     for duty in duties {
@@ -7666,7 +7665,7 @@ fn column_head<C>(ui: &mut Ui, spec: &columns::Spec<C>, hot: bool) {
     }
 }
 
-/// 站站结果里一段行程的最低价（懒加载 + 缓存，旧库没票价表时缓存 `None`）。
+/// 站站结果里一段行程的最低价（懒加载 + 缓存，算不出时缓存 `None`）。
 fn od_fare(db: &Db, cache: &mut FareCache, hit: &OdResult) -> Option<Fare> {
     let key = (
         hit.train_index,
@@ -7695,10 +7694,9 @@ struct SeatMask {
 }
 
 impl SeatMask {
-    fn for_train(code: &str, raw: Option<i64>) -> Self {
+    fn for_train(code: &str, mask: i64) -> Self {
         Self {
-            // 老库没有 seat_mask：按全 1 处理，保持原来的「四列都算」行为。
-            bits: raw.map_or(0xFFFF, |value| value as u16),
+            bits: mask as u16,
             high_speed: matches!(code.chars().next(), Some('G' | 'D' | 'C' | 'S')),
         }
     }
