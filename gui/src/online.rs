@@ -367,7 +367,7 @@ impl OnlineFares {
             return Some(format!("在线票价失败，已用本地表：{error}"));
         }
         self.last_success?;
-        let time = jiff::Zoned::now().strftime("%H:%M").to_string();
+        let time = jiff::ZonedDateTime::now().strftime("%H:%M").to_string();
         let mut text = format!("在线票价 · {time} 更新");
         if self.overflow > 0 {
             text.push_str(&format!(" · {} 个站对未查询", self.overflow));

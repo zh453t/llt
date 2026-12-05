@@ -436,16 +436,28 @@ pub fn install(ctx: &egui::Context, pointer: Pointer) {
         apply_spacing(style);
         apply_transitions(style);
         style.visuals = light_visuals();
-        // 表格、网格统一使用斑马纹；斑马纹只用来区分行，不做装饰。
-        style.visuals.striped = true;
+        apply_table_style(style);
     });
     ctx.style_mut_of(Theme::Dark, |style| {
         apply_text_styles(style);
         apply_spacing(style);
         apply_transitions(style);
         style.visuals = dark_visuals();
-        style.visuals.striped = true;
+        apply_table_style(style);
     });
+}
+
+/// 表格的斑马纹与单元格内边距。
+///
+/// egui 0.38 起表格**忽略 `item_spacing`**，行/列间距改由 `TableStyle::cell_margin`
+/// 给，默认 `Margin::symmetric(4, 2)`：每格内容左右各退 4 点，而各列宽度
+/// （`columns::spec`）是按「文字 + 2 × [`CELL_PAD_X`]」量的，再叠一层就会把文字挤成
+/// 省略号。这里先归零，内边距仍由 `app::cell_pad` 加；行距口径随后单独补。
+fn apply_table_style(style: &mut egui::Style) {
+    // 斑马纹只用来区分行，不做装饰；两套配色共用。
+    style.visuals.grid.striped = true;
+    style.visuals.table.striped = true;
+    style.visuals.table.cell_margin = egui::Margin::ZERO;
 }
 
 /// egui 内建的过渡（弹窗淡入、滚动条淡入淡出、折叠箭头）统一时长。
@@ -503,7 +515,7 @@ fn apply_spacing(style: &mut egui::Style) {
     scroll.bar_width = scroll_bar_width();
     scroll.floating_width = scroll_bar_width();
     scroll.floating_allocated_width = scroll_bar_width() + 2.0;
-    // 拖到边界就停，别再往外拉出一截空白：egui 0.37 默认开着
+    // 拖到边界就停，别再往外拉出一截空白：egui 0.37 起默认开着
     // `KineticScrollStyle::rubber_band`（iOS 那种「越过边界有阻尼、松手弹回」）。
     // 表格上的表现是「往右/往下拖出一片空白、松手回弹」，看起来像系统 overscroll，
     // 实际是 `ScrollArea` 自己算的——关掉之后每帧末尾会把偏移夹回 `0..=max`，
@@ -580,7 +592,7 @@ fn light_visuals() -> egui::Visuals {
     visuals.extreme_bg_color = Color32::from_rgb(0xff, 0xff, 0xff);
     visuals.text_edit_bg_color = Some(Color32::from_rgb(0xff, 0xff, 0xff));
     visuals.faint_bg_color = Color32::from_rgb(0xf1, 0xf3, 0xf6);
-    visuals.code_bg_color = Color32::from_rgb(0xf1, 0xf3, 0xf6);
+    visuals.code.bg_color = Color32::from_rgb(0xf1, 0xf3, 0xf6);
     visuals.window_stroke = Stroke::new(1.0, line);
     // 链接色与选中行文字/聚焦描边用同一支深蓝，同一界面不出现两种蓝。
     visuals.hyperlink_color = Color32::from_rgb(0x1b, 0x45, 0x7d);
@@ -616,7 +628,7 @@ fn dark_visuals() -> egui::Visuals {
     visuals.extreme_bg_color = Color32::from_rgb(0x16, 0x18, 0x1b);
     visuals.text_edit_bg_color = Some(Color32::from_rgb(0x16, 0x18, 0x1b));
     visuals.faint_bg_color = Color32::from_rgb(0x21, 0x24, 0x29);
-    visuals.code_bg_color = Color32::from_rgb(0x21, 0x24, 0x29);
+    visuals.code.bg_color = Color32::from_rgb(0x21, 0x24, 0x29);
     visuals.window_stroke = Stroke::new(1.0, line);
     visuals.hyperlink_color = Color32::from_rgb(0x7d, 0xa7, 0xe8);
     visuals.warn_fg_color = Color32::from_rgb(0xe0, 0xa0, 0x5c);

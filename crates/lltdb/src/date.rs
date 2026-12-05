@@ -147,7 +147,7 @@ pub fn weekday_cn(date: Date) -> &'static str {
 
 /// 今天（本地时区）。
 pub fn today() -> Date {
-    jiff::Zoned::now().date()
+    jiff::ZonedDateTime::now().date()
 }
 
 /// 解析用户输入的日期：`2026-11-08`（ISO）或 `20261108`（数据里的写法）。

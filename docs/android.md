@@ -408,7 +408,7 @@ adb shell screencap -p /sdcard/s.png   # 无窗口也能截屏
   所以横屏右栏、平板上不会在右边留一条空；用户拖动分隔线后以拖动结果为准。
   代价是表头跟着内容一起上下滚
   （不再钉在顶部）——和站站一直以来的行为一致，换来的是「一个容器同时管两个方向」。
-- **拖到边界就停，没有橡皮筋**：egui 0.37 的 `KineticScrollStyle::rubber_band` 默认开着
+- **拖到边界就停，没有橡皮筋**：egui 0.37 起 `KineticScrollStyle::rubber_band` 默认开着
   （iOS 那种越过边界有阻尼、松手弹回）。表格上的表现是「往右/往下拖出一片空白、松手
   回弹」，看起来像 Android 系统的 overscroll，实际是 `ScrollArea` 自己算的——
   `theme::apply_spacing` 里把它关掉，每帧末尾偏移被夹回 `0..=max`，越过边界一格都不动。

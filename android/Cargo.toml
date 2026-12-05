@@ -16,7 +16,7 @@ path = "src/lib.rs"
 
 [dependencies]
 llt-gui = { path = "../gui" }
-eframe = { version = "0.37", default-features = false }
+eframe = { version = "0.38", default-features = false }
 android-activity = { version = "0.6", default-features = false, features = ["native-activity"] }
 # 取系统栏缩进用。故意用 0.21：0.22 改成了回调式 API，写法繁;
 # 两个版本共存不影响（android-activity 内部自己用 0.22）。

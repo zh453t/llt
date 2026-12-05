@@ -1019,9 +1019,11 @@ fn import_backup(source: &Path, target: &Path, backup_dir: &Path) -> anyhow::Res
 /// 备份文件名：`llt-timetable-<数据版本>-<时间>.sqlite`。
 fn backup_name(data_version: Option<&str>, stamp: Option<&str>) -> String {
     let version = data_version.unwrap_or("noversion");
-    let stamp = stamp
-        .map(str::to_owned)
-        .unwrap_or_else(|| jiff::Zoned::now().strftime("%Y%m%d-%H%M").to_string());
+    let stamp = stamp.map(str::to_owned).unwrap_or_else(|| {
+        jiff::ZonedDateTime::now()
+            .strftime("%Y%m%d-%H%M")
+            .to_string()
+    });
     format!("llt-timetable-{version}-{stamp}.sqlite")
 }
 
