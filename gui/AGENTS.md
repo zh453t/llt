@@ -44,6 +44,14 @@
   它们已经乘上了用户在「外观 → 表格行高（相对）」里设的百分比，写死数字会让这一档设置
   对那张表无效。表头必须和行高用同一个百分比（`table_resize_handles` 拿
   `第一行上沿 - 表头高度` 反推分隔线基准，两者不同步就会歪）。
+- **表格的行距、列缝与 egui 的口径**（egui 0.38 起表格不看 `item_spacing`）：行距由
+  `theme::apply_table_style` 写进 `TableStyle::cell_margin`，数值取 `theme::table_row_gap()`，
+  左右列缝是 `theme::CELL_GAP_X`（目前 0，单元格内边距另由 `CELL_PAD_X` 给）。
+  因此表头/行高仍按「内容尺寸」传给 `TableBuilder::header`、`body.rows`，而**量总高、
+  画表头下的分隔线、反推第一行位置时要用 `theme::{list,detail}_header_total()` 与
+  `theme::table_row_gap()`**——少算这一份就会把最后一行切掉半截。
+  想要非零列缝要同时改 `CELL_GAP_X` 与 `cell_margin` 的左右份，否则列宽分配、整页内容
+  宽度、拖动分隔线的位置三处会各算各的。
 - 避免硬编码重复的样式参数。
 - 避免不必要的内存分配和数据复制。
 - 不在 UI 绘制过程中执行耗时数据库操作。

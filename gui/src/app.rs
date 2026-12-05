@@ -2489,7 +2489,7 @@ impl LltApp {
                     let margin = f32::from(ui.spacing().scroll.content_margin.left);
                     let viewport = ui.available_width();
                     let stale = column_layout_stale(ui, "train_stops");
-                    let natural = stops_table_width(ui, self.stop_columns.as_deref(), viewport);
+                    let natural = stops_table_width(self.stop_columns.as_deref(), viewport);
                     // 用户把列拖宽后表格内容宽度要跟上去；窗口尺寸变了的那一帧
                     // 回到自然宽度，让列重新自适应。
                     let needed = if stale {
@@ -2585,7 +2585,7 @@ impl LltApp {
                         ui,
                         ("train_stops_page", self.detail_gen),
                         stops_height,
-                        theme::detail_header_height(),
+                        theme::detail_header_total(),
                         |ui| {
                             // 这一页的停站表要铺满滚动区：内容宽度就是它自己的可用宽度。
                             let content_width = ui.available_width();
@@ -2684,7 +2684,7 @@ impl LltApp {
                         let margin = f32::from(ui.spacing().scroll.content_margin.left);
                         let viewport = ui.available_width();
                         let stale = column_layout_stale(ui, "train_stops");
-                        let natural = stops_table_width(ui, self.stop_columns.as_deref(), viewport);
+                        let natural = stops_table_width(self.stop_columns.as_deref(), viewport);
                         // 用户把列拖宽后表格内容宽度要跟上去；窗口尺寸变了的那一帧
                         // 回到自然宽度，让列重新自适应。
                         let needed = if stale {
@@ -2830,11 +2830,11 @@ impl LltApp {
         ui.add_space(theme::GAP_XS);
         // 高度按整行取整（同经由弹窗），避免表格底部出现半截行。
         let height = ui.available_height();
-        let pitch = theme::detail_row_height() + ui.spacing().item_spacing.y;
-        let rows = ((height - theme::detail_header_height()) / pitch)
+        let pitch = theme::detail_row_height() + theme::table_row_gap();
+        let rows = ((height - theme::detail_header_total()) / pitch)
             .floor()
             .max(1.0);
-        let max_height = theme::detail_header_height() + rows * pitch;
+        let max_height = theme::detail_header_total() + rows * pitch;
         via_table_ui(ui, via, stations_only, stops, index, max_height, "side");
         self.via_stations_only = stations_only;
         if close {
@@ -4431,14 +4431,14 @@ fn header_ui(
 }
 
 /// 停站表要占多宽：列比可用宽度窄时就是可用宽度（铺满），否则是各列自然宽度之和。
-fn stops_table_width(ui: &Ui, custom: Option<&[columns::StopColumn]>, content_width: f32) -> f32 {
+fn stops_table_width(custom: Option<&[columns::StopColumn]>, content_width: f32) -> f32 {
     let specs = table_specs(
         custom,
         columns::StopColumn::auto,
         columns::StopColumn::spec,
         content_width,
     );
-    let (_, total) = column_widths(&specs, content_width, ui.spacing().item_spacing.x);
+    let (_, total) = column_widths(&specs, content_width, theme::CELL_GAP_X);
     total
 }
 
@@ -4602,7 +4602,7 @@ fn stops_table_ui(
 ) -> Option<String> {
     use columns::StopColumn as Col;
     let specs: Vec<columns::Spec<Col>> = table_specs(custom, Col::auto, Col::spec, content_width);
-    let spacing = ui.spacing().item_spacing.x;
+    let spacing = theme::CELL_GAP_X;
     let (widths, _) = column_widths(&specs, content_width, spacing);
     let width = content_width;
     // 首站开车时刻：均速的起点（首站本身没有均速可言，显示 ---）。
@@ -4612,8 +4612,9 @@ fn stops_table_ui(
     // 先按自然列宽估一份给 `allocate_ui`，真正画之前再按拖动后的实际列宽算一次。
     let badges = stop_badges(stops);
     let estimate = StopRowPlan::new(ui, stops, &badges, last_seq, station_width(&specs, &widths));
+    // 表头、每一行都比「内容高度」多一份行距（见 `theme::table_row_gap`）。
     let height =
-        theme::detail_header_height() + estimate.total(ui.spacing().item_spacing.y) + theme::GAP_S;
+        theme::detail_header_total() + estimate.total(theme::table_row_gap()) + theme::GAP_S;
     let mut clicked = None;
     ui.allocate_ui_with_layout(
         egui::vec2(width, height),
@@ -4796,11 +4797,11 @@ fn stops_table_ui(
                 TableGeometry {
                     edges: &edges,
                     first_row,
-                    header_height: theme::detail_header_height(),
+                    header_height: theme::detail_header_total(),
                 },
                 Col::resizable,
             );
-            paint_header_line(ui, header_top, theme::detail_header_height());
+            paint_header_line(ui, header_top, theme::detail_header_total());
         },
     );
     clicked
@@ -5033,12 +5034,12 @@ fn via_table_ui(
     let station_width = (width * 0.32).clamp(96.0, 132.0) + theme::CELL_PAD_X * 2.0;
     let header_top = ui.cursor().top();
     // max_height 是「表头 + 表体」的总高度；max_scroll_height 只约束表体。
-    let pitch = theme::detail_row_height() + ui.spacing().item_spacing.y;
+    let pitch = theme::detail_row_height() + theme::table_row_gap();
     // 多出来的那一条到底多高由字体决定，别写死「字号 + 常数」。
     let line_height = ui
         .ctx()
         .fonts_mut(|fonts| fonts.row_height(&egui::FontId::proportional(theme::FONT_BODY)));
-    let body_max = (max_height - theme::detail_header_height()).max(pitch);
+    let body_max = (max_height - theme::detail_header_total()).max(pitch);
     let mut table = TableBuilder::new(ui)
         .id_salt(("via_table", id, salt, width.round() as i32))
         .striped(true)
@@ -5171,7 +5172,7 @@ fn via_table_ui(
                 draw(row, index);
             });
         });
-    paint_header_line(ui, header_top, theme::detail_header_height());
+    paint_header_line(ui, header_top, theme::detail_header_total());
 }
 
 /// 经由的图例：圆点颜色和表格一一对应，文字保持常规颜色。
@@ -5989,11 +5990,11 @@ fn via_page_ui(
             ui.add_space(theme::GAP_XS);
             // 整页也按整行取整，避免首屏最下面出现半截行。
             let height = ui.available_height();
-            let pitch = theme::detail_row_height() + ui.spacing().item_spacing.y;
-            let rows = ((height - theme::detail_header_height()) / pitch)
+            let pitch = theme::detail_row_height() + theme::table_row_gap();
+            let rows = ((height - theme::detail_header_total()) / pitch)
                 .floor()
                 .max(1.0);
-            let max_height = theme::detail_header_height() + rows * pitch;
+            let max_height = theme::detail_header_total() + rows * pitch;
             via_table_ui(
                 ui,
                 &extras.via,
@@ -7052,10 +7053,10 @@ fn result_table<C: Copy>(
     mut cell: impl FnMut(&mut Ui, C, usize),
 ) -> Option<i64> {
     let layout = table_layout_width(ui);
-    let spacing = ui.spacing().item_spacing.x;
+    let spacing = theme::CELL_GAP_X;
     let dim_color = theme::meta_color(ui);
-    let pitch = theme::list_row_height() + ui.spacing().item_spacing.y;
-    let height = theme::list_header_height() + rows.count as f32 * pitch + theme::GAP_S;
+    let pitch = theme::list_row_height() + theme::table_row_gap();
+    let height = theme::list_header_total() + rows.count as f32 * pitch + theme::GAP_S;
     // 键盘光标：上下 / Home / End / PageUp / PageDown 先算好，滚动到它，
     // `Enter` 当成点行（打开详情）。被文本输入、弹窗或模态吃掉时不抢键。
     // 结果变少（筛选 / 日期）时把光标夹回最后一行。
@@ -7086,7 +7087,7 @@ fn result_table<C: Copy>(
     }
     let mut clicked = None;
     let mut clicked_index = None;
-    scrollable_table(ui, salt, height, theme::list_header_height(), |ui| {
+    scrollable_table(ui, salt, height, theme::list_header_total(), |ui| {
         let (computed, _) = column_widths(specs, layout, spacing);
         let mut widths = table_widths(ui, salt, specs, computed, key, column_viewport_of(layout));
         apply_resize_drag(ui, salt, specs, &mut widths, resizable);
@@ -7094,7 +7095,7 @@ fn result_table<C: Copy>(
         // 表格自己不再套滚动区（外面 `scrollable_table` 已经是一层），
         // 所以把目标行折算成 rect 交给外层滚动区，`scroll_to_row` 在这里不起作用。
         if let Some(index) = scroll_to {
-            let top = ui.cursor().top() + theme::list_header_height();
+            let top = ui.cursor().top() + theme::list_header_total();
             let rect = egui::Rect::from_min_size(
                 egui::pos2(ui.max_rect().left(), top + index as f32 * pitch),
                 egui::vec2(1.0, pitch),
@@ -7172,7 +7173,7 @@ fn result_table<C: Copy>(
             TableGeometry {
                 edges: &edges,
                 first_row,
-                header_height: theme::list_header_height(),
+                header_height: theme::list_header_total(),
             },
             resizable,
         );
@@ -7626,7 +7627,7 @@ fn table_resize_handles<C: Copy>(
     let (edges, header_height) = (geometry.edges, geometry.header_height);
     let touch = theme::pointer() == theme::Pointer::Touch;
     let line_bottom = ui.min_rect().bottom();
-    let spacing = ui.spacing().item_spacing.x;
+    let spacing = theme::CELL_GAP_X;
     let grab = theme::resize_grab_radius();
     // 只有表头那一条横带能调宽：行上的拖动（哪怕贴着分隔线）全部留给外层
     // 滚动区，表格该横滚/竖滚照常。触摸时还要先按住约 0.4 秒。

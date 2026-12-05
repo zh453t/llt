@@ -228,6 +228,32 @@ pub fn detail_row_height() -> f32 {
     row_height(base, row_percent())
 }
 
+/// 表格行距：相邻两行之间、以及表头与第一行之间的竖直留白。
+///
+/// egui 0.37 及以前，这份空白由 `egui_extras::Table` 自己按 `item_spacing.y` 留；
+/// 0.38 起表格不再看 `item_spacing`，行距写进 `TableStyle::cell_margin`
+/// （见 `install` 里的 `apply_table_style`，上下各一半）。宽度、行高仍是「内容尺寸」，
+/// 量表格总高 / 定位表头时要把这一份加上（见 [`list_header_total`] / [`detail_header_total`]）。
+pub fn table_row_gap() -> f32 {
+    match pointer() {
+        Pointer::Mouse => 7.0,
+        Pointer::Touch => 8.0,
+    }
+}
+
+/// 列表表头总占高（内容高度 + 行距）。
+///
+/// `TableBuilder::header` 收的仍是不含行距的内容高度（[`list_header_height`]）；
+/// 算表格总高、画表头下的分隔线、反推行位置时用这一个。
+pub fn list_header_total() -> f32 {
+    list_header_height() + table_row_gap()
+}
+
+/// 详情表头总占高（内容高度 + 行距），用途同 [`list_header_total`]。
+pub fn detail_header_total() -> f32 {
+    detail_header_height() + table_row_gap()
+}
+
 /// 换行行里「标记那一行」的高度（下限）：一行 [`FONT_META`] 文字加一点上下余量。
 ///
 /// 站名旁边放不下标记时（触摸屏 / 窄窗），标记会另起一行，那一行就用这个高度；
@@ -327,6 +353,18 @@ pub const LANDSCAPE_RAIL_WIDTH: f32 = 72.0;
 pub const GAP_XS: f32 = 4.0;
 pub const GAP_S: f32 = 8.0;
 pub const GAP_M: f32 = 12.0;
+
+/// 表格单元格左右的缝隙（隔离列用的空白）。
+///
+/// egui 0.38 起 `egui_extras::Table` 不再用 `item_spacing` 把单元格隔开（源码里表头
+/// 直接把 `item_spacing` 清零），列与列紧挨着排，缝隙改由 `TableStyle::cell_margin`
+/// 给。这里钉住 0：列宽的分配（`app::column_widths` 的 `spacing` 参数）、
+/// 整页内容宽度、列分隔线的拖动位置全按「没有缝」算。
+///
+/// 想要有缝就得同时改两处口径，否则表格要么右边多出一列空白，要么分线拖不准：
+/// 非零时还要把 `cell_margin` 的左右份补上（见 `install` 里的 `apply_table_style`），
+/// 而单元格左右内边距已经由 [`CELL_PAD_X`] 给了。
+pub const CELL_GAP_X: f32 = 0.0;
 
 /// 表格单元格的左右内边距：文字 / 数字两侧各留一点，不贴着列边界。
 ///
@@ -447,17 +485,31 @@ pub fn install(ctx: &egui::Context, pointer: Pointer) {
     });
 }
 
-/// 表格的斑马纹与单元格内边距。
+/// 表格的行距与斑马纹。
 ///
-/// egui 0.38 起表格**忽略 `item_spacing`**，行/列间距改由 `TableStyle::cell_margin`
-/// 给，默认 `Margin::symmetric(4, 2)`：每格内容左右各退 4 点，而各列宽度
-/// （`columns::spec`）是按「文字 + 2 × [`CELL_PAD_X`]」量的，再叠一层就会把文字挤成
-/// 省略号。这里先归零，内边距仍由 `app::cell_pad` 加；行距口径随后单独补。
+/// egui 0.38 起表格**忽略 `item_spacing`**（`egui_extras::Table` 的表头里直接把
+/// `item_spacing` 清零，源码注释写的是「the only gap between the header and the body
+/// is that of the header line」），行/列间距改由 `TableStyle::cell_margin` 给，默认
+/// `Margin::symmetric(4, 2)`。直接用默认值会有两处走样：
+///
+/// * 每格内容左右各退 4 点，而各列宽度（`columns::spec`）是按「文字 + 2 ×
+///   [`CELL_PAD_X`]」量的，再叠一层就会把文字挤成省略号，所以左右归零，内边距仍由
+///   `app::cell_pad` 加；
+/// * 行距白白少掉原来的 `item_spacing.y`（鼠标 7 点 / 触摸 8 点），行高 90% 时行距
+///   从 34 点变 27 点，整张表明显变挤。竖直方向补回这个差距（上下各一半，与 egui 自己
+///   拆 `item_spacing` 的口径一致），行距、斑马纹宽度、整表高度都与升级前一致。
 fn apply_table_style(style: &mut egui::Style) {
     // 斑马纹只用来区分行，不做装饰；两套配色共用。
     style.visuals.grid.striped = true;
     style.visuals.table.striped = true;
-    style.visuals.table.cell_margin = egui::Margin::ZERO;
+
+    let gap = table_row_gap().round() as i8;
+    style.visuals.table.cell_margin = egui::Margin {
+        left: 0,
+        right: 0,
+        top: gap / 2,
+        bottom: gap - gap / 2,
+    };
 }
 
 /// egui 内建的过渡（弹窗淡入、滚动条淡入淡出、折叠箭头）统一时长。
@@ -494,10 +546,7 @@ fn apply_text_styles(style: &mut egui::Style) {
 fn apply_spacing(style: &mut egui::Style) {
     let spacing = &mut style.spacing;
     // 行高在触摸屏上大一号，行距同比放大，免得表格看起来贴在一起。
-    let gap_y = match pointer() {
-        Pointer::Mouse => 7.0,
-        Pointer::Touch => 8.0,
-    };
+    let gap_y = table_row_gap();
     spacing.item_spacing = Vec2::new(GAP_S, gap_y);
     spacing.button_padding = Vec2::new(11.0, 6.0);
     // 输入框、按钮、日期选择器都以此为最小高度，保证同一行高度一致。
@@ -650,6 +699,25 @@ fn dark_visuals() -> egui::Visuals {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn table_row_gap_matches_cell_margin() {
+        // egui 0.38 起行距只能从 `TableStyle::cell_margin` 给：写进去的竖直份、以及
+        // 表头总高里多的那一份，都必须等于 `table_row_gap()`，否则行距会凭空少掉。
+        for pointer in [Pointer::Mouse, Pointer::Touch] {
+            let ctx = egui::Context::default();
+            install(&ctx, pointer);
+            let gap = table_row_gap();
+            for theme in [Theme::Light, Theme::Dark] {
+                let margin = ctx.style_of(theme).visuals.table.cell_margin;
+                assert_eq!(margin.sum().y, gap);
+                // 左右由 `CELL_PAD_X` 管，表格不再自己留列缝。
+                assert_eq!(margin.sum().x, CELL_GAP_X);
+            }
+            assert_eq!(list_header_total() - list_header_height(), gap);
+            assert_eq!(detail_header_total() - detail_header_height(), gap);
+        }
+    }
 
     #[test]
     fn row_height_scales_but_keeps_text_inside() {
