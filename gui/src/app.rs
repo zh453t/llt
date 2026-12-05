@@ -722,6 +722,8 @@ impl LltApp {
                     .map(|picked| columns::keys(picked, columns::StopColumn::key)),
                 widths: self.column_widths.clone(),
             },
+            // 后端只在启动时用一次，界面上没有入口：原样带回去，不要让一次落盘把它抹成 `auto`。
+            render: self.persisted.render.clone(),
         }
     }
 

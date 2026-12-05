@@ -40,6 +40,31 @@ pub struct ScreenInsets {
     pub right: u32,
 }
 
+/// 启动时怎么挑渲染后端。
+///
+/// wgpu 的默认做法是把 `PRIMARY | GL` 里的后端**全部**实例化：每个后端的驱动都会起来，
+/// 各自占几十 MB 私有内存（本机实测：三个全开 365 MB、只开 Vulkan 278 MB、只开 GL 253 MB），
+/// 而界面只会用一个。桌面因此按顺序探测，命中第一个就只启用它；Android 交给系统（驱动组合
+/// 由设备决定，多探一个只会多花启动时间）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GpuPick {
+    /// 按顺序探测适配器，只启用第一个能用的后端；一个都探不到时退回 wgpu 的默认全开。
+    Probe(&'static [wgpu::Backends]),
+    /// 交给 wgpu（后端全开）。
+    Auto,
+}
+
+/// 桌面探测后端的顺序：Vulkan → DX12 → GL。
+///
+/// Vulkan 放最前：它就是 wgpu 在 Windows 上本来会选中的那个（收窄之后选中的后端不变），
+/// 驱动给的堆也最小；DX12 是没装 Vulkan 驱动 / 远程桌面时的兜底（还能退到 WARP 软件光栅）；
+/// GL 放最后（占得最少，但依赖显卡厂商的 GL 3.3 驱动）。
+const DESKTOP_GPU_CANDIDATES: &[wgpu::Backends] = &[
+    wgpu::Backends::VULKAN,
+    wgpu::Backends::DX12,
+    wgpu::Backends::GL,
+];
+
 /// 系统栏缩进的来源。
 ///
 /// 桌面是固定值（全 0）；Android 上窗口的 `WindowInsets` 要等第一次布局后才有值，
@@ -183,6 +208,8 @@ pub struct Platform {
     pub bars: Option<Arc<dyn SystemBars>>,
     /// 额外字体目录（Android 把内置的中文粗体解到应用目录，放这里；桌面为空）。
     pub font_dirs: Vec<PathBuf>,
+    /// 启动时怎么挑渲染后端（桌面按候选顺序探测，Android 交给 wgpu）。
+    pub gpu: GpuPick,
 }
 
 impl Platform {
@@ -205,6 +232,7 @@ impl Platform {
             control: None,
             bars: None,
             font_dirs: Vec::new(),
+            gpu: GpuPick::Probe(DESKTOP_GPU_CANDIDATES),
         }
     }
 }
@@ -221,6 +249,9 @@ pub fn run_desktop() -> eframe::Result {
 ///
 /// 视口提示（默认尺寸、最小尺寸、按屏幕收敛）在 Android 上由 winit 忽略，
 /// 不需要为两个平台各写一份。
+///
+/// `wgpu_options` 不在这里填：用哪个后端要看配置（`render.backend`），
+/// 由 [`run_with`] 统一决定，那边才知道配置路径与平台策略。
 pub fn options() -> eframe::NativeOptions {
     eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -228,19 +259,21 @@ pub fn options() -> eframe::NativeOptions {
             .with_min_inner_size([480.0, 280.0])
             .with_clamp_size_to_monitor_size(true),
         renderer: eframe::Renderer::Wgpu,
-        wgpu_options: wgpu_options(),
         ..Default::default()
     }
 }
 
-/// wgpu 设备的上限取适配器自己报的值。
+/// wgpu 的配置：启用哪些后端 + 设备描述。
+///
+/// 设备上限取适配器自己报的值。
 ///
 /// 默认的 `wgpu::Limits::default()` 对某些后端偏高：Android 模拟器的 SwiftShader
 ///  Vulkan 只给 `max_uniform_buffer_binding_size = 16 KiB`（默认要 64 KiB），
 /// 照抄默认值会直接开不了设备（`Limit ... is better than allowed`）。
 /// 桌面显卡的上限本来就不低于默认值，这样改不会改变桌面行为。
-fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
+fn wgpu_options(backends: wgpu::Backends) -> eframe::egui_wgpu::WgpuConfiguration {
     let mut setup = eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+    setup.instance_descriptor.backends = backends;
     setup.device_descriptor = Arc::new(|adapter| wgpu::DeviceDescriptor {
         label: Some("llt-gui"),
         required_limits: adapter.limits(),
@@ -252,18 +285,58 @@ fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
     }
 }
 
+/// 到底启用哪些后端：`WGPU_BACKEND` 环境变量 > 配置里钉死的 > 平台探测。
+fn resolve_backends(pinned: Option<wgpu::Backends>, pick: GpuPick) -> wgpu::Backends {
+    // `WGPU_BACKEND=vulkan` 是 wgpu 自己的约定，调试与量内存时用它绕开配置。
+    if let Some(from_env) = wgpu::Backends::from_env() {
+        return from_env;
+    }
+    if let Some(pinned) = pinned {
+        return pinned;
+    }
+    match pick {
+        GpuPick::Auto => default_backends(),
+        GpuPick::Probe(candidates) => probe(candidates).unwrap_or_else(default_backends),
+    }
+}
+
+/// wgpu / eframe 缺省那一套（能用的都开）：一个后端也探不到时退回这里，宁可多吃内存。
+fn default_backends() -> wgpu::Backends {
+    wgpu::Backends::PRIMARY | wgpu::Backends::GL
+}
+
+/// 按顺序找一个能列出适配器的后端，只启用它。
+///
+/// 探测代价是一次 `Instance` 创建 + 适配器枚举（本机约 60 ms）；相比让每个后端的驱动都
+/// 初始化一遍（几百 MB），这点启动时间划算。探出来的实例用完就丢，真正给界面用的是 eframe 建的。
+fn probe(candidates: &[wgpu::Backends]) -> Option<wgpu::Backends> {
+    candidates.iter().copied().find(|&backends| {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        !pollster::block_on(instance.enumerate_adapters(backends)).is_empty()
+    })
+}
+
 /// 用给定的路径启动界面。
 ///
 /// 数据库与配置文件由调用方决定位置：桌面是「可执行文件旁」（绿色版），
 /// Android 是应用私有目录（`internal_data_path()`），两条路径都不做隐式搜索。
-/// 平台差异（安全区、输入法、指针类型）都在 [`Platform`] 里，桌面用
-/// [`Platform::desktop`]。
+/// 平台差异（安全区、输入法、指针类型、渲染后端）都在 [`Platform`] 里，桌面用
+/// [`Platform::desktop`]。渲染后端在这里定下来：wgpu 设备一建就不能换，而它要等配置里的
+/// `render.backend`（见 [`config::load_backend`]）与平台策略（[`GpuPick`]）一起决定。
 pub fn run_with(
-    options: eframe::NativeOptions,
+    mut options: eframe::NativeOptions,
     db_path: PathBuf,
     config_path: PathBuf,
     platform: Platform,
 ) -> eframe::Result {
+    // 后端要在建窗口 / 建设备之前定下来，而配置是 `LltApp::new` 里才正式解析的，
+    // 所以先单独把 `render.backend` 读出来（`load_backend` 无副作用，也不出提示）。
+    let pinned = config::load_backend(&config_path).pinned();
+    options.wgpu_options = wgpu_options(resolve_backends(pinned, platform.gpu));
+
     eframe::run_native(
         APP_TITLE,
         options,

@@ -16,6 +16,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use eframe::egui;
+use eframe::wgpu;
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
@@ -55,6 +56,8 @@ pub struct Settings {
     pub columns: ColumnSettings,
     /// 外观：字号 / 控件随界面缩放一起变。
     pub appearance: AppearanceSettings,
+    /// 渲染：用哪个 wgpu 后端（见 [`GpuBackend`]）。
+    pub render: RenderSettings,
 }
 
 /// 与具体查询无关的界面状态。
@@ -107,6 +110,45 @@ impl AppearanceSettings {
             self.row_percent
         } else {
             100
+        }
+    }
+}
+
+/// 渲染相关（`render` 段）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RenderSettings {
+    /// 用哪个 wgpu 后端。
+    pub backend: GpuBackend,
+}
+
+/// 用哪个 wgpu 后端（`render.backend`）。
+///
+/// wgpu 的默认做法是把 Vulkan / DX12 / GL **全部**实例化，每个后端的驱动都会起来，
+/// 各自占几十 MB 私有内存（本机实测：三个全开 365 MB、只开 Vulkan 278 MB、只开 GL 253 MB），
+/// 而界面只会用一个。所以缺省 `auto`：桌面按 [`crate::GpuPick`] 的顺序探测，只启用命中的那个。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpuBackend {
+    /// 按平台给的顺序探测（桌面 Vulkan → DX12 → GL）；Android 交给 wgpu。
+    #[default]
+    Auto,
+    /// 只开 Vulkan。
+    Vulkan,
+    /// 只开 Direct3D 12（Windows）：没装 Vulkan 驱动、远程桌面时靠它，还能退到 WARP。
+    Dx12,
+    /// 只开 OpenGL：驱动堆最小，但要求显卡厂商的 GL 3.3 驱动（远程桌面 / 裸机无驱动不可用）。
+    Gl,
+}
+
+impl GpuBackend {
+    /// 钉死的后端；`Auto` 返回 `None`，由平台策略（[`crate::GpuPick`]）决定。
+    pub fn pinned(self) -> Option<wgpu::Backends> {
+        match self {
+            Self::Auto => None,
+            Self::Vulkan => Some(wgpu::Backends::VULKAN),
+            Self::Dx12 => Some(wgpu::Backends::DX12),
+            Self::Gl => Some(wgpu::Backends::GL),
         }
     }
 }
@@ -230,6 +272,7 @@ impl Default for Settings {
             detail: DetailSettings::default(),
             columns: ColumnSettings::default(),
             appearance: AppearanceSettings::default(),
+            render: RenderSettings::default(),
         }
     }
 }
@@ -270,6 +313,25 @@ pub fn load(path: &Path) -> (Settings, Option<String>) {
             )
         }
     }
+}
+
+/// 只读出 `render.backend`。
+///
+/// 建窗口之前就得知道用哪个后端（设备一建就不能换），而配置是在 `LltApp::new` 里才正式
+/// 解析的，所以这里先单独读一项。与 [`load`] 不同：**没有副作用**——不改名坏文件、不出提示、
+/// 缺字段就用默认值，真正的解析与告警仍由 `LltApp::new` 里那次 [`load`] 负责。
+pub fn load_backend(path: &Path) -> GpuBackend {
+    #[derive(Deserialize, Default)]
+    #[serde(default)]
+    struct BackendOnly {
+        render: RenderSettings,
+    }
+
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<BackendOnly>(&text).ok())
+        .map(|only| only.render.backend)
+        .unwrap_or_default()
 }
 
 /// 写入配置：先写 `llt-gui.json.tmp` 再改名覆盖。
@@ -405,6 +467,9 @@ mod tests {
                     station: None,
                     stops: None,
                 },
+            },
+            render: RenderSettings {
+                backend: GpuBackend::Gl,
             },
         }
     }
@@ -597,5 +662,58 @@ mod tests {
         );
         // 取不到 exe 路径时退回当前目录。
         assert_eq!(resolve(None, None, None, cwd), cwd.join(CONFIG_FILE));
+    }
+
+    #[test]
+    fn backend_is_persisted_as_snake_case() {
+        let dir = tempdir();
+        let path = dir.join(CONFIG_FILE);
+        save(&path, &sample()).unwrap();
+
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"backend\": \"gl\""), "{text}");
+        assert_eq!(load(&path).0.render.backend, GpuBackend::Gl);
+        // 老配置没有 render 段：按 `auto`（探测），行为与加这一项之前一样。
+        assert_eq!(Settings::default().render.backend, GpuBackend::Auto);
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn load_backend_tolerates_anything() {
+        let dir = tempdir();
+        let path = dir.join(CONFIG_FILE);
+
+        // 没有文件：`auto`，且不会顺手创建一份。
+        assert_eq!(load_backend(&path), GpuBackend::Auto);
+        assert!(!path.exists());
+
+        // 坏 JSON：仍然是 `auto`，但**不**像 `load` 那样改名 `.bad`（无副作用）。
+        fs::write(&path, b"{ render: ").unwrap();
+        assert_eq!(load_backend(&path), GpuBackend::Auto);
+        assert!(path.exists());
+
+        // 手写四档都要认。
+        for (text, want) in [
+            ("\"auto\"", GpuBackend::Auto),
+            ("\"vulkan\"", GpuBackend::Vulkan),
+            ("\"dx12\"", GpuBackend::Dx12),
+            ("\"gl\"", GpuBackend::Gl),
+        ] {
+            fs::write(&path, format!(r#"{{ "render": {{ "backend": {text} }} }}"#)).unwrap();
+            assert_eq!(load_backend(&path), want);
+        }
+
+        // 认不出的后端名算解析失败（与其它字段同一条规矩）。
+        fs::write(&path, r#"{ "render": { "backend": "metal" } }"#).unwrap();
+        assert_eq!(load_backend(&path), GpuBackend::Auto);
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn backend_names_map_to_wgpu_backends() {
+        assert_eq!(GpuBackend::Auto.pinned(), None);
+        assert_eq!(GpuBackend::Vulkan.pinned(), Some(wgpu::Backends::VULKAN));
+        assert_eq!(GpuBackend::Dx12.pinned(), Some(wgpu::Backends::DX12));
+        assert_eq!(GpuBackend::Gl.pinned(), Some(wgpu::Backends::GL));
     }
 }
