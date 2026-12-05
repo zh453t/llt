@@ -5,10 +5,13 @@
 //! 这里再把思源黑体 / 苹方插到 `Proportional` 字体链最前面，让中英文正文
 //! 优先用它们；另外注册一个真正的粗体字族，供详情页车次号等少量文字使用。
 
+use std::fs::File;
+use std::ops::Deref;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use eframe::egui::{self, FontData, FontFamily};
+use memmap2::Mmap;
 
 /// 正文字体候选，按优先级排列：思源黑体 → 苹方。
 ///
@@ -151,27 +154,55 @@ fn load_first(
     dirs.extend(font_dirs());
     for (file, wanted_face) in candidates {
         for dir in &dirs {
-            let Ok(bytes) = std::fs::read(dir.join(file)) else {
+            let Some(blob) = map_font(&dir.join(file)) else {
                 continue;
             };
-            if bytes.is_empty() {
-                continue;
-            }
+            let bytes: &[u8] = &blob;
             let index = match wanted_face {
                 None => 0,
                 // 集合里没有想要的那款字形就换下一个候选，避免拿错语种/字重。
-                Some(wanted) => match face_index(&bytes, wanted) {
+                Some(wanted) => match face_index(bytes, wanted) {
                     Some(index) => index,
                     None => continue,
                 },
             };
-            return Some((
-                (*file).to_owned(),
-                FontData::from_blob(Arc::new(bytes), index),
-            ));
+            return Some(((*file).to_owned(), FontData::from_blob(blob, index)));
         }
     }
     None
+}
+
+/// 只读映射进来的字体文件。
+///
+/// 思源黑体常规体 8 MB、粗体再 8 MB：`fs::read` 会把整份拷进进程的**私有**堆（实测常驻
+/// 多 16 MB），而映射只占文件缓存，进程只为真正读过的页付代价。
+struct MappedFont(Mmap);
+
+impl AsRef<[u8]> for MappedFont {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl Deref for MappedFont {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+/// 映射一个字体文件；打不开 / 空文件时返回 `None`（按「没有这个候选」处理）。
+fn map_font(path: &std::path::Path) -> Option<Arc<MappedFont>> {
+    let file = File::open(path).ok()?;
+    // SAFETY: 只读映射。字体装在系统字体目录里，进程跑着的时候不会被改写；即使被替换
+    // （用户重装字体），映射仍然指向旧文件的内容——Windows 上被占用的文件是「延迟删除」，
+    // 不会截断到 0 字节。
+    let map = unsafe { Mmap::map(&file) }.ok()?;
+    if map.is_empty() {
+        return None;
+    }
+    Some(Arc::new(MappedFont(map)))
 }
 
 /// 在 TTC/OTC 集合里按 PostScript 名挑 face 序号；单字形文件返回 0。
