@@ -23,6 +23,8 @@ inspection = ["eframe/inspection"]
 [dependencies]
 egui_extras.workspace = true
 jiff.workspace = true
+memmap2.workspace = true
+pollster.workspace = true
 rusqlite.workspace = true
 lltdb.workspace = true
 lltdata.workspace = true

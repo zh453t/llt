@@ -25,6 +25,10 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0"
 unicode-width = "0.2"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
+# 字体文件只读映射（思源黑体一份 8 MB，整份读进堆会白白多占私有内存）。
+memmap2 = "0.9.12"
+# 启动时同步探测 wgpu 后端用（与 eframe 自己用的是同一个 crate，不会多编一份）。
+pollster = "1.0.3"
 tempfile = "3.27.0"
 ureq = "3.5.2"
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }

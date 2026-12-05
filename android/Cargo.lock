@@ -1983,6 +1983,8 @@ dependencies = [
  "lltdata",
  "lltdb",
  "lltnet",
+ "memmap2",
+ "pollster",
  "rusqlite",
  "serde",
  "serde_json",
