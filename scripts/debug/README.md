@@ -29,7 +29,7 @@ $env:EGUI_INSPECTION = '1'
 cargo run -p llt-gui --features inspection
 ```
 
-跑起来后向 `127.0.0.1:5719` 连上即可（pi 的 `egui` MCP 已配好）。注意两点：
+跑起来后向 `127.0.0.1:5719` 连上即可（`egui-mcp` 需自行安装并注册为 MCP 服务器）。注意两点：
 - 点表格**行**要落在单元格的空白处（文字标签会把点击吃掉），这是测试工具的限制，不是应用 bug。
 - 看列宽 / 布局别靠截图像素推算：需要精确值临时加 `eprintln!`，验完删掉（见 AGENTS.md §4）。
 
