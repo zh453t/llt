@@ -54,9 +54,10 @@ GUI 项目基于 [`egui`](https://github.com/emilk/egui), Android 与桌面共�
 2. 没有库（或库结构过旧）时界面是恢复页，点主按钮下载 / 重建，也可以导入备份。
 3. 导入本地数据库：将数据库 `llt-timetable.sqlite` 放在 exe 同目录；
    亦可用 `--db <path>` 或环境变量 `LLT_DB` 指定。
-3. 配置写在 exe 旁的 `llt-gui.json`（当前标签页、查询词、主题、列设置与列宽）。
+3. 配置写在 exe 旁的 `llt-gui.json`（当前标签页、查询词、主题、列设置与列宽、渲染后端）。
    绿色版：整个目录复制走，配置跟数据一起过去。只读目录写不进去时可用 `--config <path>`
-   或 `LLT_CONFIG` 指到可写位置。
+   或 `LLT_CONFIG` 指到可写位置。缺省只启用一个 wgpu 后端（Vulkan → DX12 → GL 探测），
+   想再省内存可以把 `render.backend` 钉成 `gl`，细节见 [`docs/gui-config.md`](docs/gui-config.md)。
 
 ### 命令行
 

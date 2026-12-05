@@ -100,6 +100,7 @@
   "od":      { "from": "北京", "to": "上海", "fuzzy": true, "online_fares": false },
   "detail":  { "via_stations_only": true },
   "appearance": { "scale_percent": 100, "row_percent": 100 },
+  "render":  { "backend": "auto" },
   "columns": {
     "od":      ["status", "code", "from", "depart", "arrive"],
     "train":   null,
@@ -130,6 +131,11 @@
 数值，由 `theme::list_row_height` / `detail_row_height`（以及它们的表头版本）乘上去；
 行高不会被压到贴字——低于「一行正文 + 2 点」时按这个下限算（桌面 28 × 90% = 25.2 仍在
 下限之上，所以 90% 是实打实的 90%）。超出范围按 100% 处理。
+
+`render.backend` 是启动时用的 wgpu 后端：`auto`（缺省）/ `vulkan` / `dx12` / `gl`。
+`auto` 在桌面按 Vulkan → DX12 → GL 顺序探测，只启用命中的那一个；Android 交给系统。
+这一项**只在建 wgpu 设备之前读一次**（见 §13），改了要重启；环境变量 `WGPU_BACKEND`
+优先级比它高（调试 / 量内存用）。
 
 兼容规则：
 
@@ -384,3 +390,59 @@ Android 上没有「可执行文件旁」这个语义，所以隐式查找不参
 
 字段、去抖写盘、坏文件回退、查询词截断全部与桌面一致；`--config` / `LLT_CONFIG`
 在 Android 上不生效（进程没有命令行入口）。详见 [`android.md`](android.md)。
+
+Android 的 `Platform::gpu` 是 `GpuPick::Auto`（后端交给 wgpu）：设备上有 Vulkan 就 Vulkan、
+没有就 GLES，桌面那套「探测一个」只会多花启动时间。
+
+---
+
+## 13 渲染后端与内存（`render.backend`）
+
+起因：release 版在任务管理器里常驻 350–400 MB，而界面本身很小。量下来这些内存
+**不是我们代码的**，是显卡驱动的：
+
+| 项目 | 本机实测 | 是什么 |
+|---|---|---|
+| AMD Vulkan 驱动的两块 `PAGE_NOCACHE` | 128 + 64 MB | `amdvlk64.dll` 起设备时映射的 GPU 可见堆（核显上就是系统内存） |
+| 表面缓冲 | ≈27 MB | 4K 屏 250% 缩放，窗口 3616×1889×4 |
+| DX12 / GL 驱动各自的堆 | ≈90 MB | wgpu 默认把 `PRIMARY \| GL` 里的后端**全部**实例化，我们只用其中一个 |
+| 字体文件 | 16 MB | `fonts.rs` 用 `fs::read` 整份读进私有堆（思源黑体常规 + 粗体各 8 MB） |
+| 其余（egui 字形图集、sqlite 页缓存、查询结果） | ≈30 MB | 业务数据，不值得再抠 |
+
+对照实验：纯 winit 空窗口 = 2.4 MB；eframe + wgpu 的 hello world = 240 MB（只开 Vulkan）。
+所以能动的只有前两行——而表面缓冲只能靠窗口大小，底层大头另有其事。
+
+### 两项改动
+
+1. **只启用一个后端**：`Platform::gpu = GpuPick::Probe(DESKTOP_GPU_CANDIDATES)`（Vulkan →
+   DX12 → GL，第一个能列出适配器的就只用它；全部探不到才退回 wgpu 默认的全开）。
+   配置里的 `render.backend` 可以钉死某一个，`WGPU_BACKEND` 环境变量优先于两者。
+   `options()` 不再自带 `wgpu_options`，而是由 `run_with` 在 `run_native` 之前填好。
+2. **字体改成只读映射**：`fonts.rs::map_font` 用 `memmap2` 把字体文件映射进来
+   （`FontData::from_blob` 本来就接受「已经共享的字节」），那一份从私有堆变成文件缓存。
+
+### 实测（Windows 11 / Radeon 核显 / 4K 屏 250% / 数据 20261108）
+
+| 配置 | 专用内存（常驻） | 相对改动前 |
+|---|---|---|
+| 改动前：后端全开 + `fs::read` 字体 | 365 MB | — |
+| 改动后缺省（探测 → Vulkan） | **264 MB** | −101 MB |
+| `render.backend = "gl"` | **241 MB** | −124 MB |
+| `render.backend = "dx12"` | 357 MB | −8 MB |
+
+- 启动耗时：窗口出现 77 ms → 139 ms（探测多建了一个 wgpu 实例，一次性）；
+  用 `WGPU_BACKEND` 跳过探测时仍是 77 ms。
+- 稳定性：连续 90 s 数字不动（不是泄漏）；GL 是例外，它启动后 10 s 内会自己把
+  85 MB 还回去（339 → 253），拿它做对比时别只看刚打开那一瞬。
+- 渲染检视：三种后端各截图对比过（浅/深色、站站结果表、改窗口尺寸后重绘），无差异。
+
+### 已知限制（选 GL 之前先看这里）
+
+- GL 依赖显卡厂商的 GL 3.3 驱动。远程桌面 / 没装驱动的虚机里只有微软的 GDI Generic
+  GL 1.1，wgpu 起不来，**窗口都出不了**（DX12 还能退到 WARP）。所以缺省不用 GL，
+  它是需要自己写进配置的选项。
+- 探测到的后端和改动前 `auto` 选中的一致（Windows 上 wgpu 本来就优先 Vulkan），
+  所以界面行为不变；变的只是不再把另外两个后端也拉起来。
+- 换机器（NVIDIA / Intel、1080p）数值差别很大，建议先在目标机器上量一遍再定缺省：
+  任务管理器的「内存」列就是这里的专用内存；想拆开看具体是哪个后端占的，用
+  `WGPU_BACKEND` / `render.backend` 分别跑一遍对比即可。

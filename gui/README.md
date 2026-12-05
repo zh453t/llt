@@ -249,8 +249,12 @@ GUI 读 `trains`、`stops`、`stations` 三张主表；交路 / 车型 / 餐车 
 - `gui` 既是库（`llt_gui`）也是桌面可执行文件：库里是界面、配置、字体、主题与
   `run_with()` 启动函数，`main.rs` 只解析 `--db` / `--config` 然后调库。Android 入口
   （`android/`）复用同一个库，数据库与配置路径由它给（应用私有目录）。
-- `eframe`/`egui` 0.37（使用默认 features 和默认的 wgpu 渲染后端），
+- `eframe`/`egui` 0.38（使用默认 features），
   `egui_extras` 虚拟化表格：上千行车站时刻表也只绘制可见行。
+- wgpu 后端默认只开一个：wgpu 默认会把 `PRIMARY | GL` 里的后端全部实例化，每个后端的
+  驱动都占几十 MB（本机 4K 屏 + 核显实测 365 MB → 264 MB）。桌面按 Vulkan → DX12 → GL
+  探测，命中哪个就只用哪个（`GpuPick`）；Android 仍是 `Auto`。配置 `render.backend`
+  可钉死其中一个，`WGPU_BACKEND` 环境变量优先。数据见 [`docs/gui-config.md`](../docs/gui-config.md) §13。
 - wgpu 设备上限取适配器自己上报的值（`adapter.limits()`），而不是 wgpu 的默认上限：
   部分后端的默认值偏高（模拟器的 SwiftShader Vulkan 只给 16 KiB 的 uniform buffer）。
 - 系统栏缩进（状态栏 / 导航栏 / 软键盘 / 刘海）由 `ScreenInsets` 描述，桌面恒为 0；
@@ -268,7 +272,8 @@ GUI 读 `trains`、`stops`、`stations` 三张主表；交路 / 车型 / 餐车 
 - 中文字体：正文依赖 eframe 默认自带的 `system_fonts`，缺字时按需从系统中文字体回退；
   需要真正加粗的文字（应用标题、车次号、表头、终到站）额外加载
   `msyhbd.ttc` / `Dengb.ttf` / Noto Sans CJK Bold，注册为独立的粗体字族
-  （`RichText::strong()` 只改颜色，不等于粗体）。
+  （`RichText::strong()` 只改颜色，不等于粗体）。字体文件是**只读映射**（`memmap2`）而不是
+  整份读进堆：思源黑体两份各 8 MB，读进来就多 16 MB 私有内存。
 - 平台差异只有一个入口：`Platform { insets, ime, pointer, bars, … }`（`src/lib.rs`）。
   桌面与 Android 走同一套界面，差别只在安全区、输入法通道、指针类型与系统栏图标颜色上。
 - 触摸屏上列车详情是**整页**（替换列表，标题栏右侧是「返回」），桌面窄窗仍是底部面板；

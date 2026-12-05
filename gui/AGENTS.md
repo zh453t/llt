@@ -65,9 +65,13 @@
 ## 平台差异（Android）
 
 - 平台差异只有**一个入口**：`gui/src/lib.rs` 的 `Platform`（`insets` / `ime` / `pointer` /
-  `bars` / `dirs` / `files` / `control` / `font_dirs`）。桌面用 `Platform::desktop()`，
+  `bars` / `dirs` / `files` / `control` / `font_dirs` / `gpu`）。桌面用 `Platform::desktop()`，
   Android 在 `android/src/lib.rs` 里组装。以后再加平台能力（剪贴板、返回键）往这个结构体
   加字段，不要往 `run_with` / `LltApp::new` 加参数。
+- **wgpu 后端只开一个**（`Platform::gpu = GpuPick::Probe(...)`，`render.backend` 可钉死，
+  `WGPU_BACKEND` 优先）：wgpu 默认把 Vulkan / DX12 / GL 一起实例化，三个驱动的堆各占几十 MB，
+  而界面只用其中一个（本机实测 365 MB → 264 MB，见 `docs/gui-config.md` §13）。
+  改 `wgpu_options` / `run_with` 时别把 `backends` 放回去。
 - 具体差异三件：**系统栏安全区**（`ScreenInsets`，根 `Ui` 已经缩进，新建模态/弹窗时要用
   `safe_screen()` 而不是 `ctx.content_rect()`）、**软键盘**（高度算进 bottom 缩进）、
   **没有鼠标悬停**（悬停才出现的信息不能是唯一入口，现有悬停提示都是补充说明）。
