@@ -4727,32 +4727,34 @@ fn stops_table_ui(
                                             .unwrap_or_default();
                                         if plan.inline[index] {
                                             // 并排：站名占掉标记之外的宽度（放得下才走这里）。
-                                            ui.horizontal(|ui| {
-                                                ui.spacing_mut().item_spacing.x = theme::GAP_XS;
-                                                let reserve = badges[index]
-                                                    .as_ref()
-                                                    .map_or(0.0, |badge| badge.width(ui));
-                                                ui.allocate_ui_with_layout(
-                                                    egui::vec2(
-                                                        (ui.available_width() - reserve).max(24.0),
-                                                        ui.available_height(),
-                                                    ),
-                                                    Layout::left_to_right(Align::Center),
-                                                    |ui| {
-                                                        if link_cell(ui, text, tip) {
-                                                            clicked = Some(stop.station.clone());
-                                                        }
-                                                    },
-                                                );
-                                                for (text, tip, color) in marks {
-                                                    ui.label(
-                                                        RichText::new(text)
-                                                            .color(color)
-                                                            .size(theme::FONT_META),
-                                                    )
-                                                    .on_hover_text(tip);
-                                                }
-                                            });
+                                            // 不用 `ui.horizontal`：它按 `interact_size.y`（触摸 37 点）
+                                            // 定高，比停站表行高（30 点）高；多出来的部分被 egui 往下推，
+                                            // 站名就沉到格子下缘（见 gui/AGENTS.md）。这里和换行分支
+                                            // 一样按 `plan.band` 显式定高，站名与时刻才在同一条水平线上。
+                                            ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+                                            let reserve = badges[index]
+                                                .as_ref()
+                                                .map_or(0.0, |badge| badge.width(ui));
+                                            ui.allocate_ui_with_layout(
+                                                egui::vec2(
+                                                    (ui.available_width() - reserve).max(24.0),
+                                                    plan.band,
+                                                ),
+                                                cell_layout(),
+                                                |ui| {
+                                                    if link_cell(ui, text, tip) {
+                                                        clicked = Some(stop.station.clone());
+                                                    }
+                                                },
+                                            );
+                                            for (text, tip, color) in marks {
+                                                ui.label(
+                                                    RichText::new(text)
+                                                        .color(color)
+                                                        .size(theme::FONT_META),
+                                                )
+                                                .on_hover_text(tip);
+                                            }
                                         } else {
                                             // 换行：站名占上面那一条（与时刻同一水平线），
                                             // 标记占下面多出来的那一条。
@@ -8560,6 +8562,84 @@ mod status_dot_tests {
             (ys[0] - ys[1]).abs() > 5.0,
             "两个圆点应当分在两行，实测 y = {ys:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod stops_table_tests {
+    use super::*;
+
+    fn stop(seq: i64, station: &str, time: &str) -> Stop {
+        Stop {
+            seq,
+            station: station.to_owned(),
+            station_index: seq,
+            display_train: "G1".to_owned(),
+            platform: String::new(),
+            is_turn: false,
+            arrive: time.to_owned(),
+            depart: time.to_owned(),
+            dwell_min: 2,
+            km: seq * 100,
+            day: 1,
+            arrive_min: 300 + seq * 60,
+            depart_min: 300 + seq * 60,
+        }
+    }
+
+    fn collect_text(shape: &egui::Shape, out: &mut Vec<egui::epaint::TextShape>) {
+        match shape {
+            egui::Shape::Text(text) => out.push(text.clone()),
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    collect_text(shape, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// 站名与时刻必须落在同一条水平线上。并排分支以前套 `ui.horizontal`，它按
+    /// `interact_size.y`（触摸 37 点）定高、比停站表行高（30 点）高，多出来的
+    /// 部分被 egui 往下推，站名就沉到格子下缘。两种指针各量一次，防再犯。
+    #[test]
+    fn station_and_time_centers_align() {
+        for pointer in [theme::Pointer::Mouse, theme::Pointer::Touch] {
+            let ctx = egui::Context::default();
+            theme::install(&ctx, pointer);
+            let stops = vec![stop(1, "乔庄东", "05:56"), stop(2, "齐齐哈尔", "06:30")];
+            let mut output = ctx.run_ui(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(520.0, 200.0),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            stops_table_ui(ui, &stops, None, 520.0);
+                        },
+                    );
+                });
+            });
+            // 字体纹理增量必须被消费掉，否则 TexturesDelta 在 drop 时 panic。
+            output.textures_delta.clear();
+
+            let mut texts = Vec::new();
+            for clipped in &output.shapes {
+                collect_text(&clipped.shape, &mut texts);
+            }
+            let center = |name: &str| -> f32 {
+                let text = texts
+                    .iter()
+                    .find(|text| text.galley.text() == name)
+                    .unwrap_or_else(|| panic!("{pointer:?}: 没画出 {name}"));
+                text.pos.y + text.galley.rect.height() * 0.5
+            };
+            let station = center("乔庄东");
+            let time = center("05:56");
+            assert!(
+                (station - time).abs() < 0.5,
+                "{pointer:?}: 站名中心 {station}、时刻中心 {time}，应当在同一条水平线上"
+            );
+        }
     }
 }
 
