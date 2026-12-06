@@ -54,8 +54,7 @@ cargo run -p llt -- check
 cargo run -p llt -- build
 cargo run -p llt -- query train G1
 
-# Android（需要 ANDROID_HOME / ANDROID_NDK_ROOT / JAVA_HOME；gradle 在
-# C:\Users\Zhang\Programs\gradle-9.9.0\bin，必要时加进 PATH）
+# Android（需要 ANDROID_HOME / ANDROID_NDK_ROOT / JAVA_HOME，见 docs/android.md）
 pwsh -File android/build.ps1 -Release     # -SkipRust 只重打包 Java
 adb install -r android\app\build\outputs\apk\release\app-release.apk
 adb shell am force-stop org.llt.timetable
@@ -63,8 +62,7 @@ adb shell am start -n org.llt.timetable/.MainActivity
 adb logcat -s RustStdoutStderr            # Rust 侧日志（println!/eprintln! 都走这里）
 adb exec-out screencap -p > out\s.png     # 截屏
 
-# 模拟器（约 45 s 起来；AVD 名 llt。emulator 不在 PATH 时用
-# %LOCALAPPDATA%\Android\Sdk\emulator\emulator.exe）
+# 模拟器（约 45 s 起来；AVD 名 llt）
 emulator -avd llt -no-window -gpu swiftshader_indirect -no-audio -no-snapshot
 ```
 
@@ -106,7 +104,7 @@ emulator -avd llt -no-window -gpu swiftshader_indirect -no-audio -no-snapshot
   `Start-Process` 这个环境变量），之后用 `egui-mcp` 读 AccessKit 界面树、注入点击 / 输入、
   截图、按逻辑点改窗口尺寸，不依赖窗口置前。注意：点表格**行**要落在单元格的空白处
   （文字标签会把点击吃掉）；截图里的像素不是逻辑点，要精确值就临时 `eprintln!` 打 `Rect`，
-  验完删掉。兜底的老办法仍是临时加 `LLT_DEBUG_TRAIN=<车次号>` 之类的钩子自动打开详情。
+  验完删掉。兜底的老办法仍是临时加一个钩子自动打开详情（现有 `LLT_DEMO_TRAIN=<车次号>`）。
 
 ## 5 代码约定（细节见 `gui/AGENTS.md`）
 
