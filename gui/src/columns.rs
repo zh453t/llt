@@ -10,6 +10,29 @@
 //!
 //! 这份宽度含单元格的左右内边距（`theme::CELL_PAD_X` × 2）：渲染时
 //! `app::cell_pad` 会把内容再缩进同样多，所以调宽时要连内边距一起算。
+//!
+//! # 宽度怎么算
+//!
+//! 宽度以**字号为单位**（CSS 里的 `em`）：[`em`]`(size, k)` = `k × size + 2 × CELL_PAD_X`，
+//! `size` 取这一格真正用的字号（[`FONT_MONO`] / [`FONT_BODY`] / [`FONT_META`]）。
+//! 字号一改列宽跟着缩放，不会再出现「字号调到 15 点、宽度还按 14 点写死」。
+//!
+//! 表里的系数来自字体度量（`epaint_default_fonts` 的 `Hack-Regular.ttf` /
+//! `Ubuntu-Light.ttf`，与 `Context::fonts_mut` 实测一致）：
+//!
+//! | 字形 | `Hack`（等宽，走 `FONT_MONO`） | `Ubuntu-Light`（正文，走 `FONT_BODY`） |
+//! |---|---|---|
+//! | 数字 `0`-`9` | 0.602 em（8.43 点） | 0.564 em（8.47 点，十个数字同宽） |
+//! | `:` `.` | 0.602 em | 0.246 em |
+//! | `/` | 0.602 em | 0.359 em |
+//! | `-` | 0.602 em | 0.282 em |
+//! | 汉字、`：`、`￥` | 缺字，落 CJK 字体，1 em | 1 em（CJK 字体都是全角） |
+//!
+//! 于是「5 个字的时刻」= 5 × 0.602 = 3.01 em，「304.5/315.5/325.5」= 10.2 em，
+//! 「1天10小时05分」= 4 个汉字 + 5 个数字 = 6.82 em。系数按「最长内容 + 一点余量」取，
+//! `widths_fit_typical_content` 用真实字体量一遍守住：改字号、换字体、加长文案，测试先叫。
+
+use crate::theme::{CELL_PAD_X, FONT_BODY, FONT_META, FONT_MONO};
 
 /// 站站结果表。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -117,6 +140,13 @@ const fn spec<C>(
     }
 }
 
+/// 以字号为单位的宽度：`k` em + 单元格左右内边距（度量见模块文档）。
+///
+/// `size` 传这一格真正用的字号，宽度就会跟着字号缩放；`k` 按最长内容取。
+const fn em(size: f32, k: f32) -> f32 {
+    k * size + 2.0 * CELL_PAD_X
+}
+
 impl OdColumn {
     pub const ALL: &'static [Self] = &[
         Self::Status,
@@ -139,28 +169,145 @@ impl OdColumn {
 
     pub fn spec(self) -> Spec<Self> {
         match self {
-            // 「状态」两个汉字要 26 点，加上左右内边距（2 × `theme::CELL_PAD_X`）共 34，
-            // 再小表头就被截成「…」。
-            Self::Status => spec(self, "状态", false, 34.0, 34.0, 0),
-            Self::Code => spec(self, "车次", false, 84.0, 78.0, 0),
-            Self::From => spec(self, "出发站", false, 84.0, 74.0, 1),
-            // 「06:18」+ 跨天的「+1」要 57.6 点，加内边距后 68 仍有余量。
-            Self::Depart => spec(self, "出发时间", false, 68.0, 64.0, 0),
-            Self::To => spec(self, "到达站", false, 84.0, 74.0, 1),
-            Self::Arrive => spec(self, "到达时间", false, 68.0, 64.0, 0),
-            // 「1天10小时05分」最长要 101.6 点，加内边距后 112 仍放得下；再窄就省略号收尾。
-            Self::Duration => spec(self, "历时", false, 112.0, 104.0, 0),
-            Self::Fare => spec(self, "票价", true, 80.0, 72.0, 0),
-            Self::FareHard => spec(self, "硬座", true, 80.0, 72.0, 0),
-            Self::FareSoft => spec(self, "软座", true, 80.0, 72.0, 0),
-            // 「304.5/315.5/325.5」按等宽 14 点约 152 点，加内边距取 168；窄了省略号收尾。
-            Self::FareHardSleeper => spec(self, "硬卧", true, 168.0, 148.0, 0),
-            // 「476.5/497.5」约 101 点，加内边距取 120。
-            Self::FareSoftSleeper => spec(self, "软卧", true, 120.0, 104.0, 0),
-            Self::Km => spec(self, "里程", true, 82.0, 74.0, 0),
-            Self::Kind => spec(self, "类型", false, 88.0, 80.0, 0),
-            Self::Segment => spec(self, "区段", false, 150.0, 100.0, 1),
-            Self::Date => spec(self, "开行日期", false, 168.0, 150.0, 0),
+            // 「状态」两个汉字（表头 `FONT_META`）= 2 em，再小表头就被截成「…」。
+            Self::Status => spec(
+                self,
+                "状态",
+                false,
+                em(FONT_META, 2.0),
+                em(FONT_META, 2.0),
+                0,
+            ),
+            // 最长见「Z322/Z323」9 个字宽（81.4 点），84 留 2.6 点余量。
+            Self::Code => spec(
+                self,
+                "车次",
+                false,
+                em(FONT_BODY, 5.07),
+                em(FONT_BODY, 4.67),
+                0,
+            ),
+            // 五个汉字的站名（「乌鲁木齐南」）= 5 em + 内边距 83 点。
+            Self::From => spec(
+                self,
+                "出发站",
+                false,
+                em(FONT_BODY, 5.07),
+                em(FONT_BODY, 4.41),
+                1,
+            ),
+            // 「06:18」3.01 em（42.2 点）+ 间隔 2 点 + 跨天「+1」（13 点 1.13 em）= 58.8 点。
+            Self::Depart => spec(
+                self,
+                "出发时间",
+                false,
+                em(FONT_MONO, 4.29),
+                em(FONT_MONO, 4.0),
+                0,
+            ),
+            Self::To => spec(
+                self,
+                "到达站",
+                false,
+                em(FONT_BODY, 5.07),
+                em(FONT_BODY, 4.41),
+                1,
+            ),
+            Self::Arrive => spec(
+                self,
+                "到达时间",
+                false,
+                em(FONT_MONO, 4.29),
+                em(FONT_MONO, 4.0),
+                0,
+            ),
+            // 「1天10小时05分」= 4 汉字 + 5 数字 = 6.82 em（102.3 点），加内边距 110.3。
+            Self::Duration => spec(
+                self,
+                "历时",
+                false,
+                em(FONT_BODY, 6.94),
+                em(FONT_BODY, 6.4),
+                0,
+            ),
+            // 「￥476.5」3.5 em（52.5 点）：`￥` 不在 Hack / Ubuntu 里，落 CJK 字体 = 1 em。
+            Self::Fare => spec(
+                self,
+                "票价",
+                true,
+                em(FONT_MONO, 5.15),
+                em(FONT_MONO, 4.58),
+                0,
+            ),
+            Self::FareHard => spec(
+                self,
+                "硬座",
+                true,
+                em(FONT_MONO, 5.15),
+                em(FONT_MONO, 4.58),
+                0,
+            ),
+            Self::FareSoft => spec(
+                self,
+                "软座",
+                true,
+                em(FONT_MONO, 5.15),
+                em(FONT_MONO, 4.58),
+                0,
+            ),
+            // 「304.5/315.5/325.5」= 10.2 em（143.3 点），加内边距 151.3；窄了省略号收尾。
+            Self::FareHardSleeper => spec(
+                self,
+                "硬卧",
+                true,
+                em(FONT_MONO, 11.43),
+                em(FONT_MONO, 10.0),
+                0,
+            ),
+            // 「476.5/497.5」= 6.6 em（92.7 点），加内边距 100.7。
+            Self::FareSoftSleeper => spec(
+                self,
+                "软卧",
+                true,
+                em(FONT_MONO, 8.0),
+                em(FONT_MONO, 6.86),
+                0,
+            ),
+            // 「1142 km」= 4 数字 + 空格 + 2 字母 ≈ 54 点（正文族）。
+            Self::Km => spec(
+                self,
+                "里程",
+                true,
+                em(FONT_BODY, 4.94),
+                em(FONT_BODY, 4.41),
+                0,
+            ),
+            Self::Kind => spec(
+                self,
+                "类型",
+                false,
+                em(FONT_BODY, 5.34),
+                em(FONT_BODY, 4.8),
+                0,
+            ),
+            // 「北京南 → 上海虹桥」= 8 汉字 + `→` + 空格 ≈ 9.3 em。
+            Self::Segment => spec(
+                self,
+                "区段",
+                false,
+                em(FONT_BODY, 9.47),
+                em(FONT_BODY, 6.14),
+                1,
+            ),
+            // 「2025-01-01 ~ 2025-03-31」21 字 × 13 点 ≈ 144 点（辅助字号）。
+            Self::Date => spec(
+                self,
+                "开行日期",
+                false,
+                em(FONT_META, 12.31),
+                em(FONT_META, 10.93),
+                0,
+            ),
         }
     }
 
@@ -258,14 +405,63 @@ impl TrainColumn {
 
     pub fn spec(self) -> Spec<Self> {
         match self {
-            Self::Status => spec(self, "状态", false, 34.0, 34.0, 0),
-            Self::Code => spec(self, "车次", false, 94.0, 78.0, 0),
-            Self::Kind => spec(self, "类型", false, 92.0, 80.0, 0),
-            Self::Route => spec(self, "始发 → 终到", false, 150.0, 120.0, 1),
-            Self::Km => spec(self, "里程", true, 84.0, 76.0, 0),
-            // 「123 天」要 43.3 点，加内边距后 58 仍放得下（「天数」列不设省略号）。
-            Self::Days => spec(self, "天数", true, 58.0, 52.0, 0),
-            Self::Date => spec(self, "开行日期", false, 168.0, 150.0, 0),
+            Self::Status => spec(
+                self,
+                "状态",
+                false,
+                em(FONT_META, 2.0),
+                em(FONT_META, 2.0),
+                0,
+            ),
+            Self::Code => spec(
+                self,
+                "车次",
+                false,
+                em(FONT_BODY, 5.74),
+                em(FONT_BODY, 4.67),
+                0,
+            ),
+            Self::Kind => spec(
+                self,
+                "类型",
+                false,
+                em(FONT_BODY, 5.6),
+                em(FONT_BODY, 4.8),
+                0,
+            ),
+            Self::Route => spec(
+                self,
+                "始发 → 终到",
+                false,
+                em(FONT_BODY, 9.47),
+                em(FONT_BODY, 7.47),
+                1,
+            ),
+            Self::Km => spec(
+                self,
+                "里程",
+                true,
+                em(FONT_BODY, 5.07),
+                em(FONT_BODY, 4.54),
+                0,
+            ),
+            // 「123 天」= 3 数字 + 空格 + 1 汉字 = 2.98 em（44.6 点），加内边距 52.6。
+            Self::Days => spec(
+                self,
+                "天数",
+                true,
+                em(FONT_BODY, 3.34),
+                em(FONT_BODY, 2.94),
+                0,
+            ),
+            Self::Date => spec(
+                self,
+                "开行日期",
+                false,
+                em(FONT_META, 12.31),
+                em(FONT_META, 10.93),
+                0,
+            ),
         }
     }
 
@@ -319,17 +515,89 @@ impl StationColumn {
 
     pub fn spec(self) -> Spec<Self> {
         match self {
-            Self::Status => spec(self, "状态", false, 34.0, 34.0, 0),
-            Self::Code => spec(self, "车次", false, 96.0, 80.0, 0),
-            Self::Station => spec(self, "车站", false, 86.0, 72.0, 1),
-            Self::Arrive => spec(self, "到达", false, 76.0, 72.0, 0),
-            Self::Depart => spec(self, "发车", false, 76.0, 72.0, 0),
-            Self::Dwell => spec(self, "停留", true, 64.0, 56.0, 0),
-            // 「第 12 天」要 53.4 点，加内边距取 62（右对齐、不省略）。
-            Self::Day => spec(self, "第几天", true, 62.0, 52.0, 0),
-            Self::Km => spec(self, "本站里程", true, 82.0, 74.0, 0),
-            Self::Kind => spec(self, "类型", false, 92.0, 80.0, 0),
-            Self::Route => spec(self, "始发 → 终到", false, 110.0, 100.0, 1),
+            Self::Status => spec(
+                self,
+                "状态",
+                false,
+                em(FONT_META, 2.0),
+                em(FONT_META, 2.0),
+                0,
+            ),
+            Self::Code => spec(
+                self,
+                "车次",
+                false,
+                em(FONT_BODY, 5.87),
+                em(FONT_BODY, 4.8),
+                0,
+            ),
+            Self::Station => spec(
+                self,
+                "车站",
+                false,
+                em(FONT_BODY, 5.2),
+                em(FONT_BODY, 4.27),
+                1,
+            ),
+            Self::Arrive => spec(
+                self,
+                "到达",
+                false,
+                em(FONT_MONO, 4.86),
+                em(FONT_MONO, 4.58),
+                0,
+            ),
+            Self::Depart => spec(
+                self,
+                "发车",
+                false,
+                em(FONT_MONO, 4.86),
+                em(FONT_MONO, 4.58),
+                0,
+            ),
+            // 「12 分」= 2 数字 + 空格 + 1 汉字 = 2.4 em（35.8 点）。
+            Self::Dwell => spec(
+                self,
+                "停留",
+                true,
+                em(FONT_BODY, 3.74),
+                em(FONT_BODY, 3.2),
+                0,
+            ),
+            // 「第 12 天」= 3 汉字 + 2 数字 + 空格 = 4.13 em（62 点）。
+            Self::Day => spec(
+                self,
+                "第几天",
+                true,
+                em(FONT_BODY, 3.6),
+                em(FONT_BODY, 2.94),
+                0,
+            ),
+            // 「1142 km」≈ 54 点。
+            Self::Km => spec(
+                self,
+                "本站里程",
+                true,
+                em(FONT_BODY, 4.94),
+                em(FONT_BODY, 4.41),
+                0,
+            ),
+            Self::Kind => spec(
+                self,
+                "类型",
+                false,
+                em(FONT_BODY, 5.6),
+                em(FONT_BODY, 4.8),
+                0,
+            ),
+            Self::Route => spec(
+                self,
+                "始发 → 终到",
+                false,
+                em(FONT_BODY, 6.8),
+                em(FONT_BODY, 6.14),
+                1,
+            ),
         }
     }
 
@@ -395,16 +663,59 @@ impl StopColumn {
 
     pub fn spec(self) -> Spec<Self> {
         match self {
-            Self::Station => spec(self, "车站", false, 88.0, 76.0, 1),
-            Self::Arrive => spec(self, "到达", false, 66.0, 60.0, 0),
-            Self::Depart => spec(self, "发车", false, 66.0, 60.0, 0),
-            Self::Dwell => spec(self, "停留", true, 58.0, 52.0, 0),
-            // 「1142 km」要 58.8 点，加内边距取 68。
-            Self::Km => spec(self, "里程", true, 68.0, 60.0, 0),
-            // 「第 12 天」要 53.4 点，加内边距取 62（右对齐、不省略）。
-            Self::Day => spec(self, "天", true, 62.0, 52.0, 0),
-            // 「298 km/h」要 65.5 点，加内边距取 74。
-            Self::Speed => spec(self, "均速", true, 74.0, 64.0, 0),
+            Self::Station => spec(
+                self,
+                "车站",
+                false,
+                em(FONT_BODY, 5.34),
+                em(FONT_BODY, 4.54),
+                1,
+            ),
+            Self::Arrive => spec(
+                self,
+                "到达",
+                false,
+                em(FONT_MONO, 4.15),
+                em(FONT_MONO, 3.72),
+                0,
+            ),
+            Self::Depart => spec(
+                self,
+                "发车",
+                false,
+                em(FONT_MONO, 4.15),
+                em(FONT_MONO, 3.72),
+                0,
+            ),
+            // 「12 分」= 2.4 em（35.8 点）。
+            Self::Dwell => spec(
+                self,
+                "停留",
+                true,
+                em(FONT_BODY, 3.34),
+                em(FONT_BODY, 2.94),
+                0,
+            ),
+            // 「1142 km」= 4.0 em（54 点）。
+            Self::Km => spec(
+                self,
+                "里程",
+                true,
+                em(FONT_BODY, 4.0),
+                em(FONT_BODY, 3.47),
+                0,
+            ),
+            // 「第 12 天」= 4.13 em（62 点）；右对齐、不省略。
+            Self::Day => spec(self, "天", true, em(FONT_BODY, 3.6), em(FONT_BODY, 2.94), 0),
+            // 「298 km/h」= 4.41 em（58.9 点），加内边距 66.9。
+            Self::Speed => spec(
+                self,
+                "均速",
+                true,
+                em(FONT_BODY, 4.41),
+                em(FONT_BODY, 3.74),
+                0,
+            ),
         }
     }
 
@@ -499,6 +810,8 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    // 量列宽要字体：`lib.rs` 把 `eframe::egui` 再导出了一份，测试里照它取。
+    use crate::egui;
 
     #[test]
     fn keys_round_trip() {
@@ -560,5 +873,154 @@ mod tests {
         assert!(OdColumn::ALL.contains(&OdColumn::Status));
         assert!(TrainColumn::ALL.contains(&TrainColumn::Status));
         assert!(StationColumn::ALL.contains(&StationColumn::Status));
+    }
+
+    // ---------------------------------------------------------------- 列宽够不够
+
+    /// 量宽度用的上下文：只有 egui 自带的 `Hack` / `Ubuntu-Light`，不装中文字体。
+    fn measure_ctx() -> egui::Context {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        ctx
+    }
+
+    /// 串里走 CJK 字体、按 1 em 算的字符：汉字、全角标点、`￥`（U+FFE5），
+    /// 以及 `→`：`Ubuntu-Light` 里没有箭头，实际渲染落 CJK 字体，也是全角。
+    fn is_full_width(c: char) -> bool {
+        matches!(
+            c as u32,
+            0x2190..=0x21FF | 0x2E80..=0x9FFF | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFFEF
+        )
+    }
+
+    /// 一段 ASCII 文字在给定字体下的实测宽度（逻辑点）。
+    fn glyphs(ctx: &egui::Context, text: &str, font: &egui::FontId) -> f32 {
+        ctx.fonts_mut(|fonts| {
+            fonts
+                .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::PLACEHOLDER)
+                .size()
+                .x
+        })
+    }
+
+    /// 一格文本的实测宽度；汉字量不到（测试机上不一定有 CJK 字体），按 1 em 加。
+    /// CJK 字体全是全角，这条折算跨平台成立。
+    fn text_width(ctx: &egui::Context, text: &str, size: f32, family: egui::FontFamily) -> f32 {
+        let font = egui::FontId::new(size, family);
+        let mut width = 0.0;
+        let mut run = String::new();
+        for c in text.chars() {
+            if is_full_width(c) {
+                width += glyphs(ctx, &run, &font) + size;
+                run.clear();
+            } else {
+                run.push(c);
+            }
+        }
+        width + glyphs(ctx, &run, &font)
+    }
+
+    /// 模块文档里那张度量表：字号一变、字体一换，表里的系数就过期了，这里先叫。
+    #[test]
+    fn advance_ratios_match_docs() {
+        let ctx = measure_ctx();
+        let mono = egui::FontId::monospace(FONT_MONO);
+        let body = egui::FontId::proportional(FONT_BODY);
+        let ratio = |text: &str, font: &egui::FontId| glyphs(&ctx, text, font) / font.size;
+        // Hack：每个字 0.602 em（等宽）。
+        assert!((ratio("0", &mono) - 0.602).abs() < 0.002);
+        assert!((ratio(":", &mono) - 0.602).abs() < 0.002);
+        // Ubuntu-Light：数字 0.564 em（十个同宽）、`:` `.` 0.246、`/` 0.359、`-` 0.282。
+        for digit in "0123456789".chars() {
+            assert!((ratio(&digit.to_string(), &body) - 0.564).abs() < 0.002);
+        }
+        assert!((ratio(":", &body) - 0.246).abs() < 0.002);
+        assert!((ratio("/", &body) - 0.359).abs() < 0.002);
+        assert!((ratio("-", &body) - 0.282).abs() < 0.002);
+    }
+
+    /// 自然宽度要装下「最长的一格」：数字、时刻、票价这些不许靠省略号。
+    ///
+    /// 站名 / 区段 / 类型是刻意用省略号 + 悬停的，取一个「正常长度」的样本即可。
+    #[test]
+    fn widths_fit_typical_content() {
+        let ctx = measure_ctx();
+        let mono = egui::FontFamily::Monospace;
+        let body = egui::FontFamily::Proportional;
+        let (f_mono, f_body, f_meta) = (FONT_MONO, FONT_BODY, FONT_META);
+        // 时刻与「+N」之间是固定 2 点（`app::time_cell` 里的 `item_spacing`）。
+        let gap = 2.0;
+        let time = |text: &str| text_width(&ctx, text, f_mono, mono.clone());
+        let meta = |text: &str| text_width(&ctx, text, f_meta, body.clone());
+        let bodyw = |text: &str| text_width(&ctx, text, f_body, body.clone());
+
+        let mut cases: Vec<(&str, &str, f32, f32)> = Vec::new();
+        macro_rules! case {
+            ($table:expr, $column:expr, $need:expr) => {{
+                let spec = $column.spec();
+                cases.push(($table, spec.head, spec.width, $need));
+            }};
+        }
+
+        // 站站结果表
+        case!("站站", OdColumn::Status, meta("状态"));
+        case!("站站", OdColumn::Code, bodyw("Z322/Z323"));
+        case!("站站", OdColumn::From, bodyw("乌鲁木齐南"));
+        case!("站站", OdColumn::Depart, time("06:18") + gap + meta("+1"));
+        case!("站站", OdColumn::To, bodyw("乌鲁木齐南"));
+        case!("站站", OdColumn::Arrive, time("23:58") + gap + meta("+2"));
+        case!("站站", OdColumn::Duration, bodyw("1天10小时05分"));
+        case!("站站", OdColumn::Fare, time("￥476.5"));
+        case!("站站", OdColumn::FareHard, time("￥1234.5"));
+        case!("站站", OdColumn::FareSoft, time("￥1234.5"));
+        case!("站站", OdColumn::FareHardSleeper, time("304.5/315.5/325.5"));
+        case!("站站", OdColumn::FareSoftSleeper, time("476.5/497.5"));
+        case!("站站", OdColumn::Km, bodyw("1142 km"));
+        case!("站站", OdColumn::Kind, bodyw("动车组"));
+        case!("站站", OdColumn::Segment, bodyw("北京南 → 上海虹桥"));
+        case!("站站", OdColumn::Date, meta("2025-01-01 ~ 2025-03-31"));
+
+        // 车次结果表
+        case!("车次", TrainColumn::Status, meta("状态"));
+        case!("车次", TrainColumn::Code, bodyw("Z322/Z323"));
+        case!("车次", TrainColumn::Kind, bodyw("动车组"));
+        case!("车次", TrainColumn::Route, bodyw("北京南 → 上海虹桥"));
+        case!("车次", TrainColumn::Km, bodyw("1142 km"));
+        case!("车次", TrainColumn::Days, bodyw("123 天"));
+        case!("车次", TrainColumn::Date, meta("2025-01-01 ~ 2025-03-31"));
+
+        // 车站结果表
+        case!("车站", StationColumn::Status, meta("状态"));
+        case!("车站", StationColumn::Code, bodyw("Z322/Z323"));
+        case!("车站", StationColumn::Station, bodyw("乌鲁木齐南"));
+        case!(
+            "车站",
+            StationColumn::Arrive,
+            time("23:58") + gap + meta("+2")
+        );
+        case!("车站", StationColumn::Depart, time("06:18"));
+        case!("车站", StationColumn::Dwell, bodyw("12 分"));
+        case!("车站", StationColumn::Day, bodyw("第 12 天"));
+        case!("车站", StationColumn::Km, bodyw("1142 km"));
+        case!("车站", StationColumn::Kind, bodyw("动车组"));
+        case!("车站", StationColumn::Route, bodyw("北京南 → 上海"));
+
+        // 停站表
+        case!("停站", StopColumn::Station, bodyw("乌鲁木齐南"));
+        // 停站表的时间格不带「+N」后缀：跨天由「天」列表达（`app.rs` 里只画时刻）。
+        case!("停站", StopColumn::Arrive, time("23:58"));
+        case!("停站", StopColumn::Depart, time("23:58"));
+        case!("停站", StopColumn::Dwell, bodyw("12 分"));
+        case!("停站", StopColumn::Km, bodyw("1142 km"));
+        case!("停站", StopColumn::Day, bodyw("第 12 天"));
+        case!("停站", StopColumn::Speed, bodyw("298 km/h"));
+
+        for (table, head, width, need) in cases {
+            let total = need + 2.0 * CELL_PAD_X;
+            assert!(
+                width + 0.5 >= total,
+                "{table}「{head}」列宽 {width:.1} 点，内容要 {total:.1} 点（em 系数该调了）"
+            );
+        }
     }
 }

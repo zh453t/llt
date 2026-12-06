@@ -117,6 +117,13 @@
   `body` 铺完 `detail_right` / `via_right` 后记进 `ui.data`）：打开、关闭详情、拖详情分隔线
   都只让结果表多出横向滚动，列集合与列宽都不变，三张表表现一致；只有窗口尺寸真变了
   才重排（`VIEWPORT_SLACK`）。停站表在详情里，按自己的可用宽度走 `column_viewport`。
+- **列宽用字号倍数（em）表达**：`columns::spec` 里不写裸数字，一律走 `em(size, k)`
+  （`k × 字号 + 2 × CELL_PAD_X`），`size` 取这一格真正用的字号（`FONT_MONO` /
+  `FONT_BODY` / `FONT_META`）。系数按「最长内容 + 一点余量」取，度量依据在
+  `columns.rs` 模块文档的表里（汉字 1 em、`Hack` 每字 0.602 em、`Ubuntu-Light`
+  数字 0.564 em）。改字号、换字体后跑 `cargo test -p llt-gui --lib columns`：
+  `widths_fit_typical_content` 会用 `ctx.fonts_mut` 真实量一遍，
+  `advance_ratios_match_docs` 守着那张表。
 - **列宽记忆**：四张表（`od_results` / `train_results` / `station_board` / `train_stops`）的
   宽度工作副本在 egui 界面状态里（`(salt, "widths")`），`persist` 时读出来取整写进
   `columns.widths.<表>`，启动时 `seed_column_widths` 塞回去。列序变了按列名把宽度重排
