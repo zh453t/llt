@@ -119,7 +119,8 @@ emulator -avd llt -no-window -gpu swiftshader_indirect -no-audio -no-snapshot
 - `docs/gui-config.md`：`llt-gui.json` 的方案、字段、写入时机与取舍。
 - `gui/README.md`：界面行为与实现细节（很长，按需查具体章节）。
 - `cli/README.md`：CLI 用法与参数。
-- `scripts/installer/README.md` / `scripts/debug/README.md`：安装包与调试脚本的清单、参数。
+- `scripts/installer/README.md` / `scripts/debug/README.md` / `scripts/release/README.md`：
+  安装包、调试脚本与发版流程的清单、参数。
 - `out/timetable/README.md`：本机数据说明（表结构、数据版本；不在版本库）。
 
 ## 7 脚本（`scripts/`，进版本库）
@@ -131,4 +132,39 @@ emulator -avd llt -no-window -gpu swiftshader_indirect -no-audio -no-snapshot
 - `scripts/installer/`：`pwsh -File scripts/installer/build.ps1 [-Build] [-BundleDb] [-Version x.y.z]`，
   版本默认读 `Cargo.toml` 的 `[workspace.package] version`，产物写 `out/installer/`。
   `.iss` 里的源目录 / 输出目录 / 数据库路径相对脚本位置解析，改动脚本层级时三个 `#define` 要同步。
+- `scripts/release/`：`release.ps1`（统一版本号 → 构建两个包 → `gh` 发 Release），流程见 §8。
 - 产物（安装包、截图）写被忽略的 `out/`；完整清单与参数见各自目录的 `README.md`。
+
+## 8 发布新版本
+
+一次发版 = 统一版本号 → 构建安装包与 APK → 提交推送 → `gh` 建 release 上传 Assets。
+`scripts/release/release.ps1` 串起这几步（参数与细节见 `scripts/release/README.md`）：
+
+```powershell
+# 1. 统一版本号 + 构建 + 收集产物，并生成发版说明模板
+pwsh -File scripts/release/release.ps1 -Version 0.3.0 -Bump
+
+# 2. 改 out\release\release-notes-0.3.0.md（简短介绍 + 本版变化），然后提交推送
+git commit -am "chore: 发布 0.3.0"   # 含 Cargo.lock / android/Cargo.lock
+git push
+
+# 3. 建 tag v0.3.0 + release，把两个产物作为 Assets 上传（先预览用 -Draft）
+pwsh -File scripts/release/release.ps1 -Version 0.3.0 -Publish
+```
+
+版本号只在这些地方，`-Bump` 一起改，不要手改单处：
+
+| 文件 | 字段 | 说明 |
+|---|---|---|
+| `Cargo.toml` | `[workspace.package] version` | 桌面 exe / CLI；安装包也从这里读 |
+| `android/Cargo.toml` | `[package] version` | Android cdylib（独立包，不跟工作区） |
+| `android/app/build.gradle.kts` | `versionName` / `versionCode` | 后者按 `yyyyMMdd01` 递推，只增不减，否则覆盖安装会失败 |
+| `scripts/installer/llt-gui.iss` | `MyAppVersion` 缺省值 | 直接用 ISCC 编译时的兜底 |
+
+- 产物写 `out/release/`：`llt-gui-setup-x.y.z.exe`（Inno Setup，按用户安装到
+  `%LOCALAPPDATA%\Programs\llt`）、`llt-gui-vx.y.z.apk`（`arm64-v8a` + `x86_64`，已签名）。
+  两个包都不带数据库。tag 用 `vx.y.z`，release 标题同 tag，Assets 就是这两个文件。
+- 发版说明（release body）写短：开头一句话说这版做了什么，`## 本版变化` 下几条要点；
+  下载表、数据包说明、`Full Changelog` 由模板生成，不用手写。
+- `-Publish` 要求工作区干净、HEAD 已推送、tag 不存在（`-Force` 跳过检查）；
+  Android 构建的环境要求同 §2，只发桌面包时加 `-SkipAndroid`。
