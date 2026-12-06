@@ -5199,7 +5199,7 @@ fn legend_item(ui: &mut Ui, color: Color32, label: &str, tip: &str) {
     // 不会把「非办客」拆成「非办」+「客」。
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
-        ui.label(RichText::new("●").size(10.0).color(color));
+        status_dot(ui, true, color);
         ui.label(meta(label)).on_hover_text(tip);
     });
     ui.add_space(theme::GAP_XS);
@@ -8221,10 +8221,6 @@ fn show_counts(ui: &mut Ui, prefix: Option<String>, running: usize, not_running:
 /// 做的，宽屏现在统一过来。`note` 只放「加不出来」的信息：结果被截断、筛选前的总数、
 /// 选中了几个站。没有结果时什么都不画。
 ///
-/// 拼成**一段富文本**而不是一串 `ui.label`：只有「一个控件」才能在
-/// `horizontal_wrapped` 里正确换行——一串 label 的宽度要在画完才知道，外层判定
-/// 放不下时它已经画出界，右边会被裁掉（窄窗里实测就是「○ 当日不…」缺一截）。
-/// 圆点比数字小一号、贴着数字，读起来是「● 291」而不是「●  291」。
 /// 在线票价开关 + 状态；桌面放在排序行，触摸屏放在底栏。
 fn online_control(ui: &mut Ui, enabled: &mut bool, online: &mut OnlineFares) {
     let before = *enabled;
@@ -8241,6 +8237,17 @@ fn online_control(ui: &mut Ui, enabled: &mut bool, online: &mut OnlineFares) {
     }
 }
 
+/// 计数：`● 291 ○ 32`（当日开行 / 当日不开行），宽屏列表上方与触摸端底栏共用这一份。
+///
+/// 两者之和就是总数，所以不再另写一遍「N 趟直达」「N 条匹配」——窄屏那套一直是这么
+/// 做的，宽屏现在统一过来。`note` 只放「加不出来」的信息：结果被截断、筛选前的总数、
+/// 选中了几个站。没有结果时什么都不画。
+///
+/// 拼成**一段富文本**而不是一串 `ui.label`：只有「一个控件」才能在
+/// `horizontal_wrapped` 里正确换行——一串 label 的宽度要在画完才知道，外层判定
+/// 放不下时它已经画出界，右边会被裁掉（窄窗里实测就是「○ 当日不…」缺一截）。
+/// 圆点占的是字形的位置，但画的是图元（见 [`paint_count_dots`]）：字形大小听回退
+/// 字体的，同一行里 `●` 与 `○` 差一圈，换台机器又得重调字号。
 fn counts_line(ui: &mut Ui, note: Option<String>, running: usize, not_running: usize) {
     if running + not_running == 0 {
         return;
@@ -8261,10 +8268,12 @@ fn counts_line(ui: &mut Ui, note: Option<String>, running: usize, not_running: u
             },
         );
     };
-    push(&mut job, "●", accent, 9.0);
+    // 圆点留字形占位但画成透明：位置（第几行、贴哪个数字）还是文字排版算出来的，
+    // 真正画下去的是一对同外径的正圆，见 `paint_count_dots`。
+    push(&mut job, "●", egui::Color32::TRANSPARENT, 9.0);
     push(&mut job, &format!(" {running}"), text, meta_size);
     push(&mut job, "  ", text, meta_size);
-    push(&mut job, "○", weak, 9.0);
+    push(&mut job, "○", egui::Color32::TRANSPARENT, 9.0);
     push(&mut job, &format!(" {not_running}"), weak, meta_size);
     if let Some(note) = note {
         push(&mut job, "   ·   ", weak, meta_size);
@@ -8277,27 +8286,103 @@ fn counts_line(ui: &mut Ui, note: Option<String>, running: usize, not_running: u
         .fonts_mut(|fonts| fonts.layout_job(job.clone()))
         .size()
         .x;
-    let mut label = egui::Label::new(job).selectable(false);
-    if text_width <= ui.max_rect().width() {
-        label = label.wrap_mode(egui::TextWrapMode::Extend);
+    let wrap = if text_width <= ui.max_rect().width() {
+        egui::TextWrapMode::Extend
+    } else {
+        egui::TextWrapMode::Wrap
+    };
+    // 用 `layout_in_ui` 而不是 `ui.add`：要把 Label 自己排版得到的 galley 拿回来，
+    // 圆点才知道该落在哪一行、哪个位置（右对齐那一栏的起始 x 也由它算）。
+    let (pos, galley, response) = egui::Label::new(job)
+        .selectable(false)
+        .wrap_mode(wrap)
+        .layout_in_ui(ui);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), galley.text())
+    });
+    if ui.is_rect_visible(response.rect) {
+        ui.painter()
+            .galley(pos, galley.clone(), ui.visuals().text_color());
+        paint_count_dots(ui.painter(), pos, &galley, accent, weak);
     }
-    ui.add(label);
+}
+
+/// 画一个开行状态圆点：实心 = 当日开行，空心 = 当日不开行。
+///
+/// 用图元画而不是写 `●` / `○`：字形大小由回退字体决定，`○` 往往比 `●` 小一圈
+/// （本机是六成），一条计数里两个点看起来像两个层级。空心取同一个外径
+/// （`radius` 减掉半个描边），两个圆外沿正好一样大。
+fn paint_status_dot(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    diameter: f32,
+    filled: bool,
+    color: Color32,
+) {
+    let radius = diameter * 0.5;
+    if filled {
+        painter.circle_filled(center, radius, color);
+    } else {
+        let stroke = (diameter * 0.2).max(1.0);
+        painter.circle_stroke(
+            center,
+            radius - stroke * 0.5,
+            egui::Stroke::new(stroke, color),
+        );
+    }
+}
+
+/// 占一个圆点大小的位置并画出来：图例与状态列用（它们是独立的那一格）。
+fn status_dot(ui: &mut Ui, filled: bool, color: Color32) -> egui::Response {
+    let diameter = theme::dot_diameter(theme::FONT_META);
+    let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(diameter), Sense::hover());
+    paint_status_dot(ui.painter(), rect.center(), diameter, filled, color);
+    response
+}
+
+/// 按 `galley` 里 `●` / `○` 的位置补画圆点（那两个字形本身是透明的）。
+///
+/// 圆点落在字形的**进给格**中间、基线以上 `0.35 em` 处（数字的上下中线），
+/// 所以折行、右对齐、和数字的间距都还是文字排版说了算，换字体也不会跑位。
+fn paint_count_dots(
+    painter: &egui::Painter,
+    origin: egui::Pos2,
+    galley: &egui::Galley,
+    accent: Color32,
+    weak: Color32,
+) {
+    let diameter = theme::dot_diameter(theme::FONT_META);
+    let above_baseline = theme::FONT_META * 0.35;
+    for row in &galley.rows {
+        for glyph in &row.glyphs {
+            let (filled, color) = match glyph.chr {
+                '●' => (true, accent),
+                '○' => (false, weak),
+                _ => continue,
+            };
+            let center = egui::pos2(
+                origin.x + row.pos.x + glyph.pos.x + glyph.advance_width * 0.5,
+                origin.y + row.pos.y + glyph.pos.y - above_baseline,
+            );
+            paint_status_dot(painter, center, diameter, filled, color);
+        }
+    }
 }
 
 /// 合并列表中的状态圆点：● 当日开行，○ 当日不开行。
 fn status_cell(ui: &mut Ui, running: bool) {
-    let (symbol, color) = if running {
-        ("●", ui.visuals().hyperlink_color)
+    let (color, tip) = if running {
+        (ui.visuals().hyperlink_color, "当日开行")
     } else {
-        ("○", ui.visuals().weak_text_color())
+        (ui.visuals().weak_text_color(), "当日不开行")
     };
+    let diameter = theme::dot_diameter(theme::FONT_META);
+    // 先把整格占下来，再画在格子中心：只要圆点那么大的一块时，justified 布局
+    // 会把它顶到列尾（实测状态列的点贴在右边框上）。
     ui.centered_and_justified(|ui| {
-        ui.label(RichText::new(symbol).size(12.0).color(color))
-            .on_hover_text(if running {
-                "当日开行"
-            } else {
-                "当日不开行"
-            })
+        let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+        paint_status_dot(ui.painter(), rect.center(), diameter, running, color);
+        response.on_hover_text(tip)
     });
 }
 
@@ -8334,6 +8419,93 @@ mod swap_glyph_tests {
             );
             assert!(glyph >= 12.0, "{pointer:?}: 字形太小（{glyph}）");
         }
+    }
+}
+
+#[cfg(test)]
+mod status_dot_tests {
+    use super::*;
+
+    /// 计数那一行画的是两个**图元圆点**，外径一样大（实心 = 空心半径 + 半个描边）。
+    ///
+    /// 以前用的是 `●` / `○` 字形：`○` 在回退字体里只有 `●` 的六成，一条计数里
+    /// 两个点看着像两个层级。这个用例守住「两个圆 + 外径相等、而且真的画了圆」。
+    #[test]
+    fn counts_draw_two_even_dots() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx, theme::Pointer::Mouse);
+        let mut output = ctx.run_ui(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| counts_line(ui, None, 7, 3));
+            });
+        });
+        // 字体纹理增量必须被消费掉，否则 epaint 的 TexturesDelta 在 drop 时 panic。
+        output.textures_delta.clear();
+
+        let mut circles = Vec::new();
+        for clipped in &output.shapes {
+            collect_circles(&clipped.shape, &mut circles);
+        }
+        assert_eq!(circles.len(), 2, "应当正好画两个圆点（● 与 ○）");
+
+        let diameter = theme::dot_diameter(theme::FONT_META);
+        let filled = circles
+            .iter()
+            .find(|circle| circle.fill != egui::Color32::TRANSPARENT)
+            .expect("少一个实心圆点");
+        let hollow = circles
+            .iter()
+            .find(|circle| circle.fill == egui::Color32::TRANSPARENT)
+            .expect("少一个空心圆点");
+        assert!((filled.radius - diameter * 0.5).abs() < 0.01);
+        // 空心圆的外沿（半径 + 半个描边）要和实心圆一样大。
+        assert!(
+            (hollow.radius + hollow.stroke.width * 0.5 - filled.radius).abs() < 0.01,
+            "空心圈外径 {}，实心圆 {}，两者应当一样大",
+            hollow.radius + hollow.stroke.width * 0.5,
+            filled.radius
+        );
+    }
+
+    fn collect_circles(shape: &egui::Shape, out: &mut Vec<egui::epaint::CircleShape>) {
+        match shape {
+            egui::Shape::Circle(circle) => out.push(*circle),
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    collect_circles(shape, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// 放不下、折成两行时，两个圆点要各跟着自己那一行走（位置取自 galley 的字形）。
+    #[test]
+    fn dots_follow_wrapped_rows() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx, theme::Pointer::Mouse);
+        let mut output = ctx.run_ui(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                // 够窄，一行肯定放不下：计数那一行会自己折成两行。
+                ui.allocate_ui_with_layout(
+                    egui::vec2(70.0, 80.0),
+                    Layout::left_to_right(Align::Min),
+                    |ui| counts_line(ui, None, 1_234_567, 7_654_321),
+                );
+            });
+        });
+        output.textures_delta.clear();
+
+        let mut circles = Vec::new();
+        for clipped in &output.shapes {
+            collect_circles(&clipped.shape, &mut circles);
+        }
+        assert_eq!(circles.len(), 2, "应当正好画两个圆点（● 与 ○）");
+        let ys: Vec<f32> = circles.iter().map(|circle| circle.center.y).collect();
+        assert!(
+            (ys[0] - ys[1]).abs() > 5.0,
+            "两个圆点应当分在两行，实测 y = {ys:?}"
+        );
     }
 }
 
