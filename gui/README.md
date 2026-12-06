@@ -269,11 +269,16 @@ GUI 读 `trains`、`stops`、`stations` 三张主表；交路 / 车型 / 餐车 
   用户看不出这是「应用更新了、数据要重建」。`open_db` 现在会先 `data.refresh` 再开库，
   所以重开库只有一条入口（设置页的「数据」小节用的就是这份本地状态）。
 - `rusqlite` + bundled SQLite，单文件可执行，无需系统安装 SQLite。
-- 中文字体：正文依赖 eframe 默认自带的 `system_fonts`，缺字时按需从系统中文字体回退；
-  需要真正加粗的文字（应用标题、车次号、表头、终到站）额外加载
-  `msyhbd.ttc` / `Dengb.ttf` / Noto Sans CJK Bold，注册为独立的粗体字族
-  （`RichText::strong()` 只改颜色，不等于粗体）。字体文件是**只读映射**（`memmap2`）而不是
-  整份读进堆：思源黑体两份各 8 MB，读进来就多 16 MB 私有内存。
+- 字体（`gui/src/fonts.rs`）：**拉丁 / 数字 / 等宽用 egui 自带的**（`Ubuntu-Light` /
+  `Hack`），汉字与 `→` `●` 这类符号按 `FAMILIES` 候选表挑**一套**（正文 + 同族粗体），
+  插在 `Ubuntu-Light` 之后、emoji 字体之前；等宽族插在 `Hack` / `Ubuntu-Light` 之后，
+  所以等宽里的汉字是**常规**字重。桌面顺序是思源黑体 → Noto CJK → 苹方 → 冬青黑体 →
+  微软雅黑（UI 版）→ 等线，Android 是系统的 `NotoSansCJK-*.ttc` + 随 APK 带的粗体子集。
+  粗体和正文必须同族（雅黑 UI ↔ 雅黑 UI Bold、苹方 ↔ 苹方 Semibold）：只换字重不换字形；
+  找不到同族粗体时先退到别族粗体，再退到常规体。`RichText::strong()` 只改颜色，
+  真正加粗靠这个独立字族。eframe 的 `system_fonts` 只剩**最后兜底**的作用（Android 上没它）。
+  字体文件是**只读映射**（`memmap2`）而不是整份读进堆：实测映射 16.9 MB 的雅黑 Bold
+  只让进程的文件映射多 ≈0.1 MB（只有真正读过的页驻留，且可回收）。
 - 平台差异只有一个入口：`Platform { insets, ime, pointer, bars, … }`（`src/lib.rs`）。
   桌面与 Android 走同一套界面，差别只在安全区、输入法通道、指针类型与系统栏图标颜色上。
 - 触摸屏上列车详情是**整页**（替换列表，标题栏右侧是「返回」），桌面窄窗仍是底部面板；

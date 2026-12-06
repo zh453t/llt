@@ -1,9 +1,15 @@
 //! 中文字体与基础排版设置。
 //!
-//! 正文中文本来依赖 eframe 的 `system_fonts`：缺字时按需从系统字体里查找
-//! （Android 上没有 fontconfig，这条路径找不到东西，全靠下面的候选目录）。
-//! 这里再把思源黑体 / 苹方插到 `Proportional` 字体链最前面，让中英文正文
-//! 优先用它们；另外注册一个真正的粗体字族，供详情页车次号等少量文字使用。
+//! 排版原则（两端一致）：
+//!
+//! * 拉丁、数字与等宽一律用 egui 自带的字体（Ubuntu-Light / Hack）：表格里数字的
+//!   形态、时刻列的对齐不随平台漂；
+//! * 汉字与 `→` `●` 这类符事情按平台候选表挑**一套**字体，插在 `Ubuntu-Light` 之后、
+//!   emoji 字体之前——符号优先给中文文本字体，而不是给 emoji；
+//! * 粗体是独立字族，且必须和正文同族（雅黑 UI ↔ 雅黑 UI Bold、苹方 ↔ 苹方 Semibold），
+//!   只换字重不换字形；
+//! * eframe 的 `system_fonts`（缺字时按需从系统里找）只作最后兜底：Android 上没有
+//!   这条路径，所以候选表必须自己覆盖到。
 
 use std::fs::File;
 use std::ops::Deref;
@@ -13,35 +19,98 @@ use std::sync::Arc;
 use eframe::egui::{self, FontData, FontFamily};
 use memmap2::Mmap;
 
-/// 正文字体候选，按优先级排列：思源黑体 → 苹方。
+/// 随包带的字体（Android 解到应用目录，见 `Platform::font_dirs`）。
 ///
-/// 第二项是 TTC/OTC 集合内的 PostScript 名（`None` 表示文件只有单款字形，
-/// 直接用 index 0）。都找不到时保留 egui 默认字体链 + 系统字体回退。
-const REGULAR_CANDIDATES: &[(&str, Option<&str>)] = &[
-    ("SourceHanSansCN-Regular.otf", None),
-    ("SourceHanSansSC-Regular.otf", None),
-    ("SourceHanSansCN-Normal.otf", None),
-    ("NotoSansCJKsc-Regular.otf", None),
-    ("NotoSansCJK-Regular.ttc", Some("NotoSansCJKsc-Regular")),
-    ("PingFang.ttc", Some("PingFangSC-Regular")),
+/// 它既是 Android 的粗体（系统里只有常规体），也是符号兜底：系统 CJK 不一定有
+/// `⇌`（交换按钮）这类符号，把它挂在字体链末尾，只在前面的字体都没有该字形时生效。
+const BUNDLED_FONT: &str = "llt-bold.otf";
+
+/// 一套中文字体：正文与**同族**粗体成对出现。
+///
+/// 粗体必须和正文同一族（雅黑 UI ↔ 雅黑 UI Bold、苹方 ↔ 苹方 Semibold）：只换字重、
+/// 不换字形，同一行里「加粗的车次号 + 常规站名」的笔画才对得上。
+struct Family {
+    /// 正文：(文件名, TTC/OTC 集合里的 PostScript 名；`None` 表示文件只有一款字形)。
+    regular: (&'static str, Option<&'static str>),
+    /// 粗体：写法同上。
+    bold: (&'static str, Option<&'static str>),
+}
+
+impl Family {
+    const fn pair(
+        regular: (&'static str, Option<&'static str>),
+        bold: (&'static str, Option<&'static str>),
+    ) -> Self {
+        Self { regular, bold }
+    }
+}
+
+/// 桌面（Windows / macOS / Linux）的候选表，按优先级排列。
+///
+/// 先找开源字体（装了就用，三个平台同一套字形），再找系统自带的（苹方 / 雅黑 / 等线）。
+/// 删掉的候选：`SourceHanSansCN-Normal/Heavy`（字重在 Regular/Bold 之外再走极端，
+/// 只有「装了 Normal 没装 Regular」这种组合才会命中）和 `simhei.ttf`（黑体比雅黑 Bold
+/// 重一档，用来兜底粗体会让整页字重跳）。
+#[cfg(not(target_os = "android"))]
+const FAMILIES: &[Family] = &[
+    Family::pair(
+        ("SourceHanSansCN-Regular.otf", None),
+        ("SourceHanSansCN-Bold.otf", None),
+    ),
+    Family::pair(
+        ("SourceHanSansSC-Regular.otf", None),
+        ("SourceHanSansSC-Bold.otf", None),
+    ),
+    Family::pair(
+        ("NotoSansCJKsc-Regular.otf", None),
+        ("NotoSansCJKsc-Bold.otf", None),
+    ),
+    Family::pair(
+        ("NotoSansCJK-Regular.ttc", Some("NotoSansCJKsc-Regular")),
+        ("NotoSansCJK-Bold.ttc", Some("NotoSansCJKsc-Bold")),
+    ),
+    // 苹方没有 Bold，Semibold 是它最粗的一档。
+    Family::pair(
+        ("PingFang.ttc", Some("PingFangSC-Regular")),
+        ("PingFang.ttc", Some("PingFangSC-Semibold")),
+    ),
+    // 老 macOS（10.10 及更早）只有冬青黑体。
+    Family::pair(
+        ("Hiragino Sans GB.ttc", Some("HiraginoSansGB-W3")),
+        ("Hiragino Sans GB.ttc", Some("HiraginoSansGB-W6")),
+    ),
+    // 微软雅黑：正文用 UI 版，粗体也挑 UI 版，两行里的字宽才对得上。
+    Family::pair(
+        ("msyh.ttc", Some("Microsoft YaHei UI")),
+        ("msyhbd.ttc", Some("Microsoft YaHei UI Bold")),
+    ),
+    // Win7 的 msyh.ttc 没有 UI 那一款。
+    Family::pair(("msyh.ttc", Some("Microsoft YaHei")), ("msyhbd.ttc", None)),
+    // 等线：Windows 上最后的兜底。
+    Family::pair(("Deng.ttf", None), ("Dengb.ttf", None)),
 ];
 
-/// 粗体候选，按优先级排列：思源黑体 → 苹方 → 微软雅黑 → 等线 → 黑体。
+/// Android 的候选表：系统只有常规体，粗体是随 APK 带的那一份。
 ///
-/// 苹方没有 Bold，Semibold 是它最粗的一档。
-const BOLD_CANDIDATES: &[(&str, Option<&str>)] = &[
-    // Android 随 APK 带一份思源黑体 Bold 的子集（系统里只有 Regular），
-    // 由平台解到应用目录，见 `Platform::font_dirs`。
-    ("llt-bold.otf", None),
-    ("SourceHanSansCN-Bold.otf", None),
-    ("SourceHanSansSC-Bold.otf", None),
-    ("SourceHanSansCN-Heavy.otf", None),
-    ("PingFang.ttc", Some("PingFangSC-Semibold")),
-    ("msyhbd.ttc", None),
-    ("Dengb.ttf", None),
-    ("simhei.ttf", None),
-    ("NotoSansCJK-Bold.ttc", Some("NotoSansCJKsc-Bold")),
+/// Android 上没有 `system_fonts`（按需系统回退不可用），所以这张表必须自己覆盖到：
+/// 一张都对不上时汉字会变成豆腐块。后面几项是给预装可变字重 `NotoSansCJK-VF` 或
+/// 「Noto Sans SC」分体文件的机型留的。
+#[cfg(target_os = "android")]
+const FAMILIES: &[Family] = &[
+    Family::pair(
+        ("NotoSansCJK-Regular.ttc", Some("NotoSansCJKsc-Regular")),
+        (BUNDLED_FONT, None),
+    ),
+    Family::pair(
+        ("NotoSansCJK-VF.otf.ttc", Some("NotoSansCJKsc-Regular")),
+        (BUNDLED_FONT, None),
+    ),
+    Family::pair(("NotoSansCJKsc-Regular.otf", None), (BUNDLED_FONT, None)),
+    Family::pair(("NotoSansSC-Regular.otf", None), (BUNDLED_FONT, None)),
 ];
+
+/// emoji / 图标字体：中文与符号排在它们前面，只有它们都没有的字才轮到 emoji。
+const EMOJI_FONTS: [&str; 3] = ["egui-icons", "NotoEmoji-Regular", "emoji-icon-font"];
 
 const BOLD_FAMILY_NAME: &str = "llt-bold";
 
@@ -50,45 +119,157 @@ pub fn bold_family() -> FontFamily {
     FontFamily::Name(BOLD_FAMILY_NAME.into())
 }
 
-/// 正文中文交给 eframe 的 `system_fonts` 按需回退；
-/// 这里把思源黑体 / 苹方插到正文字体链最前，并额外注册一个真正的粗体字族。
+/// 装字体：挑一套中文字体（带同族粗体）与一个符号兜底，拉丁仍用 egui 自带的。
 pub fn install(ctx: &egui::Context, extra_dirs: &[PathBuf]) {
+    let dirs = search_dirs(extra_dirs);
+    let mut loaded = load(&dirs);
     let mut fonts = egui::FontDefinitions::default();
+    let regular = insert_data(&mut fonts, loaded.regular.take());
+    let bold = insert_data(&mut fonts, loaded.bold.take());
+    let symbol = insert_data(&mut fonts, loaded.symbol.take());
+    ctx.set_fonts(assemble(fonts, regular, bold, symbol));
+}
 
-    // 正文族：思源黑体 / 苹方优先，其余（Ubuntu-Light、egui-icons）沿用默认链。
-    // Monospace 保持 egui 默认的 Hack：时刻、里程等列要等宽对齐。
-    if let Some((name, data)) = load_first(REGULAR_CANDIDATES, extra_dirs) {
-        fonts.font_data.insert(name.clone(), Arc::new(data));
-        fonts
-            .families
-            .entry(FontFamily::Proportional)
-            .or_default()
-            .insert(0, name);
-    }
+/// 把加载好的字体放进定义表，返回它在 `font_data` 里的键。
+fn insert_data(
+    fonts: &mut egui::FontDefinitions,
+    slot: Option<(String, FontData)>,
+) -> Option<String> {
+    let (name, data) = slot?;
+    fonts.font_data.insert(name.clone(), Arc::new(data));
+    Some(name)
+}
 
-    // 粗体族：粗体字体优先，其余沿用正文字体链；找不到粗体时退化为普通字体。
-    let mut bold_chain = Vec::new();
-    if let Some((name, data)) = load_first(BOLD_CANDIDATES, extra_dirs) {
-        fonts.font_data.insert(name.clone(), Arc::new(data));
-        bold_chain.push(name);
-    }
-    if let Some(proportional) = fonts.families.get(&FontFamily::Proportional) {
-        bold_chain.extend(proportional.iter().cloned());
-    }
-    fonts.families.insert(bold_family(), bold_chain.clone());
-
-    // 等宽族也要能显示汉字：egui 默认的 Monospace 只有 Hack（纯 ASCII），
-    // 数据版本、路径这类等宽文字里的中文会变成豆腐块。把中文字体追加到它后面，
-    // ASCII 仍然走 Hack（等宽对齐），汉字回退到中文字体。
-    if let Some(mono) = fonts.families.get_mut(&FontFamily::Monospace) {
-        for name in &bold_chain {
-            if !mono.contains(name) {
-                mono.push(name.clone());
-            }
+/// 把选中的字体插进 egui 的默认定义（纯逻辑，单测直接调）。
+///
+/// * 正文：插在 `Ubuntu-Light` 之后、emoji 字体之前——拉丁还是 egui 自带的，
+///   汉字和 `→` `●` 这类符号先给中文文本字体，再退到 emoji（原来是 emoji 抢先）；
+/// * 等宽：同样插在 `Hack` / `Ubuntu-Light` 之后，所以 ASCII 仍等宽，
+///   汉字用**常规**字重（以前接的是粗体链，等宽里的汉字是粗的）；
+/// * 粗体族 = [粗体] + 正文字体链：粗体字体自带拉丁时，拉丁也是真粗体，
+///   缺字再按正文链继续退（包括符号兜底）；
+/// * 符号兜底挂两条链的**末尾**：只在前面的字体都没有该字形时才生效。
+fn assemble(
+    mut fonts: egui::FontDefinitions,
+    regular: Option<String>,
+    bold: Option<String>,
+    symbol: Option<String>,
+) -> egui::FontDefinitions {
+    for family in [FontFamily::Proportional, FontFamily::Monospace] {
+        if let Some(name) = &regular {
+            let chain = fonts.families.entry(family).or_default();
+            insert_before_emoji(chain, name);
         }
     }
+    if let Some(name) = &symbol {
+        for family in [FontFamily::Proportional, FontFamily::Monospace] {
+            let chain = fonts.families.entry(family).or_default();
+            push_unique(chain, name);
+        }
+    }
+    // 粗体族：粗体在头，后面接整条正文链。找不到粗体时用常规体顶上
+    // （宁可一样粗，也不要把标题、车次号画成另一套字形）。
+    let mut chain = Vec::new();
+    if let Some(name) = bold.as_ref().or(regular.as_ref()) {
+        push_unique(&mut chain, name);
+    }
+    for name in fonts
+        .families
+        .get(&FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default()
+    {
+        push_unique(&mut chain, &name);
+    }
+    fonts.families.insert(bold_family(), chain);
+    fonts
+}
 
-    ctx.set_fonts(fonts);
+/// 插在 emoji / 图标字体之前（它们一个都没有时接在末尾）。
+fn insert_before_emoji(chain: &mut Vec<String>, name: &str) {
+    let at = chain
+        .iter()
+        .position(|existing| EMOJI_FONTS.contains(&existing.as_str()))
+        .unwrap_or(chain.len());
+    chain.insert(at, name.to_owned());
+}
+
+fn push_unique(chain: &mut Vec<String>, name: &str) {
+    if !chain.iter().any(|existing| existing == name) {
+        chain.push(name.to_owned());
+    }
+}
+
+/// 按候选表挑第一套能用的正文（同族粗体优先，其次别族粗体），外加符号兜底。
+fn load(dirs: &[PathBuf]) -> Loaded {
+    let mut regular = None;
+    let mut bold = None;
+    for family in FAMILIES {
+        let Some(face) = load_face(dirs, family.regular) else {
+            continue;
+        };
+        regular = Some(face);
+        bold = load_face(dirs, family.bold);
+        break;
+    }
+    if bold.is_none() {
+        // 这一族只装了常规体（思源黑体常见）：拿别族的粗体顶上，
+        // 宁可字形不同，也不要把整页的加粗全丢掉。
+        bold = FAMILIES
+            .iter()
+            .find_map(|family| load_face(dirs, family.bold));
+    }
+    Loaded {
+        regular,
+        bold,
+        // 随包的字体：Android 的粗体就是它，顺带兜住系统字体没有的符号（`⇌`）。
+        symbol: load_face(dirs, (BUNDLED_FONT, None)),
+    }
+}
+
+/// 一次加载下来的三个槽位：正文、粗体、符号兜底。
+struct Loaded {
+    regular: Option<(String, FontData)>,
+    bold: Option<(String, FontData)>,
+    symbol: Option<(String, FontData)>,
+}
+
+/// 在一个候选（文件 + 可选 face 名）里找一款字形。
+fn load_face(dirs: &[PathBuf], (file, wanted): (&str, Option<&str>)) -> Option<(String, FontData)> {
+    for dir in dirs {
+        let Some(blob) = map_font(&dir.join(file)) else {
+            continue;
+        };
+        let index = match wanted {
+            None => 0,
+            // 集合里没有想要的那款字形就换下一个目录 / 下一个候选，
+            // 免得拿错语种或字重（苹方、Noto 都是 TTC）。
+            Some(wanted) => match face_index(&blob, wanted) {
+                Some(index) => index,
+                None => continue,
+            },
+        };
+        return Some((face_key(file, wanted), FontData::from_blob(blob, index)));
+    }
+    None
+}
+
+/// `font_data` 的键：同一份 TTC 的两个 face 必须是两个名字。
+///
+/// 只用文件名会让「苹方 Regular」和「苹方 Semibold」撞键：后者 `insert` 会覆盖前者，
+/// 于是正文和粗体都变成 Semibold。
+fn face_key(file: &str, wanted_face: Option<&str>) -> String {
+    match wanted_face {
+        Some(face) => format!("{file} #{face}"),
+        None => file.to_owned(),
+    }
+}
+
+/// 候选目录：平台给的在前（Android 随包的字体在应用目录里），然后才是系统字体目录。
+fn search_dirs(extra_dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let mut dirs = extra_dirs.to_vec();
+    dirs.extend(font_dirs());
+    dirs
 }
 
 /// 候选字体可能所在的目录（按平台）。
@@ -113,8 +294,9 @@ fn font_dirs() -> Vec<PathBuf> {
     #[cfg(target_os = "android")]
     {
         // Android 没有 fontconfig，也没有 /usr/share/fonts；系统字体全在 /system/fonts。
-        // 中文是 NotoSansCJK-Regular.ttc（集合里选 NotoSansCJKsc-Regular），
-        // 少数精简系统只有 NotoSansCJKsc-Regular.otf，两个候选都命中同一套字形。
+        // 中文是 NotoSansCJK-Regular.ttc（集合里选 NotoSansCJKsc-Regular）；少数
+        // 精简系统只有 NotoSansCJKsc-Regular.otf，新一点的机型用可变字重
+        // NotoSansCJK-VF.otf.ttc，三者都是一套字形（候选表里各占一行）。
         dirs.push(PathBuf::from("/system/fonts"));
         dirs.push(PathBuf::from("/product/fonts"));
     }
@@ -142,34 +324,6 @@ fn font_dirs() -> Vec<PathBuf> {
     }
 
     dirs
-}
-
-/// 按优先级找第一个可用候选，返回 (字体名, 字体数据)。
-fn load_first(
-    candidates: &[(&str, Option<&str>)],
-    extra_dirs: &[PathBuf],
-) -> Option<(String, FontData)> {
-    // 平台给的目录排在最前面：Android 随 APK 带的那份粗体优先级最高。
-    let mut dirs: Vec<PathBuf> = extra_dirs.to_vec();
-    dirs.extend(font_dirs());
-    for (file, wanted_face) in candidates {
-        for dir in &dirs {
-            let Some(blob) = map_font(&dir.join(file)) else {
-                continue;
-            };
-            let bytes: &[u8] = &blob;
-            let index = match wanted_face {
-                None => 0,
-                // 集合里没有想要的那款字形就换下一个候选，避免拿错语种/字重。
-                Some(wanted) => match face_index(bytes, wanted) {
-                    Some(index) => index,
-                    None => continue,
-                },
-            };
-            return Some(((*file).to_owned(), FontData::from_blob(blob, index)));
-        }
-    }
-    None
 }
 
 /// 只读映射进来的字体文件。
@@ -316,14 +470,133 @@ mod tests {
     #[test]
     fn picks_face_from_ttc() {
         let cases = [
-            (r"C:\Windows\Fonts\msyh.ttc", "Microsoft YaHei UI", 1),
-            (r"C:\Windows\Fonts\simsun.ttc", "NSimSun", 1),
+            (r"C:\Windows\Fonts\msyh.ttc", "Microsoft YaHei UI", Some(1)),
+            (r"C:\Windows\Fonts\simsun.ttc", "NSimSun", Some(1)),
+            // 粗体取 UI 那款，和正文（系统回退给的 Microsoft YaHei UI）同族；
+            // 非 UI 的 `Microsoft YaHei Bold` 是 index 0。
+            (
+                r"C:\Windows\Fonts\msyhbd.ttc",
+                "Microsoft YaHei UI Bold",
+                Some(1),
+            ),
+            (
+                r"C:\Windows\Fonts\msyhbd.ttc",
+                "Microsoft YaHei Bold",
+                Some(0),
+            ),
+            // 常规体文件里不应匹配上粗体名（`contains` 不能误命中）。
+            (
+                r"C:\Windows\Fonts\msyh.ttc",
+                "Microsoft YaHei UI Bold",
+                None,
+            ),
         ];
         for (path, wanted, expected) in cases {
             let Ok(bytes) = std::fs::read(path) else {
                 continue; // 非 Windows 或字体未安装
             };
-            assert_eq!(face_index(&bytes, wanted), Some(expected), "{path}");
+            assert_eq!(face_index(&bytes, wanted), expected, "{path}");
+        }
+    }
+
+    fn position(chain: &[String], name: &str) -> Option<usize> {
+        chain.iter().position(|existing| existing == name)
+    }
+
+    /// 正文链：拉丁还在最前，中文紧跟其后、排在 emoji / 图标字体之前。
+    #[test]
+    fn latin_stays_and_cjk_sits_before_the_emoji_fonts() {
+        let fonts = assemble(
+            egui::FontDefinitions::default(),
+            Some("cjk".to_owned()),
+            Some("cjk-bold".to_owned()),
+            None,
+        );
+        let prop = fonts
+            .families
+            .get(&FontFamily::Proportional)
+            .expect("正文族");
+        assert_eq!(prop.first().map(String::as_str), Some("Ubuntu-Light"));
+        let cjk = position(prop, "cjk").expect("正文链里没有中文字体");
+        assert_eq!(cjk, 1, "中文应紧跟 Ubuntu-Light（emoji 之前）：{prop:?}");
+        for emoji in EMOJI_FONTS {
+            if let Some(at) = position(prop, emoji) {
+                assert!(cjk < at, "{emoji} 排在中文前面：{prop:?}");
+            }
+        }
+
+        // 等宽：ASCII 仍是 Hack，汉字跟在后面且是常规字重（不是粗体）。
+        let mono = fonts.families.get(&FontFamily::Monospace).expect("等宽族");
+        assert_eq!(mono.first().map(String::as_str), Some("Hack"));
+        let cjk_mono = position(mono, "cjk").expect("等宽链里没有中文字体");
+        assert!(cjk_mono > 0, "汉字不能顶掉 Hack：{mono:?}");
+        assert!(
+            cjk_mono < position(mono, "cjk-bold").unwrap_or(usize::MAX),
+            "等宽里不该把粗体排在常规体前面：{mono:?}"
+        );
+
+        // 粗体族：粗体在头，后面接整条正文链（粗体缺字时继续往下退）。
+        let bold = fonts.families.get(&bold_family()).expect("粗体族");
+        assert_eq!(bold.first().map(String::as_str), Some("cjk-bold"));
+        assert!(
+            position(bold, "cjk").is_some(),
+            "粗体族应接上正文链：{bold:?}"
+        );
+    }
+
+    /// 找不到粗体时用常规体顶上，且不重复挂同一份字体。
+    #[test]
+    fn no_bold_degrades_to_the_regular_face() {
+        let fonts = assemble(
+            egui::FontDefinitions::default(),
+            Some("cjk".to_owned()),
+            None,
+            None,
+        );
+        let bold = fonts.families.get(&bold_family()).expect("粗体族");
+        assert_eq!(bold.first().map(String::as_str), Some("cjk"));
+        assert_eq!(bold.iter().filter(|name| *name == "cjk").count(), 1);
+    }
+
+    /// 符号兜底挂两条链的**末尾**：前面所有字体都没这个字形时才轮到它。
+    #[test]
+    fn symbol_fallback_goes_last() {
+        let fonts = assemble(
+            egui::FontDefinitions::default(),
+            Some("cjk".to_owned()),
+            Some("cjk-bold".to_owned()),
+            Some("bundled".to_owned()),
+        );
+        for family in [FontFamily::Proportional, FontFamily::Monospace] {
+            let chain = fonts.families.get(&family).expect("字族");
+            assert_eq!(
+                chain.last().map(String::as_str),
+                Some("bundled"),
+                "{family:?}: {chain:?}"
+            );
+        }
+    }
+
+    /// 同一份 TTC 的两个 face 必须拿到两个键，否则后插的 Semibold 会把 Regular 覆盖掉。
+    #[test]
+    fn faces_of_one_file_get_distinct_keys() {
+        assert_ne!(
+            face_key("PingFang.ttc", Some("PingFangSC-Regular")),
+            face_key("PingFang.ttc", Some("PingFangSC-Semibold")),
+        );
+        assert_eq!(face_key("Deng.ttf", None), "Deng.ttf");
+    }
+
+    /// 候选表里每一族的正文与粗体必须是两个不同的键，否则会互相覆盖。
+    #[test]
+    fn each_family_pairs_two_distinct_keys() {
+        for family in FAMILIES {
+            assert_ne!(
+                face_key(family.regular.0, family.regular.1),
+                face_key(family.bold.0, family.bold.1),
+                "{} 的粗体和正文是同一个键",
+                family.regular.0
+            );
         }
     }
 }

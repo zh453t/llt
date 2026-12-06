@@ -118,21 +118,28 @@ UI 遮住的屏幕区域」，只包含状态栏/导航栏/刘海；我们这里
 ### 2.4 中文字体
 
 Android 没有 fontconfig，系统字体都在 `/system/fonts`（中文是 `NotoSansCJK-Regular.ttc`）。
-`gui/src/fonts.rs` 的候选目录里补了 `/system/fonts` 与 `/product/fonts`。
+`gui/src/fonts.rs` 的候选目录里补了 `/system/fonts` 与 `/product/fonts`；候选表
+（`FAMILIES`）给 Android 列了四种常见的系统字体布局：`NotoSansCJK-Regular.ttc`（集合里挑
+`NotoSansCJKsc-Regular`）、可变字重的 `NotoSansCJK-VF.otf.ttc`、以及预装「Noto Sans SC」
+分体文件的 `NotoSansCJKsc-Regular.otf` / `NotoSansSC-Regular.otf`。**这里没有
+`system_fonts` 可按需回退**（eframe 的系统字体发现只服务桌面），所以候选表必须自己覆盖到，
+否则汉字就是豆腐块。
 
-**粗体随 APK 带一份**：系统里只有 `NotoSansCJK-Regular.ttc`，没有粗体字形，标题、
-表头、车次号这些本该加粗的地方在 Android 上会退化成普通字重（`RichText::strong()` 只改
-颜色，而我们把 `override_text_color` 设成了正文色，连颜色也看不出来）。
+**粗体随 APK 带一份**：系统里只有 Regular，标题、表头、车次号这些本该加粗的地方会退化成
+普通字重（`RichText::strong()` 只改颜色，而我们把 `override_text_color` 设成了正文色，
+连颜色也看不出来）。
 
 做法：用 Noto Sans SC Bold（OFL-1.1）按「数据库里的全部汉字 + 源码里的界面文案 +
 GB2312 一级字库」做子集，得到 **919 KB** 的 `llt-bold.otf`，放在
 `android/app/src/main/assets/fonts/`；启动时解到 `files/fonts/`（大小不一致才重写），
-路径通过 `Platform::font_dirs` 交给 `fonts::install`，候选表里排在第一位。
+路径通过 `Platform::font_dirs` 交给 `fonts::install`。它在 Android 的每个候选里都充当
+**同族粗体**（`FAMILIES` 的第二个字段），同时挂在两条字体链的**末尾**当符号兜底：
+系统 CJK 不一定有 `⇌`（交换按钮）这类符号，只有前面所有字体都缺字时才轮到它。
 许可证随包放在同一个目录的 `OFL.txt`。
 
-> 等宽族也补了中文回退：egui 默认的 `Monospace` 只有 Hack（纯 ASCII），
-> 「数据 / 路径」这类等宽文字里的汉字会变豆腐块，所以把中文（含粗体）追加到
-> `Monospace` 链尾部——ASCII 仍走 Hack 等宽对齐，汉字回退到中文字体。
+> 等宽族的汉字回退：egui 默认的 `Monospace` 只有 Hack（纯 ASCII），「数据 / 路径」这类
+> 等宽文字里的汉字会变豆腐块，所以把**常规**中文字体插在 `Hack` / `Ubuntu-Light` 之后
+> ——ASCII 仍走 Hack 等宽对齐，汉字与正文同字重（以前接的是粗体链，等宽里的汉字是粗的）。
 
 ### 2.5 中文输入法
 
@@ -509,7 +516,11 @@ adb shell screencap -p /sdcard/s.png   # 无窗口也能截屏
 6. **结果表的表头会跟着滚**：改用「外层 `ScrollArea::both` + 固定列宽」的副作用——
    表头成了内容的一部分，竖向拖动时一起滑走。想要钉住表头，就只能在「横向可拖」和
    「纵向自带滚动区（带固定表头）」之间二选一；后者横向只能拖滚动条，手机上基本不可用。
-7. **粗体是「假」粗体**（见 §2.4）。要真粗体得往 assets 塞一份思源黑体 Bold 子集。
+7. **字体覆盖有限**：随包的 `llt-bold.otf` 是按「库内汉字 + 源码文案 + GB2312 一级字库」
+   做的子集（见 §2.4）。桌面端缺字还有 eframe 的 `system_fonts` 兜底，Android 没有：
+   系统 CJK 里没有、子集里也没有的字（生僻字、罕见符号）会是豆腐块。另外 `⇌`（交换按钮）
+   这类符号在部分 ROM 的系统 CJK 里缺失，靠随包字体挂在字体链末尾兜底（§2.4）——
+   目前只在 vivo / Android 17 上验过，换 ROM 时值得看一眼交换按钮和月历箭头。
 8. **备份校验只到结构层**：查 `application_id`、结构版本、必需表；不做内容哈希。
 9. **下载失败只能整份重来**：没有断点续传；镜像只有明文 HTTP，被劫持/不可达时
    只能靠「导入备份」兜底。
