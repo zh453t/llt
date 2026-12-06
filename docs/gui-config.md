@@ -122,6 +122,10 @@
 `ui.tab` 的取值就是三个标签页的 `snake_case` 名字：`od` / `train` / `station`，
 缺省或第一次启动是 `od`（站站，界面第一页）。
 
+`od.online_fares` 是站站页的「在线票价」开关，缺省 `false`（纯离线）。打开后按查询日期
+查 12306 公开接口，同一站对缓存 5 分钟；失败、无该车次或站点缺电报码时整行回落本地票价表，
+在线结果只影响显示、不写库。
+
 `appearance.scale_percent` 是界面缩放百分比（80–160，缺省 100）：通过
 `egui::Context::set_zoom_factor` 让字号、按钮与间距一起缩放，`Ctrl +` / `Ctrl -` /
 `Ctrl 0` 改的也是同一个值，下一次落盘时写回这里；超出范围按 100% 处理。
@@ -262,7 +266,7 @@ fn save(path: &Path, settings: &Settings) -> io::Result<()> {
 |---|---|---|
 | `Cargo.toml` | `[workspace.dependencies]` 增 `serde = { version = "1", features = ["derive"] }` | +1 |
 | `gui/Cargo.toml` | 增 `serde`、`serde_json` | +2 |
-| `gui/src/config.rs`（新） | `Settings` / `Tab`（serde）、`resolve` / `resolve_path` / `load` / `save` + 10 个单测 | 385（其中测试约 175） |
+| `gui/src/config.rs`（新） | `Settings` / `Tab`（serde）、`resolve` / `resolve_path` / `load` / `save` + 15 个单测 | 719（其中测试约 316） |
 | `gui/src/main.rs` | `Args::parse_from`（`--db` / `--config` 一次解析）+ 2 个单测；`LltApp::new` 多传一个配置路径 | +92 / −29 |
 | `gui/src/app.rs` | 新增 `config_path` / `persisted` / `dirty_since` / `save_failed` 字段；`new()` 先加载再 `open_db`、恢复标签页与焦点；`open_db()` 成功分支追加 `refresh_restored_queries()`；`ui()` 帧首调用 `persist()`；`on_exit()`；`settings()` / `store()` / `focus_field()` | +130 / −20 |
 | `README.md` | 一段「配置文件」：路径、字段、删了会怎样 | +10 |
@@ -294,6 +298,9 @@ impl LltApp {
 5. 未知字段 / 更高 `version` → 正常解析，不报错；
 6. `resolve` 优先级：`--config` > `LLT_CONFIG` > exe 目录 > 当前目录（纯函数传参，参考 `lltdb::path` 的测试写法）；
 7. 写盘失败（目录只读 / 父路径是文件）→ 返回 `Err` 且不留 `.tmp`。
+
+实现时另有：标签页 / 渲染后端按 `snake_case` 往返、末知标签页回退默认、查询词截断、
+缩放 / 行高越界、`load_backend` 容忍任意值，共 15 个测试。
 
 手工验收（`cargo run -p llt-gui`）：
 

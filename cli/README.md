@@ -7,7 +7,8 @@
 - `llt query`：直接查询已生成的 SQLite（车次 / 停站 / 车站 / 站到站 / 票价），
   `query train` / `query stops` 会同时显示交路、编组、担当与经由，
   `query stops` 另带逐站「显示车次」（`xw.dat` 车次变化）与站台 / 出站口（`plat.dat`），
-  并给出全程票价；`query price` / `query pair` 复刻 `PriceQuery` 的票价算法与原始站对表；
+  并给出全程票价；`query price` / `query pair` 复刻 `PriceQuery` 的票价算法与原始站对表
+  （`price --online` 改查 12306 公开票价）；
 - 不带子命令时打印帮助。
 
 `an.db` 的名字有误导：它其实是个 **zip 容器**（未加密、deflate 压缩），里面是
