@@ -2265,7 +2265,9 @@ impl LltApp {
                 }
                 counts_line(ui, note, running_count, row_count - running_count);
                 ui.add_space(theme::GAP_S);
-                online_control(ui, &mut self.online_fares, &mut self.online);
+                online_toggle(ui, &mut self.online_fares, &mut self.online);
+                ui.add_space(theme::GAP_XS);
+                online_status(ui, &mut self.online, false);
             });
             ui.add_space(theme::GAP_XS);
         }
@@ -3324,19 +3326,25 @@ impl LltApp {
         if sort_changed {
             self.table_cursor.reveal = true;
         }
+        let mut status_below = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = theme::GAP_S;
             match self.tab {
-                Tab::Od => self.od_bar(ui),
+                Tab::Od => status_below = self.od_bar(ui),
                 Tab::Train => self.train_bar(ui),
                 Tab::Station => self.station_bar(ui),
                 Tab::Data => {}
             }
         });
+        // 这一行塞不下在线票价的状态时，状态另起一行：整行宽度够折行，
+        // 不用去挤右边的计数（挤出来的就是「6」「4」两行碎片）。
+        if status_below {
+            online_status(ui, &mut self.online, true);
+        }
     }
 
     /// 站站的动作行：清空 + 计数（和车次 / 车站两页同一个格式：左清空、右计数）。
-    fn od_bar(&mut self, ui: &mut Ui) {
+    fn od_bar(&mut self, ui: &mut Ui) -> bool {
         let height = theme::bar_height() - 8.0;
         let has_query = !self.od_from.trim().is_empty() || !self.od_to.trim().is_empty();
         if has_query
@@ -3360,11 +3368,26 @@ impl LltApp {
             columns::OdColumn::spec,
             screen,
         );
-        online_control(ui, &mut self.online_fares, &mut self.online);
+        online_toggle(ui, &mut self.online_fares, &mut self.online);
+        // 状态与计数都贴右：计数在最右，状态排在它左边。先用剩余宽度自己判断放不放得下
+        // ——底栏是不换行的 `ui.horizontal`，硬塞只会把计数裁成「6」「4」两行碎片；
+        // 放不下就让调用方把状态另起一行（返回 `true`）。
         let (running, not_running) = self.running_split();
+        let mut inline = true;
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             counts_line(ui, None, running, not_running);
+            let needed = self
+                .online
+                .status()
+                .map(|status| text_width(ui, &status, egui::FontId::proportional(theme::FONT_META)))
+                .unwrap_or(0.0);
+            // `available_width()` 已经扣掉上一个控件后面的间距，不用再加一次。
+            inline = ui.available_width() >= needed;
+            if inline {
+                online_status(ui, &mut self.online, true);
+            }
         });
+        !inline
     }
 
     /// 站站页的清空：两个站名都清掉、结果跟着空，焦点还给出发框。
@@ -8221,64 +8244,17 @@ fn show_counts(ui: &mut Ui, prefix: Option<String>, running: usize, not_running:
 /// 做的，宽屏现在统一过来。`note` 只放「加不出来」的信息：结果被截断、筛选前的总数、
 /// 选中了几个站。没有结果时什么都不画。
 ///
-/// 在线票价开关 + 状态；桌面放在排序行，触摸屏放在底栏。
-fn online_control(ui: &mut Ui, enabled: &mut bool, online: &mut OnlineFares) {
-    let before = *enabled;
-    ui.checkbox(enabled, meta("在线票价"))
-        .on_hover_text("优先查 12306 公开票价；失败或没有在线价时回落本地票价表");
-    if before && !*enabled {
-        online.cancel();
-    }
-    if let Some(status) = online.status() {
-        ui.add(egui::Label::new(meta(status).weak()).truncate());
-    }
-    if online.has_error() && ui.small_button("重试").clicked() {
-        online.retry();
-    }
-}
-
-/// 计数：`● 291 ○ 32`（当日开行 / 当日不开行），宽屏列表上方与触摸端底栏共用这一份。
-///
-/// 两者之和就是总数，所以不再另写一遍「N 趟直达」「N 条匹配」——窄屏那套一直是这么
-/// 做的，宽屏现在统一过来。`note` 只放「加不出来」的信息：结果被截断、筛选前的总数、
-/// 选中了几个站。没有结果时什么都不画。
-///
 /// 拼成**一段富文本**而不是一串 `ui.label`：只有「一个控件」才能在
 /// `horizontal_wrapped` 里正确换行——一串 label 的宽度要在画完才知道，外层判定
 /// 放不下时它已经画出界，右边会被裁掉（窄窗里实测就是「○ 当日不…」缺一截）。
 /// 圆点占的是字形的位置，但画的是图元（见 [`paint_count_dots`]）：字形大小听回退
 /// 字体的，同一行里 `●` 与 `○` 差一圈，换台机器又得重调字号。
 fn counts_line(ui: &mut Ui, note: Option<String>, running: usize, not_running: usize) {
-    if running + not_running == 0 {
+    let Some(job) = counts_job(ui, note.as_deref(), running, not_running) else {
         return;
-    }
+    };
     let accent = theme::accent(ui);
     let weak = theme::meta_color(ui);
-    let text = theme::meta_color(ui);
-    let meta_size = theme::FONT_META;
-    let mut job = egui::text::LayoutJob::default();
-    let push = |job: &mut egui::text::LayoutJob, text: &str, color: egui::Color32, size: f32| {
-        job.append(
-            text,
-            0.0,
-            egui::TextFormat {
-                font_id: egui::FontId::proportional(size),
-                color,
-                ..Default::default()
-            },
-        );
-    };
-    // 圆点留字形占位但画成透明：位置（第几行、贴哪个数字）还是文字排版算出来的，
-    // 真正画下去的是一对同外径的正圆，见 `paint_count_dots`。
-    push(&mut job, "●", egui::Color32::TRANSPARENT, 9.0);
-    push(&mut job, &format!(" {running}"), text, meta_size);
-    push(&mut job, "  ", text, meta_size);
-    push(&mut job, "○", egui::Color32::TRANSPARENT, 9.0);
-    push(&mut job, &format!(" {not_running}"), weak, meta_size);
-    if let Some(note) = note {
-        push(&mut job, "   ·   ", weak, meta_size);
-        push(&mut job, &note, weak, meta_size);
-    }
     // 整行放得下就「不许内部折行」，让外层 `horizontal_wrapped` 把它整体挪到下一行
     // （和排序 chip 挤一行时，窄窗才不会折成半截）；连一整行都放不下时才退回自动折行。
     let text_width = ui
@@ -8304,6 +8280,84 @@ fn counts_line(ui: &mut Ui, note: Option<String>, running: usize, not_running: u
         ui.painter()
             .galley(pos, galley.clone(), ui.visuals().text_color());
         paint_count_dots(ui.painter(), pos, &galley, accent, weak);
+    }
+}
+
+/// 计数的富文本：[`counts_line`] 画它；要量宽度（决定放不放得下别的东西）也用它，
+/// 两边不能各写一份。
+fn counts_job(
+    ui: &Ui,
+    note: Option<&str>,
+    running: usize,
+    not_running: usize,
+) -> Option<egui::text::LayoutJob> {
+    if running + not_running == 0 {
+        return None;
+    }
+    let weak = theme::meta_color(ui);
+    let text = theme::meta_color(ui);
+    let meta_size = theme::FONT_META;
+    let mut job = egui::text::LayoutJob::default();
+    let push = |job: &mut egui::text::LayoutJob, text: &str, color: egui::Color32, size: f32| {
+        job.append(
+            text,
+            0.0,
+            egui::TextFormat {
+                font_id: egui::FontId::proportional(size),
+                color,
+                ..Default::default()
+            },
+        );
+    };
+    // 圆点留字形占位但画成透明：位置（第几行、贴哪个数字）还是文字排版算出来的，
+    // 真正画下去的是一对同外径的正圆，见 `paint_count_dots`。
+    push(&mut job, "●", egui::Color32::TRANSPARENT, 9.0);
+    push(&mut job, &format!(" {running}"), text, meta_size);
+    push(&mut job, "  ", text, meta_size);
+    push(&mut job, "○", egui::Color32::TRANSPARENT, 9.0);
+    push(&mut job, &format!(" {not_running}"), weak, meta_size);
+    if let Some(note) = note {
+        push(&mut job, "   ·   ", weak, meta_size);
+        push(&mut job, note, weak, meta_size);
+    }
+    Some(job)
+}
+
+/// 在线票价的开关。状态文字不在这一行画，见 [`online_status`]。
+fn online_toggle(ui: &mut Ui, enabled: &mut bool, online: &mut OnlineFares) {
+    let before = *enabled;
+    ui.checkbox(enabled, meta("在线票价"))
+        .on_hover_text("优先查 12306 公开票价；失败或没有在线价时回落本地票价表");
+    if before && !*enabled {
+        online.cancel();
+    }
+}
+
+/// 在线票价的状态文字 + 「重试」。
+///
+/// `fold` 为真（触摸屏底栏）时按剩下的宽度自己折行：底栏是**不换行**的
+/// `ui.horizontal`，状态若按「截断」吃满剩余宽度，贴着右边画的计数就只剩零头
+/// ——窄屏实测被裁成「6」「4」两行碎片。折行最多两行，再窄就退回截断，免得一个字
+/// 一行把底栏撑高。桌面排序行传假：那里是 `horizontal_wrapped`，整块挪到下一行
+/// 比拆成两行好看。
+fn online_status(ui: &mut Ui, online: &mut OnlineFares, fold: bool) {
+    // 折行时先画「重试」：否则文字一折行就把按钮挤到行外去。
+    let retry_clicked = (fold && online.has_error()).then(|| ui.small_button("重试").clicked());
+    if let Some(status) = online.status() {
+        let wrap = if fold
+            && text_width(ui, &status, egui::FontId::proportional(theme::FONT_META))
+                <= ui.available_width() * 2.0
+        {
+            egui::TextWrapMode::Wrap
+        } else {
+            egui::TextWrapMode::Truncate
+        };
+        ui.add(egui::Label::new(meta(status).weak()).wrap_mode(wrap));
+    }
+    let retry =
+        retry_clicked.unwrap_or_else(|| online.has_error() && ui.small_button("重试").clicked());
+    if retry {
+        online.retry();
     }
 }
 

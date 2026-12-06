@@ -357,18 +357,18 @@ impl OnlineFares {
             .filter(OnlineFare::has_price)
     }
 
-    /// 状态栏文案。
+    /// 状态栏文案。开关自己已经写着「在线票价」，这里只写状态，不再重复那四个字。
     pub fn status(&self) -> Option<String> {
         self.active_date?;
         if !self.requested.is_empty() {
-            return Some("在线票价查询中…".to_owned());
+            return Some("查询中…".to_owned());
         }
         if let Some(error) = &self.last_error {
-            return Some(format!("在线票价失败，已用本地表：{error}"));
+            return Some(format!("失败，已用本地表：{error}"));
         }
         self.last_success?;
         let time = jiff::ZonedDateTime::now().strftime("%H:%M").to_string();
-        let mut text = format!("在线票价 · {time} 更新");
+        let mut text = format!("{time} 更新");
         if self.overflow > 0 {
             text.push_str(&format!(" · {} 个站对未查询", self.overflow));
         }
