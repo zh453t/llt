@@ -298,6 +298,9 @@ pub struct LltApp {
     focus_request: Option<FocusField>,
     /// 从详情跳去车站页之前的现场，用来一键回到原处。
     return_point: Option<ReturnPoint>,
+    /// 这一帧画不画顶栏（触摸屏横屏与整页详情都不画）：决定「← 上一处」
+    /// 是挂在顶栏里还是内容区顶上。
+    header_visible: bool,
     /// 上一个看过的车次（索引、车次号），详情标题旁显示「← G105」。
     train_back: Option<(i64, String)>,
     error: Option<String>,
@@ -451,6 +454,7 @@ impl LltApp {
             // 恢复到上次停留的标签页；焦点在构造完再按当前页决定（见下）。
             focus_request: None,
             return_point: None,
+            header_visible: false,
             train_back: None,
             error: None,
             window_fitted: false,
@@ -1122,18 +1126,50 @@ impl LltApp {
     fn header(&mut self, ui: &mut Ui) {
         let width = ui.available_width();
         let touch = self.platform.pointer == theme::Pointer::Touch;
-        // 触摸屏：标签页挪到底栏（见 `body`），顶栏只留一行「标题 + 日期 + 主题」。
         // 手机再小一号标题，抵掉一部分安全区。
         let title_size = if touch && width < WIDE_MIN_WIDTH {
             theme::FONT_SECTION
         } else {
             theme::FONT_TITLE
         };
-        ui.horizontal(|ui| {
-            if touch {
-                // 顶栏只放一行控件，36 点足够手指点中，也省下 8 点给表格。
+        // 触摸屏：标签页在底栏（见 `body`），顶栏变成这一页的抬头——
+        // 「← 上一处 + 页名 + 正在看什么」，应用名与数据版本只对桌面有意义
+        // （版本在设置页「当前数据」里），主题开关也在设置页，都从手机上撤掉。
+        if touch {
+            ui.horizontal(|ui| {
+                // 36 点足够手指点中，也省下 8 点给表格。
                 ui.spacing_mut().interact_size.y = theme::header_height();
-            }
+                if self.header_back(ui) {
+                    ui.add_space(theme::GAP_XS);
+                }
+                ui.label(
+                    RichText::new(self.tab_title())
+                        .size(title_size)
+                        .family(fonts::bold_family()),
+                );
+                // 右上角是「列设置」（原来浅色按钮的位置）：触屏没有右键表头，
+                // 「先配好列再查」全靠这颗常驻按钮。先把它的宽度留出来，
+                // 查询摘要才不会把它挤出界。
+                let button = text_width(ui, "列设置", egui::FontId::proportional(theme::FONT_META))
+                    + 2.0 * ui.spacing().button_padding.x
+                    + theme::GAP_S;
+                let summary_width = (ui.available_width() - button).max(0.0);
+                if let Some(summary) = self.tab_summary() {
+                    ui.add_space(theme::GAP_XS);
+                    ui.scope(|ui| {
+                        ui.set_max_width(summary_width);
+                        ui.add(egui::Label::new(meta(summary).weak()).truncate());
+                    });
+                }
+                let screen = self.safe_screen(ui.ctx());
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    self.header_columns(ui, screen);
+                });
+            });
+            return;
+        }
+
+        ui.horizontal(|ui| {
             ui.label(
                 RichText::new("路路通时刻表")
                     .size(title_size)
@@ -1148,7 +1184,7 @@ impl LltApp {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 self.theme_button(ui);
-                if !touch && width > 980.0 {
+                if width > 980.0 {
                     let file_name = self
                         .db_path
                         .file_name()
@@ -1159,12 +1195,106 @@ impl LltApp {
                 }
             });
         });
-        if touch {
-            return;
-        }
 
         ui.add_space(theme::GAP_S);
         self.tab_bar(ui);
+    }
+
+    /// 当前标签页的页名，触摸屏顶栏用。
+    fn tab_title(&self) -> &'static str {
+        match self.tab {
+            Tab::Od => "站站",
+            Tab::Train => "车次",
+            Tab::Station => "车站",
+            Tab::Data => "设置",
+        }
+    }
+
+    /// 顶栏里「这一页正在看什么」：查询词 / 站站的两端。没输入时什么都不写。
+    ///
+    /// 放在顶栏而不是再抄一遍输入框：结果往下滚、输入行滚出视野以后，
+    /// 抬头仍写着看的是哪一段、哪一趟、哪个站。
+    fn tab_summary(&self) -> Option<String> {
+        let text = match self.tab {
+            Tab::Od => match (self.od_from.trim(), self.od_to.trim()) {
+                ("", "") => return None,
+                ("", to) => to.to_owned(),
+                (from, "") => from.to_owned(),
+                (from, to) => format!("{from} → {to}"),
+            },
+            Tab::Train => self.train_query.trim().to_owned(),
+            Tab::Station => self.station_query.trim().to_owned(),
+            Tab::Data => return None,
+        };
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// 顶栏右上角的「列设置」：按当前页给对应那张结果表的列清单。
+    ///
+    /// `auto` 那一列看的是窗口宽度（顶栏里没有表格可量），和表格宽度差不多。
+    fn header_columns(&mut self, ui: &mut Ui, screen: egui::Vec2) {
+        let width = screen.x;
+        match self.tab {
+            Tab::Od => column_picker(
+                ui,
+                ColumnTable {
+                    salt: "od_results",
+                    title: "站站",
+                    picked: &mut self.od_columns,
+                    auto: columns::OdColumn::auto(width),
+                },
+                columns::OdColumn::ALL,
+                columns::OdColumn::spec,
+                screen,
+            ),
+            Tab::Train => column_picker(
+                ui,
+                ColumnTable {
+                    salt: "train_results",
+                    title: "车次",
+                    picked: &mut self.train_columns,
+                    auto: columns::TrainColumn::auto(width),
+                },
+                columns::TrainColumn::ALL,
+                columns::TrainColumn::spec,
+                screen,
+            ),
+            Tab::Station => column_picker(
+                ui,
+                ColumnTable {
+                    salt: "station_board",
+                    title: "车站",
+                    picked: &mut self.station_columns,
+                    auto: columns::StationColumn::auto(width, self.station_selected.len() > 1),
+                },
+                columns::StationColumn::ALL,
+                columns::StationColumn::spec,
+                screen,
+            ),
+            Tab::Data => {}
+        }
+    }
+
+    /// 顶栏左上角的「← 上一处」：从车次详情点站名跳到车站页后才有。
+    ///
+    /// 和内容区那条（[`Self::return_banner`]）是同一颗按钮，只是位置不同：
+    /// 有顶栏时放顶栏，横屏没有顶栏时仍由内容区顶上。
+    fn header_back(&mut self, ui: &mut Ui) -> bool {
+        if self.tab != Tab::Station {
+            return false;
+        }
+        let Some(point) = &self.return_point else {
+            return false;
+        };
+        let label = point.label.clone();
+        let clicked = ui
+            .add(egui::Button::new(meta(format!("← {label}"))))
+            .on_hover_text(format!("回到上一处：{label}"))
+            .clicked();
+        if clicked {
+            self.go_back();
+        }
+        true
     }
 
     /// 标签页那一行。触摸窄屏与宽屏共用，只有日期控件的位置不同。
@@ -1466,11 +1596,7 @@ impl LltApp {
         ui.add_space(theme::GAP_S);
 
         if self.train_query.trim().is_empty() {
-            empty_state(
-                ui,
-                "车次",
-                "输入车次号开始查询，支持前缀匹配（G1）和车次号（54）。",
-            );
+            empty_state(ui, "车次", "输入车次号开始查询，支持部分匹配（如 902）。");
             return;
         }
         if self.train_results.is_empty() {
@@ -2059,7 +2185,7 @@ impl LltApp {
             // 横屏的控件列不重复写空状态：右边结果区已经写着同一句话（那个区域
             // 折叠后就是整块结果区，所以它必须自己说清楚）。
             if part == TabPart::Stacked && self.od_message.is_none() {
-                empty_state(ui, "站站", "输入出发站和到达站，查询可直达的列车。");
+                empty_state(ui, "站站查询", "输入出发站和到达站，查询直达车次。");
             }
             return;
         }
@@ -3125,7 +3251,8 @@ impl LltApp {
             && ui.available_width() >= theme::LANDSCAPE_MIN_WIDTH
             && self.detail.is_none();
         // 手机上看整页详情时也不画头部：那一页自己有车次抬头和「返回」，
-        // 上面再顶一条「路路通时刻表 + 数据 + 浅色」就是白占一行（竖屏横屏都一样）。
+        // 上面再顶一条「页名 + 查询词」同样是白占一行（竖屏横屏都一样）。
+        self.header_visible = !landscape && !touch_page;
         if !landscape && !touch_page {
             egui::Panel::top("header")
                 .frame(theme::panel_frame(ui))
@@ -3278,7 +3405,9 @@ impl LltApp {
         match self.tab {
             Tab::Train => self.train_ui(ui, part),
             Tab::Station => {
-                if part != TabPart::Results {
+                // 触摸屏的「← 上一处」在顶栏里（`header_back`）；没有顶栏的横屏
+                // 仍由内容区顶上，别让这条回头路在横屏上断掉。
+                if part != TabPart::Results && !(self.bottom_bar() && self.header_visible) {
                     self.return_banner(ui);
                 }
                 self.station_ui(ui, part);
@@ -3299,10 +3428,10 @@ impl LltApp {
 
     /// 当前页有没有动作可放：没输入时底栏只剩一条空栏，不如收起来。
     ///
-    /// 三个查询页的底栏是「清空 + 列设置 + 开行统计」。
+    /// 三个查询页的底栏是「清空 + 列设置（只在横屏）+ 开行统计」。
     ///
-    /// 「列设置」常驻，所以三个查询页的底栏一直要有——「先把列配好再查」正是没有
-    /// 输入的时候想做的事（数据页没有底栏）。
+    /// 「列设置」常驻（竖屏在顶栏右上），所以三个查询页的底栏一直要有——「先把列配好
+    /// 再查」正是没有输入的时候想做的事（数据页没有底栏）。
     fn action_bar_needed(&self) -> bool {
         !matches!(self.tab, Tab::Data)
     }
@@ -3351,20 +3480,23 @@ impl LltApp {
         {
             self.clear_od();
         }
-        // 列的显隐与顺序也在底栏：触屏没有右键，查询行末尾又容易被键盘顶走。
+        // 手机竖屏的「列设置」在顶栏右上（`header_columns`）；横屏没有顶栏，仍在这里
+        // （触屏没有右键表头，查询行末尾又容易被键盘顶走）。
         let screen = self.safe_screen(ui.ctx());
-        column_picker(
-            ui,
-            ColumnTable {
-                salt: "od_results",
-                title: "站站",
-                picked: &mut self.od_columns,
-                auto: columns::OdColumn::auto(ui.available_width()),
-            },
-            columns::OdColumn::ALL,
-            columns::OdColumn::spec,
-            screen,
-        );
+        if !self.header_visible {
+            column_picker(
+                ui,
+                ColumnTable {
+                    salt: "od_results",
+                    title: "站站",
+                    picked: &mut self.od_columns,
+                    auto: columns::OdColumn::auto(ui.available_width()),
+                },
+                columns::OdColumn::ALL,
+                columns::OdColumn::spec,
+                screen,
+            );
+        }
         online_toggle(ui, &mut self.online_fares, &mut self.online);
         // 失败时只给一个「重试」，原文（「失败，已用本地表：…」）进悬停：
         // 这句话太长，摆在底栏里不是折行就是挤掉计数。
@@ -3414,20 +3546,23 @@ impl LltApp {
             // 清空是为了立刻重输，焦点留在（还给）输入框。
             self.focus_request = Some(FocusField::Train);
         }
-        // 列的显隐与顺序也在底栏：触屏没有右键，查询行末尾又容易被键盘顶走。
+        // 手机竖屏的「列设置」在顶栏右上（`header_columns`）；横屏没有顶栏，仍在这里
+        // （触屏没有右键表头，查询行末尾又容易被键盘顶走）。
         let screen = self.safe_screen(ui.ctx());
-        column_picker(
-            ui,
-            ColumnTable {
-                salt: "train_results",
-                title: "车次",
-                picked: &mut self.train_columns,
-                auto: columns::TrainColumn::auto(ui.available_width()),
-            },
-            columns::TrainColumn::ALL,
-            columns::TrainColumn::spec,
-            screen,
-        );
+        if !self.header_visible {
+            column_picker(
+                ui,
+                ColumnTable {
+                    salt: "train_results",
+                    title: "车次",
+                    picked: &mut self.train_columns,
+                    auto: columns::TrainColumn::auto(ui.available_width()),
+                },
+                columns::TrainColumn::ALL,
+                columns::TrainColumn::spec,
+                screen,
+            );
+        }
         let (running, not_running) = self.running_split();
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             counts_line(ui, None, running, not_running);
@@ -3450,23 +3585,26 @@ impl LltApp {
             self.station_board.clear();
             self.focus_request = Some(FocusField::Station);
         }
-        // 列的显隐与顺序也在底栏：触屏没有右键，查询行末尾又容易被键盘顶走。
+        // 手机竖屏的「列设置」在顶栏右上（`header_columns`）；横屏没有顶栏，仍在这里
+        // （触屏没有右键表头，查询行末尾又容易被键盘顶走）。
         let screen = self.safe_screen(ui.ctx());
-        column_picker(
-            ui,
-            ColumnTable {
-                salt: "station_board",
-                title: "车站",
-                picked: &mut self.station_columns,
-                auto: columns::StationColumn::auto(
-                    ui.available_width(),
-                    self.station_selected.len() > 1,
-                ),
-            },
-            columns::StationColumn::ALL,
-            columns::StationColumn::spec,
-            screen,
-        );
+        if !self.header_visible {
+            column_picker(
+                ui,
+                ColumnTable {
+                    salt: "station_board",
+                    title: "车站",
+                    picked: &mut self.station_columns,
+                    auto: columns::StationColumn::auto(
+                        ui.available_width(),
+                        self.station_selected.len() > 1,
+                    ),
+                },
+                columns::StationColumn::ALL,
+                columns::StationColumn::spec,
+                screen,
+            );
+        }
         let (running, not_running) = self.running_split();
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             counts_line(ui, None, running, not_running);
