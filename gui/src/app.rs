@@ -3521,8 +3521,9 @@ impl LltApp {
 
     /// 系统「返回」（Android 的左/右边缘滑动、返回键都是它）。
     ///
-    /// 顺序与常见手机应用一致：先关最上面那层自己开的页面（经由 → 车次详情），
-    /// 都没有时才把控制权交回系统退出应用。软键盘由系统自己先收，不会走到这里。
+    /// 顺序与常见手机应用一致：先关最上面那层自己开的页面（列清单 → 开行计划 →
+    /// 经由 → 车次详情），再退掉「从详情跳到车站」的那一跳，都没有时才把控制权
+    /// 交回系统退出应用。软键盘由系统自己先收，不会走到这里。
     fn handle_back(&mut self, ctx: &egui::Context) {
         if !ctx.input(|input| input.key_pressed(egui::Key::BrowserBack)) {
             return;
@@ -3538,11 +3539,30 @@ impl LltApp {
             self.via_side_open = false;
         } else if self.via_page_open {
             self.via_page_open = false;
-        } else if self.detail.is_some() {
+        } else if self.detail.is_some() && !self.back_undoes_jump() {
             self.close_detail();
+        } else if self.tab == Tab::Station && self.return_point.is_some() {
+            // 车站页左上角顶着「← 站站 / 车次」（从车次详情点站名跳过来的）。
+            // 返回手势要和那颗按钮一个效果：退这一跳，而不是一头撞到「退出应用」。
+            self.go_back();
         } else if let Some(control) = &self.platform.control {
             control.exit();
         }
+    }
+
+    /// 这一下系统返回是在退「从详情跳到车站」的那一跳吗？
+    ///
+    /// 条件：当前在车站页且记着现场；而且左边那层详情要么没开，要么就是当时那一趟车
+    /// （宽屏跳站名时详情不关）。若详情是刚在车站结果里点开的另一趟车，返回还是先关它。
+    fn back_undoes_jump(&self) -> bool {
+        let Some(point) = &self.return_point else {
+            return false;
+        };
+        self.tab == Tab::Station
+            && self
+                .detail
+                .as_ref()
+                .is_none_or(|detail| detail.summary.index == point.train_index)
     }
 
     /// 桌面键盘：Esc 依次收起列设置 / 开行计划 / 经由 / 车次详情。
