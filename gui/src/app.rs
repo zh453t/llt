@@ -2267,7 +2267,7 @@ impl LltApp {
                 ui.add_space(theme::GAP_S);
                 online_toggle(ui, &mut self.online_fares, &mut self.online);
                 ui.add_space(theme::GAP_XS);
-                online_status(ui, &mut self.online, false);
+                online_status(ui, &mut self.online);
             });
             ui.add_space(theme::GAP_XS);
         }
@@ -3326,25 +3326,22 @@ impl LltApp {
         if sort_changed {
             self.table_cursor.reveal = true;
         }
-        let mut status_below = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = theme::GAP_S;
             match self.tab {
-                Tab::Od => status_below = self.od_bar(ui),
+                Tab::Od => self.od_bar(ui),
                 Tab::Train => self.train_bar(ui),
                 Tab::Station => self.station_bar(ui),
                 Tab::Data => {}
             }
         });
-        // 这一行塞不下在线票价的状态时，状态另起一行：整行宽度够折行，
-        // 不用去挤右边的计数（挤出来的就是「6」「4」两行碎片）。
-        if status_below {
-            online_status(ui, &mut self.online, true);
-        }
     }
 
-    /// 站站的动作行：清空 + 计数（和车次 / 车站两页同一个格式：左清空、右计数）。
-    fn od_bar(&mut self, ui: &mut Ui) -> bool {
+    /// 站站的动作行：清空 + 列设置 + 在线票价（开关 / 状态），开行计数贴右。
+    ///
+    /// 触摸屏底栏就两行（排序 chips + 这一行），所以在线票价的状态不单独占一行，
+    /// 而是接在计数后面当 note；失败了也只给一个「重试」。
+    fn od_bar(&mut self, ui: &mut Ui) {
         let height = theme::bar_height() - 8.0;
         let has_query = !self.od_from.trim().is_empty() || !self.od_to.trim().is_empty();
         if has_query
@@ -3369,25 +3366,29 @@ impl LltApp {
             screen,
         );
         online_toggle(ui, &mut self.online_fares, &mut self.online);
-        // 状态与计数都贴右：计数在最右，状态排在它左边。先用剩余宽度自己判断放不放得下
-        // ——底栏是不换行的 `ui.horizontal`，硬塞只会把计数裁成「6」「4」两行碎片；
-        // 放不下就让调用方把状态另起一行（返回 `true`）。
-        let (running, not_running) = self.running_split();
-        let mut inline = true;
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            counts_line(ui, None, running, not_running);
-            let needed = self
-                .online
-                .status()
-                .map(|status| text_width(ui, &status, egui::FontId::proportional(theme::FONT_META)))
-                .unwrap_or(0.0);
-            // `available_width()` 已经扣掉上一个控件后面的间距，不用再加一次。
-            inline = ui.available_width() >= needed;
-            if inline {
-                online_status(ui, &mut self.online, true);
+        // 失败时只给一个「重试」，原文（「失败，已用本地表：…」）进悬停：
+        // 这句话太长，摆在底栏里不是折行就是挤掉计数。
+        if self.online.has_error() {
+            let hover = self.online.status().unwrap_or_default();
+            if ui.small_button("重试").on_hover_text(hover).clicked() {
+                self.online.retry();
             }
+        }
+        // 查到的联网状态并进计数那一行当 note（`● 22 ○ 0 · 19:56 更新`）：
+        // 底栏就两行，不为了这一句小字再抬一行。放不下就整句省掉——计数在最前面，
+        // 不能让它把计数拖成两行（窄屏实测被裁成「6」「4」碎片）。
+        let (running, not_running) = self.running_split();
+        let font = egui::FontId::proportional(theme::FONT_META);
+        let note = self.online.status().filter(|status| {
+            let needed = counts_width(ui, running, not_running)
+                + text_width(ui, NOTE_SEPARATOR, font.clone())
+                + text_width(ui, status, font.clone());
+            // `available_width()` 已经扣掉上一个控件后面的间距，不用再加一次。
+            ui.available_width() >= needed
         });
-        !inline
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            counts_line(ui, note, running, not_running);
+        });
     }
 
     /// 站站页的清空：两个站名都清掉、结果跟着空，焦点还给出发框。
@@ -8240,6 +8241,9 @@ fn show_counts(ui: &mut Ui, prefix: Option<String>, running: usize, not_running:
     ui.add_space(theme::GAP_XS);
 }
 
+/// 计数与后面那句 note 之间的分隔（`● 22 ○ 0   ·   19:56 更新`）。
+const NOTE_SEPARATOR: &str = "   ·   ";
+
 /// 计数：`● 291 ○ 32`（当日开行 / 当日不开行），宽屏列表上方与触摸端底栏共用这一份。
 ///
 /// 两者之和就是总数，所以不再另写一遍「N 趟直达」「N 条匹配」——窄屏那套一直是这么
@@ -8319,10 +8323,17 @@ fn counts_job(
     push(&mut job, "○", egui::Color32::TRANSPARENT, 9.0);
     push(&mut job, &format!(" {not_running}"), weak, meta_size);
     if let Some(note) = note {
-        push(&mut job, "   ·   ", weak, meta_size);
+        push(&mut job, NOTE_SEPARATOR, weak, meta_size);
         push(&mut job, note, weak, meta_size);
     }
     Some(job)
+}
+
+/// 计数那一行占多宽：要不要把一句话当 note 挂在后面，先按这个量一下。
+fn counts_width(ui: &Ui, running: usize, not_running: usize) -> f32 {
+    counts_job(ui, None, running, not_running)
+        .map(|job| ui.ctx().fonts_mut(|fonts| fonts.layout_job(job)).size().x)
+        .unwrap_or(0.0)
 }
 
 /// 在线票价的开关。状态文字不在这一行画，见 [`online_status`]。
@@ -8335,30 +8346,16 @@ fn online_toggle(ui: &mut Ui, enabled: &mut bool, online: &mut OnlineFares) {
     }
 }
 
-/// 在线票价的状态文字 + 「重试」。
+/// 在线票价的状态文字 + 「重试」，给桌面的排序行用（触摸屏底栏另有一套：
+/// 状态并进计数当 note，见 [`LltApp::od_bar`]）。
 ///
-/// `fold` 为真（触摸屏底栏）时按剩下的宽度自己折行：底栏是**不换行**的
-/// `ui.horizontal`，状态若按「截断」吃满剩余宽度，贴着右边画的计数就只剩零头
-/// ——窄屏实测被裁成「6」「4」两行碎片。折行最多两行，再窄就退回截断，免得一个字
-/// 一行把底栏撑高。桌面排序行传假：那里是 `horizontal_wrapped`，整块挪到下一行
-/// 比拆成两行好看。
-fn online_status(ui: &mut Ui, online: &mut OnlineFares, fold: bool) {
-    // 折行时先画「重试」：否则文字一折行就把按钮挤到行外去。
-    let retry_clicked = (fold && online.has_error()).then(|| ui.small_button("重试").clicked());
+/// 这里按「截断」画：外层是 `horizontal_wrapped`，整块放不下时它会自己挪到下一行，
+/// 文字自己再折一次只会把一行拆成两半。
+fn online_status(ui: &mut Ui, online: &mut OnlineFares) {
     if let Some(status) = online.status() {
-        let wrap = if fold
-            && text_width(ui, &status, egui::FontId::proportional(theme::FONT_META))
-                <= ui.available_width() * 2.0
-        {
-            egui::TextWrapMode::Wrap
-        } else {
-            egui::TextWrapMode::Truncate
-        };
-        ui.add(egui::Label::new(meta(status).weak()).wrap_mode(wrap));
+        ui.add(egui::Label::new(meta(status).weak()).truncate());
     }
-    let retry =
-        retry_clicked.unwrap_or_else(|| online.has_error() && ui.small_button("重试").clicked());
-    if retry {
+    if online.has_error() && ui.small_button("重试").clicked() {
         online.retry();
     }
 }
