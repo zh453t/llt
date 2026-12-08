@@ -5240,8 +5240,6 @@ fn via_table_ui(
         .collect();
 
     let width = ui.available_width();
-    // 触摸屏（手机）线路列可能按 `/` 拆成多行，行高要跟着变。
-    let multiline = theme::pointer() == theme::Pointer::Touch;
     let show_km = width >= 300.0;
     let station_width = (width * 0.32).clamp(96.0, 132.0) + theme::CELL_PAD_X * 2.0;
     let header_top = ui.cursor().top();
@@ -5324,9 +5322,10 @@ fn via_table_ui(
                         } else {
                             point.line.clone()
                         };
-                        // 跨线站的线路名写作 `A/B`（共用本站）。触摸屏上不再截成「A/…」，
-                        // 而是按 `/` 拆开、每条线占一行；行高由下面的循环按段数放大。
-                        if multiline && point.line.contains('/') {
+                        // 跨线站的线路名写作 `A/B`（共用本站）。不截成「A/…」，而是按 `/`
+                        // 拆开、每条线占一行——手机与桌面读法一致，行高由下面的循环按段数放大。
+                        // 只有单条线路（没有 `/`）的名太长时才退回截断，那种行不放大行高。
+                        if point.line.contains('/') {
                             // 用一个带换行符的 Label，而不是 ui.vertical + 多个 Label：
                             // 前者的垂直居中与其它单元格完全一致；ui.vertical 在单元格里
                             // 会贴顶，上下内边距一多一少。
@@ -5336,10 +5335,7 @@ fn via_table_ui(
                                 .map(str::trim)
                                 .filter(|segment| !segment.is_empty())
                                 .collect::<Vec<_>>()
-                                .join(
-                                    "
-",
-                                );
+                                .join("\n");
                             let mut text = RichText::new(joined);
                             if changed {
                                 text = text.color(warn);
@@ -5367,24 +5363,27 @@ fn via_table_ui(
             // 所以照样交给 `heterogeneous_rows`：它和 `rows` 一样只画可见行，
             // 逐个 `body.row` 才会把每一行都画一遍。
             let row_height = theme::detail_row_height();
-            let heights = shown.iter().map(move |point| {
-                if !multiline {
-                    return row_height;
-                }
-                let segments = point
-                    .line
-                    .split('/')
-                    .filter(|segment| !segment.trim().is_empty())
-                    .count()
-                    .max(1);
-                row_height + (segments as f32 - 1.0) * line_height
-            });
+            let heights = shown
+                .iter()
+                .map(move |point| via_row_height(&point.line, row_height, line_height));
             body.heterogeneous_rows(heights, |row| {
                 let index = row.index();
                 draw(row, index);
             });
         });
     paint_header_line(ui, header_top, theme::detail_header_total());
+}
+
+/// 经由表的行高：线路名按 `/` 拆成多行的那一行要高一点。
+///
+/// 多出来的每一条是一行正文的高度（`line_height`），由字体算、不写死。
+fn via_row_height(line: &str, row_height: f32, line_height: f32) -> f32 {
+    let segments = line
+        .split('/')
+        .filter(|segment| !segment.trim().is_empty())
+        .count()
+        .max(1);
+    row_height + (segments as f32 - 1.0) * line_height
 }
 
 /// 经由的图例：圆点颜色和表格一一对应，文字保持常规颜色。
@@ -8819,6 +8818,106 @@ mod stops_table_tests {
             assert!(
                 (station - time).abs() < 0.5,
                 "{pointer:?}: 站名中心 {station}、时刻中心 {time}，应当在同一条水平线上"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod via_table_tests {
+    use super::*;
+
+    fn point(seq: i64, station: &str, line: &str, km: i64) -> ViaPoint {
+        ViaPoint {
+            seq,
+            station: station.to_owned(),
+            line: line.to_owned(),
+            km,
+            is_station: true,
+            station_index: Some(seq),
+        }
+    }
+
+    fn collect_text(shape: &egui::Shape, out: &mut Vec<egui::epaint::TextShape>) {
+        match shape {
+            egui::Shape::Text(text) => out.push(text.clone()),
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    collect_text(shape, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn run(via: &[ViaPoint], pointer: theme::Pointer) -> Vec<egui::epaint::TextShape> {
+        let ctx = egui::Context::default();
+        theme::install(&ctx, pointer);
+        let mut output = ctx.run_ui(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(520.0, 260.0),
+                    Layout::top_down(Align::Min),
+                    |ui| via_table_ui(ui, via, false, &[], 1, 260.0, "test"),
+                );
+            });
+        });
+        // 字体纹理增量必须被消费掉，否则 epaint 的 TexturesDelta 在 drop 时 panic。
+        output.textures_delta.clear();
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            collect_text(&clipped.shape, &mut texts);
+        }
+        texts
+    }
+
+    /// 跨线站的线路名（`A/B`）在**两种指针**下都要拆成两行。
+    ///
+    /// 以前只有触摸屏拆，桌面把它截成「A/…」，同一份数据两种读法。
+    #[test]
+    fn cross_line_wraps_on_both_pointers() {
+        let via = vec![
+            point(1, "北京北", "京包张包段", 0),
+            point(2, "沙河", "京包张包段/包西线", 20),
+        ];
+        for pointer in [theme::Pointer::Mouse, theme::Pointer::Touch] {
+            let texts = run(&via, pointer);
+            let wrapped = texts
+                .iter()
+                .find(|text| text.galley.text() == "京包张包段\n包西线")
+                .unwrap_or_else(|| panic!("{pointer:?}: 跨线站没按 `/` 拆成两行"));
+            assert_eq!(wrapped.galley.rows.len(), 2, "{pointer:?}: 行数不对");
+        }
+    }
+
+    /// 拆成两行的行要高一条，否则第二条会被行高截掉。
+    ///
+    /// 以前固定行高只对触摸屏有效，桌面即便拆了也装不下——所以行高跟着段数走，
+    /// 两种指针都必须一样。
+    #[test]
+    fn row_height_grows_with_segments() {
+        for pointer in [theme::Pointer::Mouse, theme::Pointer::Touch] {
+            let ctx = egui::Context::default();
+            theme::install(&ctx, pointer);
+            let row = theme::detail_row_height();
+            let line = ctx
+                .fonts_mut(|fonts| fonts.row_height(&egui::FontId::proportional(theme::FONT_BODY)));
+            assert!(line > 0.0, "{pointer:?}: 量不出一行正文的高度");
+            assert_eq!(
+                via_row_height("京包张包段", row, line),
+                row,
+                "{pointer:?}: 单条线路不该加高"
+            );
+            let wrapped = via_row_height("京包张包段/包西线", row, line);
+            assert!(
+                (wrapped - (row + line)).abs() < 0.01,
+                "{pointer:?}: 拆成两行 {wrapped} 应当比单行 {row} 高一条 {line}"
+            );
+            // `/` 两边多余的空段不算行，否则会多留一条空白。
+            assert_eq!(
+                via_row_height("京包张包段/ /包西线", row, line),
+                wrapped,
+                "{pointer:?}: 空段被算成了一行"
             );
         }
     }
