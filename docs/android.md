@@ -243,30 +243,45 @@ ABI、签名都是标准配置，`ImeBridge` 也省掉了
 | 组件 | 版本 / 位置 |
 |---|---|
 | Rust | 1.99.1；`rustup target add aarch64-linux-android x86_64-linux-android` |
-| Android SDK | `%LOCALAPPDATA%\Android\Sdk`（platform 36、build-tools 36.0.0、platform-tools） |
-| Android NDK | `%LOCALAPPDATA%\Android\Sdk\ndk\27.3.13750724`（r27d） |
-| JDK | Android Studio 自带 `jbr`（25.0.4） |
-| Gradle | 9.9.0（`GRADLE_HOME` 指向解压目录）；AGP 9.5.1 |
+| Android SDK | 惯例位置 `%LOCALAPPDATA%\Android\Sdk`（platform 36、build-tools 36.0.0、platform-tools） |
+| Android NDK | 版本写在 `android/app/build.gradle.kts` 的 `ndkVersion`（当前 `27.3.13750724` = r27d） |
+| JDK | JDK 17+；本机用 Android Studio 自带的 `jbr`（25.0.4） |
+| Gradle | **仓库自带 wrapper**（`android/gradlew.bat`，9.9.0，分发包走腾讯镜像）；AGP 9.5.1 |
 | cargo-ndk | `cargo install cargo-ndk` |
 | 模拟器镜像 | `system-images;android-33;default;x86_64` |
 
 ```powershell
 rustup target add aarch64-linux-android x86_64-linux-android
 cargo install cargo-ndk
-# NDK：https://dl.google.com/android/repository/android-ndk-r27d-windows.zip
-#      -> %LOCALAPPDATA%\Android\Sdk\ndk\27.3.13750724
-# Gradle：https://mirrors.cloud.tencent.com/gradle/gradle-9.9.0-bin.zip
-#      -> 任意目录，设 $env:GRADLE_HOME
+# NDK：SDK Manager 装 ndk;27.3.13750724，或解压 r27d 到 %LOCALAPPDATA%\Android\Sdk\ndk\
+# Gradle：不用装，android/gradlew.bat 会自己下（离线/内网再解压到任意目录并设 $env:GRADLE_HOME）
 ```
 
-`build.ps1` 用的环境变量（不设就用默认值）：`ANDROID_HOME`、`ANDROID_NDK_ROOT`、
-`JAVA_HOME`、`GRADLE_HOME`。脚本开头会打印 SDK / NDK / JDK（含版本）/ Gradle 的路径，
-并在 JDK 版本高于 Gradle 支持上限、或缺少 platform 36 / build-tools 时直接给出警告。
+### 路径从哪来（`android/_env.ps1`）
+
+脚本**不写死任何本机路径**，一律按「显式配置 > 项目级机器配置 > 惯例位置」找，每项
+都带来源，`build.ps1` 开头会连来源一起打出来（失败时不用再猜用的是哪个 JDK）：
+
+| 组件 | 查找顺序 |
+|---|---|
+| SDK | `ANDROID_HOME` → `ANDROID_SDK_ROOT` → `android/local.properties` 的 `sdk.dir` → `%LOCALAPPDATA%\Android\Sdk` |
+| NDK | `ANDROID_NDK_ROOT` → `local.properties` 的 `ndk.dir` → `ndkVersion` 指的那一版 → `$SDK\ndk` 下最新一版 |
+| JDK | `LLT_GRADLE_JAVA_HOME` → `JAVA_HOME` → `~/.gradle/gradle.properties` 的 `org.gradle.java.home` → PATH 上的 `java`（能推出 JDK 根目录才算）→ Studio 自带的 `jbr`（注册表记的安装位置，其次 Toolbox、默认位置） |
+| Gradle | `GRADLE_HOME` → PATH 上的 `gradle` → 仓库 wrapper |
+
+- 机器级配置推荐写 `android/local.properties`（`sdk.dir` / `ndk.dir`，已 gitignore）
+  和 `~/.gradle/gradle.properties`（`org.gradle.java.home`）——这两处就是 AGP 与 Gradle
+  自己的约定，Studio 也会写前一个。
+- 版本号只留一份：`compileSdk` / `targetSdk` / `ndkVersion` 在
+  `android/app/build.gradle.kts`，Gradle 版本在 `android/gradle/wrapper/`；脚本从这两处读，
+  缺平台 / build-tools / NDK 版本对不上时给警告或直接报错。
 
 ### 工具链会被 Android Studio 更新改掉
 
-Studio 更新会替换自带的 `jbr`（JDK）、并可能顺带更新 SDK 组件，而这三件事是本仓库
-**写死**的：AGP `9.5.1`、Gradle `9.9.0`、`compileSdk/targetSdk 36`、NDK `r27d`。
+Studio 更新会替换自带的 `jbr`（JDK）、并可能顺带更新 SDK 组件。夹在仓库里的版本是
+**一处一个**：AGP `9.5.1`（`android/build.gradle.kts`）、Gradle `9.9.0`
+（`android/gradle/wrapper/gradle-wrapper.properties`）、`compileSdk/targetSdk 36` 与
+`ndkVersion`（`android/app/build.gradle.kts`）。
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
@@ -274,8 +289,7 @@ Studio 更新会替换自带的 `jbr`（JDK）、并可能顺带更新 SDK 组�
 | `Android Gradle plugin requires Java 17` | jbr 或 `JAVA_HOME` 低于 JDK 17 | 把 `JAVA_HOME`/`LLT_GRADLE_JAVA_HOME` 指到 JDK 17+ |
 | `Failed to find Build Tools revision ...` | build-tools 被移走 | SDK Manager 装 `build-tools;36.0.0` |
 | `platforms;android-36` 缺失提示 | 同上 | 装 `platforms;android-36`，或改 `app/build.gradle.kts` 的 `compileSdk` |
-| `NDK not found` / `cargo ndk` 报找不到 NDK | Studio 重装时删了 NDK | 重新解压 r27d 到 `$ANDROID_HOME
-dk.3.13750724`（`build.ps1` 取 `ndk/` 下最新一版） |
+| `NDK not found` / `cargo ndk` 报找不到 NDK | Studio 重装时删了 NDK | 按 `app/build.gradle.kts` 的 `ndkVersion` 装回（SDK Manager 勾 `ndk;<版本>`） |
 | 升级 Studio 时提示「`jbr` 被占用，无法删除」 | Gradle 守护进程是拿 `jbr` 起的 `java.exe`，它活着目录就删不掉 | 先跑 `pwsh -File android/stop-java.ps1`（先试 `gradle --stop`，不行就按路径结束进程），再升级 |
 | `gradle --stop` 报 `could not open .../jbr/lib/jvm.cfg` | 升级已经把 `jbr` 删了一半，Gradle 自己都起不来 | 同上，用 `stop-java.ps1` 兜底 |
 | 满屏 `Configuration.setVisible(boolean) has been deprecated` | Gradle 9.9 报的是 **Kotlin Gradle Plugin** 的弃用（AGP 9 默认带内置 Kotlin，即使是纯 Java 工程也会应用 KGP），不是本仓库的脚本 | 默认 `--warning-mode=summary` 只打 3 行汇总；想看细节再加 `--warning-mode all`。要彻底静音可 `--warning-mode none`；**不要**用 `android.builtInKotlin=false` 关内置 Kotlin——那个开关本身也已被 AGP 标记弃用 |

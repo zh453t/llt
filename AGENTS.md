@@ -50,7 +50,7 @@ cargo run -p llt -- check
 cargo run -p llt -- build
 cargo run -p llt -- query train G1
 
-# Android（需要 ANDROID_HOME / ANDROID_NDK_ROOT / JAVA_HOME，见 docs/android.md）
+# Android（SDK / NDK / JDK / Gradle 的查找顺序见 docs/android.md，通常不用设变量）
 pwsh -File android/build.ps1 -Release     # -SkipRust 只重打包 Java
 adb install -r android\app\build\outputs\apk\release\app-release.apk
 adb shell am force-stop org.llt.timetable

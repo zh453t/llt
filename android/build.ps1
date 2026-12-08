@@ -11,9 +11,14 @@
 
     APK **不内置数据库**：41 MB 的数据包不随包发，第一次启动在「数据」页下载或导入。
 
-    需要：Rust 的 aarch64-linux-android / x86_64-linux-android target、Android SDK
-    （$env:ANDROID_HOME）、SDK 里的 NDK（$env:ANDROID_NDK_ROOT）、JDK 17+
-    （$env:JAVA_HOME）、cargo-ndk、Gradle 8.9+（$env:GRADLE_HOME 或 PATH）。
+    需要：Rust 的 aarch64-linux-android / x86_64-linux-android target、Android SDK、
+    SDK 里的 NDK、JDK 17+、cargo-ndk、Gradle。
+
+    这四样都先找「显式配置」，找不到再退到项目级机器配置与惯例位置，顺序见
+    `android/_env.ps1`；开头会把生效的路径**和来源**打出来。常用的覆盖方式：
+    `$env:ANDROID_HOME`、`$env:ANDROID_NDK_ROOT`、`$env:JAVA_HOME`（或
+    `$env:LLT_GRADLE_JAVA_HOME`，只给 Gradle 用）、`$env:GRADLE_HOME`，以及
+    `android/local.properties`（`sdk.dir` / `ndk.dir`，已 gitignore）。
 
 .PARAMETER Release
     用 release 配置（默认 debug）。
@@ -33,38 +38,28 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
+. (Join-Path $PSScriptRoot '_env.ps1')
+
 # —— 环境 ——
+# 解析顺序（显式配置 > 项目级机器配置 > 惯例位置）在 `_env.ps1` 里；这里只做硬性检查，
+# 并把找到的路径连来源一起打出来，免得失败时又要猜“用的是哪个 JDK”。
+$resolved = Get-AndroidEnv
+
+if (-not $resolved.Sdk) {
+    throw "找不到 Android SDK：设 `$env:ANDROID_HOME，或在 android/local.properties 里写 sdk.dir"
+}
+$env:ANDROID_HOME = $resolved.Sdk
+if (-not $resolved.Ndk) {
+    throw "找不到 NDK：设 `$env:ANDROID_NDK_ROOT，或在 android/local.properties 里写 ndk.dir（$($resolved.Sdk)\ndk 下也没有）"
+}
+$env:ANDROID_NDK_ROOT = $resolved.Ndk
+if (-not $resolved.JavaHome) {
+    throw "找不到 JDK：设 `$env:JAVA_HOME（或 `$env:LLT_GRADLE_JAVA_HOME）、在 ~/.gradle/gradle.properties 里写 org.gradle.java.home，或装 Android Studio"
+}
+$env:JAVA_HOME = $resolved.JavaHome
 $java_version = 'n/a'
 $java_major = 0
-if (-not $env:ANDROID_HOME) {
-    $env:ANDROID_HOME = Join-Path $env:LOCALAPPDATA 'Android/Sdk'
-}
-if (-not (Test-Path $env:ANDROID_HOME)) {
-    throw "找不到 Android SDK：$env:ANDROID_HOME（设置 `$env:ANDROID_HOME 后重试）"
-}
-if (-not $env:ANDROID_NDK_ROOT) {
-    $ndkDirs = Get-ChildItem (Join-Path $env:ANDROID_HOME 'ndk') -Directory -ErrorAction SilentlyContinue |
-        Sort-Object Name -Descending
-    if (-not $ndkDirs) {
-        throw "找不到 NDK：$env:ANDROID_HOME\ndk 是空的（用 SDK Manager 装 ndk;27.x）"
-    }
-    $env:ANDROID_NDK_ROOT = $ndkDirs[0].FullName
-}
-if (-not $env:JAVA_HOME -and -not (Get-Command java -ErrorAction SilentlyContinue)) {
-    $jbr = Join-Path $env:ProgramFiles 'Android/Android Studio/jbr'
-    if (-not (Test-Path (Join-Path $jbr 'bin/java.exe'))) {
-        throw "找不到 java：设置 `$env:JAVA_HOME（或安装 Android Studio）"
-    }
-    $env:JAVA_HOME = $jbr
-}
-# Studio 升级会把这个 jbr 换成新版本（可能是 Java 24+，Gradle 8.13 跑不动）。
-# 这里允许用 LLT_GRADLE_JAVA_HOME 指定一个「只给 Gradle 用」的 JDK，不动 JAVA_HOME。
-if ($env:LLT_GRADLE_JAVA_HOME) {
-    if (-not (Test-Path (Join-Path $env:LLT_GRADLE_JAVA_HOME 'bin/java.exe'))) {
-        throw "LLT_GRADLE_JAVA_HOME 指向的目录里没有 bin/java.exe：$env:LLT_GRADLE_JAVA_HOME"
-    }
-    $env:JAVA_HOME = $env:LLT_GRADLE_JAVA_HOME
-}
+
 # Studio 升级到一半时 jbr 只剩半套文件（java.exe 在、lib/jvm.cfg 没了），
 # 直接跑会得到一句难懂的 "could not open .../lib/jvm.cfg"。
 if ($env:JAVA_HOME -and
@@ -81,9 +76,9 @@ if ($javaVersionLine -match '(\d+)(\.(\d+))?') {
     $java_major = [int]$Matches[1]
     $java_version = $javaVersionLine.ToString().Trim()
 }
-Write-Host "SDK : $env:ANDROID_HOME"
-Write-Host "NDK : $env:ANDROID_NDK_ROOT"
-Write-Host "JAVA: $env:JAVA_HOME ($java_version)"
+Write-Host "SDK : $env:ANDROID_HOME  （$($resolved.SdkSource)）"
+Write-Host "NDK : $env:ANDROID_NDK_ROOT  （$($resolved.NdkSource)）"
+Write-Host "JAVA: $env:JAVA_HOME ($java_version)  （$($resolved.JavaSource)）"
 
 # Android Studio 更新会换掉自带的 jbr（JDK 版本）和 SDK 组件，先把前置条件摊开：
 # 失败时不用再去猜是 JDK 太新、还是 platform/build-tools 被移走了。
@@ -91,32 +86,29 @@ Write-Host "JAVA: $env:JAVA_HOME ($java_version)"
 if ($java_major -gt 0 -and $java_major -lt 17) {
     throw "JDK $java_major 太旧：AGP 9 要求 JDK 17 以上（当前 $java_version）。用 LLT_GRADLE_JAVA_HOME 指定一个较新的 JDK。"
 }
-if (-not (Test-Path (Join-Path $env:ANDROID_HOME 'platforms/android-36'))) {
-    Write-Warning "缺少 SDK platform 36（compileSdk）。用 SDK Manager 装 platforms;android-36，或改 app/build.gradle.kts 的 compileSdk。"
+# 这些版本号都读自 `app/build.gradle.kts`，脚本不另写一份。
+$compileSdk = $resolved.CompileSdk
+if ($compileSdk -gt 0 -and -not (Test-Path (Join-Path $env:ANDROID_HOME "platforms/android-$compileSdk"))) {
+    Write-Warning "缺少 SDK platform $compileSdk（compileSdk）。用 SDK Manager 装 platforms;android-$compileSdk，或改 app/build.gradle.kts 的 compileSdk。"
 }
 $buildTools = Get-ChildItem (Join-Path $env:ANDROID_HOME 'build-tools') -Directory -ErrorAction SilentlyContinue
 if (-not $buildTools) {
-    Write-Warning "缺少 build-tools。用 SDK Manager 装 build-tools;36.0.0。"
+    $wanted = $resolved.BuildTools ? "build-tools;$($resolved.BuildTools)" : 'build-tools'
+    Write-Warning "缺少 build-tools。用 SDK Manager 装 $wanted。"
+}
+elseif ($resolved.BuildTools -and -not ($buildTools | Where-Object Name -EQ $resolved.BuildTools)) {
+    Write-Warning "build-tools 里没有声明的 $($resolved.BuildTools)（现有：$($buildTools.Name -join '、')）。"
+}
+# NDK 只按 `ndk/` 下最新一版猜时，可能与 gradle 里声明的版本不同，顺手提一句。
+if ($resolved.NdkVersion -and (Split-Path -Leaf $env:ANDROID_NDK_ROOT) -ne $resolved.NdkVersion) {
+    Write-Warning "用的 NDK 是 $(Split-Path -Leaf $env:ANDROID_NDK_ROOT)，app/build.gradle.kts 声明的是 $($resolved.NdkVersion)。"
 }
 
-# Gradle：优先环境变量里指定的，其次 PATH，最后用仓库里的 wrapper。
-$gradle = $null
-if ($env:GRADLE_HOME) {
-    $candidate = Join-Path $env:GRADLE_HOME 'bin/gradle.bat'
-    if (Test-Path $candidate) { $gradle = $candidate }
-}
+$gradle = $resolved.Gradle
 if (-not $gradle) {
-    $onPath = Get-Command gradle -ErrorAction SilentlyContinue
-    if ($onPath) { $gradle = $onPath.Source }
+    throw "找不到 Gradle：设 `$env:GRADLE_HOME、把 gradle 加进 PATH，或用仓库里的 android/gradlew.bat"
 }
-if (-not $gradle) {
-    $wrapper = Join-Path $PSScriptRoot 'gradlew.bat'
-    if (Test-Path $wrapper) { $gradle = $wrapper }
-}
-if (-not $gradle) {
-    throw "找不到 Gradle 8.9+：设置 `$env:GRADLE_HOME，或把 gradle 加进 PATH"
-}
-Write-Host "GRADLE: $gradle"
+Write-Host "GRADLE: $gradle  （$($resolved.GradleSource)）"
 
 Push-Location $PSScriptRoot
 try {

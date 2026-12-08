@@ -10,6 +10,9 @@ android {
     namespace = "org.llt.timetable"
     compileSdk = 36
     // NDK 不在这里编：Rust 侧由 build.ps1 用 cargo ndk 编好放进 jniLibs。
+    // 版本写在这里是因为 AGP 与本仓库都在用同一份 NDK，`build.ps1` 也读这一个值——
+    // 以前脚本、文档各写一份 `27.3.13750724`，Studio 升级后容易对不上。
+    ndkVersion = "27.3.13750724"
 
     defaultConfig {
         applicationId = "org.llt.timetable"

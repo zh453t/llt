@@ -1,0 +1,6 @@
+# Gradle wrapper：`gradlew` 是 POSIX 脚本，检出时必须保持 LF（core.autocrlf=true 会
+# 把它改成 CRLF，在 WSL / Git Bash 里直接报 `bad interpreter`）；`.bat` 则要 CRLF。
+# wrapper 的 jar 必须是二进制，别让行尾转换碰它。
+gradlew     text eol=lf
+gradlew.bat text eol=crlf
+*.jar       binary

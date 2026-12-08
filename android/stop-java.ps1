@@ -11,8 +11,8 @@
     进程——本脚本先试优雅方式，再按可执行文件路径兜底 kill。
 
 .PARAMETER JavaHome
-    要清理的 JDK 目录；默认取 `$env:STUDIO_JBR`、`$env:JAVA_HOME`，
-    再退回 `%ProgramFiles%\Android\Android Studio\jbr`。
+    要清理的 JDK 目录；默认取 `$env:STUDIO_JBR`，再退回 `_env.ps1` 那套解析（`JAVA_HOME`、
+    `~/.gradle/gradle.properties`、PATH、Studio 注册表里记的 jbr……）。
 
 .PARAMETER WhatIf
     只列出会结束的进程，不动手。
@@ -28,13 +28,11 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
+. (Join-Path $PSScriptRoot '_env.ps1')
+$resolved = Get-AndroidEnv
+
 $targets = @()
-foreach ($candidate in @(
-        $JavaHome,
-        $env:STUDIO_JBR,
-        $env:JAVA_HOME,
-        (Join-Path $env:ProgramFiles 'Android/Android Studio/jbr')
-    )) {
+foreach ($candidate in @($JavaHome, $env:STUDIO_JBR, $resolved.JavaHome)) {
     if ($candidate -and (Test-Path $candidate)) { $targets += $candidate; break }
 }
 if (-not $targets) {
@@ -45,15 +43,7 @@ $jdk = (Resolve-Path $targets[0]).Path
 Write-Host "目标 JDK：$jdk"
 
 # 1) 先走 Gradle 自己的关闭通道（守护进程还能跑的时候最快也最干净）。
-$gradle = $null
-if ($env:GRADLE_HOME) {
-    $candidate = Join-Path $env:GRADLE_HOME 'bin/gradle.bat'
-    if (Test-Path $candidate) { $gradle = $candidate }
-}
-if (-not $gradle) {
-    $onPath = Get-Command gradle -ErrorAction SilentlyContinue
-    if ($onPath) { $gradle = $onPath.Source }
-}
+$gradle = $resolved.Gradle
 if ($gradle -and (Test-Path (Join-Path $jdk 'bin/java.exe'))) {
     if ($PSCmdlet.ShouldProcess('Gradle 守护进程', 'gradle --stop')) {
         try {
