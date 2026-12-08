@@ -104,7 +104,9 @@ function Set-FileValue([string]$relativePath, [string]$pattern, [string]$value, 
 }
 
 function Assert-CanPublish {
-    & gh auth status 1>$null 2>$null
+    # 只看本地有没有凭据：gh auth token 不联网。能不能用交给 gh release create 报错——
+    # gh auth status 会真的请求一次 API，代理抖动就把发版拦下来了。
+    & gh auth token 1>$null 2>$null
     if ($LASTEXITCODE -ne 0) { throw 'gh 未登录：先跑 gh auth login' }
 
     $dirty = @(& git -C $repoRoot status --porcelain)
