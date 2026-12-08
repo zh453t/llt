@@ -2699,22 +2699,24 @@ impl LltApp {
                         0.0
                     };
                     let stops_height = (total - trigger_height).max(80.0);
-                    let picked = scrollable_table(
-                        ui,
-                        ("train_stops_page", self.detail_gen),
-                        stops_height,
-                        theme::detail_header_total(),
-                        |ui| {
-                            // 这一页的停站表要铺满滚动区：内容宽度就是它自己的可用宽度。
-                            let content_width = ui.available_width();
-                            stops_table_ui(
-                                ui,
-                                &detail.stops,
-                                self.stop_columns.as_deref(),
-                                content_width,
-                            )
-                        },
-                    );
+                    let picked = fixed_height(ui, stops_height, |ui| {
+                        scrollable_table(
+                            ui,
+                            ("train_stops_page", self.detail_gen),
+                            stops_height,
+                            theme::detail_header_total(),
+                            |ui| {
+                                // 这一页的停站表要铺满滚动区：内容宽度就是它自己的可用宽度。
+                                let content_width = ui.available_width();
+                                stops_table_ui(
+                                    ui,
+                                    &detail.stops,
+                                    self.stop_columns.as_deref(),
+                                    content_width,
+                                )
+                            },
+                        )
+                    });
                     if let Some(station) = picked {
                         link = Some(DetailLink::Station(station));
                     }
@@ -7004,6 +7006,8 @@ fn scrollable_table<R>(
     header_height: f32,
     build: impl FnOnce(&mut Ui) -> R,
 ) -> R {
+    // 滚动区是 `auto_shrink([false, false])`，会吃满当前可用高度：`height` 只当内容高度
+    // 用，它在下面还会继续要屏幕。要它「就占这么高」得先拿 [`fixed_height`] 框住。
     // 滚动条做成「浮动 + 细」：平时不占位、几乎看不见，拖动时才浮出来一点。
     // 注意必须**继承**当前 style 再改宽度：新建一份 `ScrollStyle::floating()`
     // 会把 `kinetic.rubber_band` 一并拉回默认的「开」，边界橡皮筋就又回来了。
@@ -7034,6 +7038,17 @@ fn scrollable_table<R>(
             .inner
     })
     .inner
+}
+
+/// 把 `build` 框在一个固定高度的子 Ui 里，返回它的结果。
+///
+/// [`scrollable_table`] 里的滚动区是 `auto_shrink([false, false])`，会吃满当前可用高度——
+/// 直接调它再往下叠控件，那一片就落到容器底边外面：详情底部面板的经由入口就这么掉出了
+/// 窗口（鼠标点不到、手机也少了这个入口）。框一层后表格只占给定的这块高。
+fn fixed_height<R>(ui: &mut Ui, height: f32, build: impl FnOnce(&mut Ui) -> R) -> R {
+    let size = egui::vec2(ui.available_width(), height);
+    ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), build)
+        .inner
 }
 
 /// 算每列宽度与内容总宽。
@@ -8741,6 +8756,41 @@ mod status_dot_tests {
         assert!(
             (ys[0] - ys[1]).abs() > 5.0,
             "两个圆点应当分在两行，实测 y = {ys:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod fixed_height_tests {
+    use super::*;
+
+    /// 跟在一张滚动表格下面的控件（详情底部面板里的「经由」入口）不能掉出栏外。
+    ///
+    /// `scrollable_table` 里的滚动区是 `auto_shrink([false, false])`：不框高度的话它会
+    /// 把整栏剩余高度全占完，后面的控件于是画到了栏（以及窗口）底边外面，鼠标点不到。
+    #[test]
+    fn content_below_the_table_stays_inside() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx, theme::Pointer::Mouse);
+        let column = egui::vec2(400.0, 400.0);
+        let mut trigger = egui::Rect::NOTHING;
+        let mut output = ctx.run_ui(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.allocate_ui_with_layout(column, Layout::top_down(Align::Min), |ui| {
+                    fixed_height(ui, 320.0, |ui| {
+                        scrollable_table(ui, "fixed_height_test", 320.0, 30.0, |_| {});
+                    });
+                    ui.add_space(theme::GAP_S);
+                    trigger = ui.label("经由").rect;
+                });
+            });
+        });
+        // 字体纹理增量必须被消费掉，否则 epaint 的 TexturesDelta 在 drop 时 panic。
+        output.textures_delta.clear();
+        assert!(
+            trigger.bottom() <= column.y + 0.5,
+            "入口画到了栏外：{trigger:?}，栏高 {}。表格吃满了剩余高度，`fixed_height` 没起作用？",
+            column.y
         );
     }
 }
