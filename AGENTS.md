@@ -83,8 +83,10 @@ emulator -avd llt -no-window -gpu swiftshader_indirect -no-audio -no-snapshot
 
 ### 写测试
 
-测试与实现同文件（`#[cfg(test)] mod tests`，不用 `tests/` 目录），函数名英文 snake_case，
-`assert` 消息写中文。动手前先看同模块已有的测试，说清这组补的是哪块没覆盖的行为、哪种回归风险。
+测试默认写在源码内 `#[cfg(test)] mod tests`：能碰私有项、能复用同模块辅助、跟着 `--lib` 跑。
+`tests/` 目录只在两种情况下用：验证 `lltdb` 的公开 API 契约，或起真进程测 `cli`
+（`env!("CARGO_BIN_EXE_llt")`）的输出 / 退出码；同一行为不要两处都测。函数名英文 snake_case，
+`assert` 消息写中文。动手前先看同模块已有的测试，说清这组补的是哪块未覆盖的行为、哪种回归风险。
 
 - **测行为，不测数量**：优先业务逻辑、状态迁移、错误分支与边界（开行判定、跨天、同城组、
   日期解析、配置序列化、在线票价解析）。不为每个新函数机械补测试，也不靠测试条数 / 覆盖率
