@@ -2636,6 +2636,14 @@ impl LltApp {
                         ),
                     );
                     ui.scope_builder(egui::UiBuilder::new().max_rect(extras_rect), |ui| {
+                        // 杂项铺满视口宽度、自己没有横向内容：手指在这儿横划，
+                        // 别把上面的停站表带走（见 `drag_scrolls_page_vertically`）。
+                        // 必须在内容之前注册，否则这块区域的点击也一起被吃掉。
+                        drag_scrolls_page_vertically(
+                            ui,
+                            top,
+                            ui.make_persistent_id(("detail_extras_drag", self.detail_gen)),
+                        );
                         extras_ui(
                             ui,
                             &detail.summary,
@@ -2833,6 +2841,12 @@ impl LltApp {
                             ),
                         );
                         ui.scope_builder(egui::UiBuilder::new().max_rect(pinned_rect), |ui| {
+                            // 同手机整页：杂项横向没有内容，横划不该滚停站表。
+                            drag_scrolls_page_vertically(
+                                ui,
+                                top,
+                                ui.make_persistent_id(("detail_extras_drag", self.detail_gen)),
+                            );
                             extras_ui(
                                 ui,
                                 &detail.summary,
@@ -6987,6 +7001,46 @@ fn candidates_popup(
         egui::Popup::close_id(ui.ctx(), popup_id);
     }
     picked
+}
+
+/// 让一块区域的拖动只滚页面的纵向，横向丢掉。
+///
+/// 详情页整页是一个两向 `ScrollArea`：纵向滚整页，横向滚停站表溢出的列。表格下面那块
+/// 杂项（交路、车型、餐车、开行计划……）是按视口宽度钉住的，自己并没有横向内容；可手指
+/// 在那儿横着划，滚动区照样横移，上方的停站表就跟着左右跑。egui 没给「这块区域不许横向
+/// 滚」的开关：`hscroll(false)` 是整块区域一起关，而滚动区只在自己那块区域上注册一个拖动
+/// 命中区、没有按区域分轴的余地。
+///
+/// 所以这里自己注册一个只感知拖动的命中区：后注册的胜出
+/// （`ScrollArea::begin` 特意在加内容之前注册背景拖动，就是为了让内容里的控件能抢过它），
+/// 拖动落到这里，滚动区的背景拖动就收不到，表格不动；纵向位移再用 [`Ui::scroll_with_delta`]
+/// 交回去，翻页照旧。动画显式传 `none()`：默认走 `style.scroll_animation` 补间，逐帧
+/// 调用会一直追不上手指。
+///
+/// **必须在该区域的内容之前调用**（它是同一帧里更早注册的，排在内容下面）：命中测试里
+/// 只感知拖动的控件压在点击目标上时，点击会被整个丢掉（`hit_test.rs` 的
+/// `(Some(hit_click), Some(hit_drag))` 分支），放在内容后面会让这块区域的按钮、链接全点不动。
+/// 反过来，内容在手势上方的写法正是想要的：点击各归各的控件，拖动仍然落在滚动区背景之上。
+/// 滚动条也不受影响——它在滚动区的 `end` 里注册，比这些都晚。代价是这一段松手后没有惯性
+/// （`state.vel` 只有滚动区自己那条拖动路径会设），到边也不回弹。
+fn drag_scrolls_page_vertically(ui: &mut Ui, top: f32, id: egui::Id) {
+    // 这条是「从 `top` 到视口下沿」，每帧按当前可见范围重算：内容滚走之后这块
+    // 自然落空（`interact` 会把它裁进 clip，负矩形直接不参与命中）。
+    let clip = ui.clip_rect();
+    let band = egui::Rect::from_min_max(
+        egui::pos2(clip.left(), top),
+        egui::pos2(clip.right(), clip.bottom()),
+    );
+    let response = ui.interact(band, id, Sense::drag());
+    // 与滚动区自己的拖动开关（默认 `DragScroll::OnTouch`）保持一致：
+    // 鼠标拖动本来就不滚，桌面上别凭空多出一种手势。
+    if response.dragged() && egui::scroll_area::DragScroll::OnTouch.enabled(ui.ctx()) {
+        let delta = response.drag_delta();
+        ui.scroll_with_delta_animation(
+            egui::vec2(0.0, delta.y),
+            egui::style::ScrollAnimation::none(),
+        );
+    }
 }
 
 /// 一张「横竖都能滚」的列表表格：外层负责滚动，表格只负责铺行列。
