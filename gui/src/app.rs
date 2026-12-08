@@ -1142,25 +1142,26 @@ impl LltApp {
                 if self.header_back(ui) {
                     ui.add_space(theme::GAP_XS);
                 }
-                ui.label(
-                    RichText::new(self.tab_title())
-                        .size(title_size)
-                        .family(fonts::bold_family()),
+                // 页名与数据版本是一段富文本（同一条基线），不是两个 Label。
+                let version = self
+                    .data_version
+                    .map(|version| format!("数据 {}", date_ymd(version)));
+                let job = header_text(
+                    ui,
+                    self.tab_title(),
+                    title_size,
+                    version.as_deref().map(|text| (text, theme::mono_font())),
                 );
                 // 右上角是「列设置」（原来浅色按钮的位置）：触屏没有右键表头，
                 // 「先配好列再查」全靠这颗常驻按钮。先把它的宽度留出来，
-                // 查询摘要才不会把它挤出界。
+                // 抬头才不会被挤出界。
                 let button = text_width(ui, "列设置", egui::FontId::proportional(theme::FONT_META))
                     + 2.0 * ui.spacing().button_padding.x
                     + theme::GAP_S;
-                let summary_width = (ui.available_width() - button).max(0.0);
-                if let Some(summary) = self.tab_summary() {
-                    ui.add_space(theme::GAP_XS);
-                    ui.scope(|ui| {
-                        ui.set_max_width(summary_width);
-                        ui.add(egui::Label::new(meta(summary).weak()).truncate());
-                    });
-                }
+                ui.scope(|ui| {
+                    ui.set_max_width((ui.available_width() - button).max(0.0));
+                    ui.add(egui::Label::new(job).truncate());
+                });
                 let screen = self.safe_screen(ui.ctx());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     self.header_columns(ui, screen);
@@ -1169,18 +1170,24 @@ impl LltApp {
             return;
         }
 
+        // 一行：品牌 + 数据版本（一段富文本，同一条中心线）+ 右侧主题 / 库名。
+        // 这一行必须包在 `ui.horizontal` 里：`with_layout` 取的是「剩余矩形」，
+        // 放在竖直布局里它会一直撑到面板底部，面板于是每帧长高一点（内容往下跑）。
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("路路通时刻表")
-                    .size(title_size)
-                    .family(fonts::bold_family()),
+            let version = (width > 300.0).then_some(self.data_version).flatten();
+            let meta_text =
+                version.map(|version| (format!("数据 {}", date_ymd(version)), theme::mono_font()));
+            let job = header_text(
+                ui,
+                "路路通时刻表",
+                title_size,
+                meta_text
+                    .as_ref()
+                    .map(|(text, font)| (text.as_str(), font.clone())),
             );
-            if width > 300.0
-                && let Some(version) = self.data_version
-            {
-                ui.add_space(theme::GAP_XS);
-                ui.label(theme::mono(format!("数据 {}", date_ymd(version))).weak())
-                    .on_hover_text(format!("数据包版本 {version}（库内 meta.data_version）"));
+            let response = ui.label(job);
+            if let Some(version) = version {
+                response.on_hover_text(format!("数据包版本 {version}（库内 meta.data_version）"));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 self.theme_button(ui);
@@ -1203,30 +1210,11 @@ impl LltApp {
     /// 当前标签页的页名，触摸屏顶栏用。
     fn tab_title(&self) -> &'static str {
         match self.tab {
-            Tab::Od => "站站",
-            Tab::Train => "车次",
-            Tab::Station => "车站",
+            Tab::Od => "站站查询",
+            Tab::Train => "车次查询",
+            Tab::Station => "车站查询",
             Tab::Data => "设置",
         }
-    }
-
-    /// 顶栏里「这一页正在看什么」：查询词 / 站站的两端。没输入时什么都不写。
-    ///
-    /// 放在顶栏而不是再抄一遍输入框：结果往下滚、输入行滚出视野以后，
-    /// 抬头仍写着看的是哪一段、哪一趟、哪个站。
-    fn tab_summary(&self) -> Option<String> {
-        let text = match self.tab {
-            Tab::Od => match (self.od_from.trim(), self.od_to.trim()) {
-                ("", "") => return None,
-                ("", to) => to.to_owned(),
-                (from, "") => from.to_owned(),
-                (from, to) => format!("{from} → {to}"),
-            },
-            Tab::Train => self.train_query.trim().to_owned(),
-            Tab::Station => self.station_query.trim().to_owned(),
-            Tab::Data => return None,
-        };
-        (!text.is_empty()).then_some(text)
     }
 
     /// 顶栏右上角的「列设置」：按当前页给对应那张结果表的列清单。
@@ -4365,6 +4353,44 @@ fn enter_key() -> egui::Event {
 
 fn meta(text: impl Into<String>) -> RichText {
     RichText::new(text).size(theme::FONT_META)
+}
+
+/// 顶栏抬头：「大标题 + 弱化小字」拼成**一段**富文本。
+///
+/// 两段字号不同，各画一个 `Label` 时 egui 只按盒子居中对齐，基线对不上——小字
+/// 明显偏上，这就是顶栏「查询摘要偏上」那个老毛病。拼成一份 `LayoutJob` 后由文字
+/// 排版统一到一条基线上；顺带截断也变成只截后面那一截，页名不会先被砍掉。
+fn header_text(
+    ui: &Ui,
+    title: &str,
+    title_size: f32,
+    meta: Option<(&str, egui::FontId)>,
+) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        title,
+        0.0,
+        egui::TextFormat {
+            font_id: egui::FontId::new(title_size, fonts::bold_family()),
+            color: ui.visuals().text_color(),
+            ..Default::default()
+        },
+    );
+    if let Some((text, font)) = meta {
+        let color = theme::meta_color(ui);
+        let format = egui::TextFormat {
+            font_id: font,
+            color,
+            // 小字按**中心线**对齐，而不是压在基线上：CJK 的字形重心在基线上方，
+            // 贴着基线的小字看着就比标题低半截（默认的 `Align::BOTTOM`）。
+            valign: egui::Align::Center,
+            ..Default::default()
+        };
+        // 两段之间用两个空格，跟原来 `add_space(GAP_XS)` 的观感接近。
+        job.append("  ", 0.0, format.clone());
+        job.append(text, 0.0, format);
+    }
+    job
 }
 
 /// 设置页里的选项文字：用正文号，比弱化小字好读。

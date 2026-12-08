@@ -92,6 +92,16 @@ pub fn mono(text: impl Into<String>) -> egui::RichText {
         .family(egui::FontFamily::Monospace)
 }
 
+/// 弱化小字（[`FONT_META`]）的字体：要在 `LayoutJob` 里和标题拼一段时用它。
+pub fn meta_font() -> egui::FontId {
+    egui::FontId::proportional(FONT_META)
+}
+
+/// 等宽小字（[`FONT_MONO`]）的字体，同上。
+pub fn mono_font() -> egui::FontId {
+    egui::FontId::new(FONT_MONO, egui::FontFamily::Monospace)
+}
+
 /// 底栏按钮高度：比普通控件再高一点，拇指更容易点中（桌面跟控件同高）。
 pub fn bar_height() -> f32 {
     match pointer() {
