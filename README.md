@@ -103,7 +103,7 @@ cargo build --workspace --release   # -> target/release/llt.exe、target/release
 cargo test --workspace              # lltdb 的查询测试需要本机 out/timetable 库
 ```
 
-Android 的 APK 单独构建（需要 NDK 与 Gradle，见 [`docs/android.md`](docs/android.md)）：
+Android 的 APK 单独构建（需要 NDK；Gradle 由仓库 wrapper 自带，见 [`docs/android.md`](docs/android.md)）：
 
 ```powershell
 pwsh -File android/build.ps1 -Release   # -> android/app/build/outputs/apk/release/app-release.apk

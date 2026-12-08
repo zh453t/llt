@@ -210,10 +210,14 @@ android/
   src/ime.rs            输入法 JNI
   src/files.rs          SAF 的 JNI
   src/bars.rs           系统栏图标颜色（深/浅）的 JNI
-  build.ps1             cargo ndk → gradle 一步到位
-  settings.gradle.kts   AGP 版本与仓库（国内镜像在前）
-  gradle.properties     非 proxy / 内存
-  app/build.gradle.kts  ABI、minSdk、签名、打包
+  build.ps1             cargo ndk → gradle 一步到位（环境探测在 _env.ps1）
+  _env.ps1              SDK / NDK / JDK / Gradle 从哪找（含来源回销）
+  build.gradle.kts      AGP 9.5.1 的 classpath 与仓库（国内镜像在前）
+  settings.gradle.kts   插件与依赖仓库，include(":app")
+  gradle.properties     非 proxy / 内存 / 守护进程超时 / 配置缓存
+  gradlew、gradlew.bat、gradle/wrapper/   Gradle 9.9.3（分发包走腾讯镜像）
+  stop-java.ps1         结束占着 jbr 的 java.exe（升 Studio 前用）
+  app/build.gradle.kts  ABI、minSdk、ndkVersion、签名、打包
   app/src/main/AndroidManifest.xml
   app/src/main/java/org/llt/timetable/{MainActivity,ImeBridge}.java
   app/src/main/jniLibs/<abi>/libllt_gui_android.so   （cargo ndk 产物，不入库）
@@ -221,10 +225,11 @@ android/
 
 - 清单：`INTERNET`（下载）、`usesCleartextTraffic="true"`（官方接口是明文 HTTP）、
   `minSdk 26`、`compileSdk/targetSdk 36`、`hasCode=true`（因为有自己的 Java 类）。
-  targetSdk 36 在 Android 15+ 上强制 edge-to-edge，正好与「自己问 WindowInsets」的做法一致。
+  AGP 9.5 最高支持 API 37，36 在范围内；targetSdk ≥ 35 在 Android 15 起强制 edge-to-edge，
+  36 起连 opt-out 都没了，正好与「自己问 WindowInsets」的做法一致。
 - 打包的两个 ABI：`arm64-v8a`（真机）+ `x86_64`（模拟器）。
 - `.so` 压缩进 APK：两个 ABI 加起来 30 MB，不压 APK 直接 29 MB；压完 13 MB。
-- 开了 **Gradle 配置缓存**（`org.gradle.configuration-cache=true`）：本机实测
+- 开了 **Gradle 配置缓存**（`org.gradle.configuration-cache=true`）：实测参考
   `assembleRelease` 增量 1.84s → 1.45s（配置阶段 1.5s → 1.2s）。改 `build.gradle.kts`
   或 `gradle.properties` 后第一次会重建缓存（多几秒）；怀疑缓存有问题时用
   `--no-configuration-cache` 先排除。
@@ -240,13 +245,13 @@ ABI、签名都是标准配置，`ImeBridge` 也省掉了
 
 ## 4 环境（Windows）
 
-| 组件 | 版本 / 位置 |
+| 组件 | 要求的版本 / 推荐的位置 |
 |---|---|
-| Rust | 1.99.1；`rustup target add aarch64-linux-android x86_64-linux-android` |
-| Android SDK | 惯例位置 `%LOCALAPPDATA%\Android\Sdk`（platform 36、build-tools 36.0.0、platform-tools） |
+| Rust | 1.85+（`edition = 2024`）；`rustup target add aarch64-linux-android x86_64-linux-android` |
+| Android SDK | 推荐装到惯例位置 `%LOCALAPPDATA%\Android\Sdk`（需要 platform 36、build-tools 36.0.0、platform-tools） |
 | Android NDK | 版本写在 `android/app/build.gradle.kts` 的 `ndkVersion`（当前 `27.3.13750724` = r27d） |
-| JDK | JDK 17+；本机用 Android Studio 自带的 `jbr`（25.0.4） |
-| Gradle | **仓库自带 wrapper**（`android/gradlew.bat`，9.9.0，分发包走腾讯镜像）；AGP 9.5.1 |
+| JDK | 17+；推荐直接用 Android Studio 自带的 `jbr`（与 Studio 同步升级，Gradle 9.9 支持 17–27） |
+| Gradle | **仓库自带 wrapper**（`android/gradlew.bat`，9.9.3，分发包走腾讯镜像）；AGP 9.5.1 要求 Gradle ≥ 9.6.0 |
 | cargo-ndk | `cargo install cargo-ndk` |
 | 模拟器镜像 | `system-images;android-33;default;x86_64` |
 
@@ -279,13 +284,13 @@ cargo install cargo-ndk
 ### 工具链会被 Android Studio 更新改掉
 
 Studio 更新会替换自带的 `jbr`（JDK）、并可能顺带更新 SDK 组件。夹在仓库里的版本是
-**一处一个**：AGP `9.5.1`（`android/build.gradle.kts`）、Gradle `9.9.0`
+**一处一个**：AGP `9.5.1`（`android/build.gradle.kts`）、Gradle `9.9.3`
 （`android/gradle/wrapper/gradle-wrapper.properties`）、`compileSdk/targetSdk 36` 与
 `ndkVersion`（`android/app/build.gradle.kts`）。
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
-| `Unsupported class file major version ...` | Studio 的 jbr 比当前 Gradle 支持的新（Gradle 9.9 已支持 JDK 25） | 升 `GRADLE_HOME` 到新版本，或用 `LLT_GRADLE_JAVA_HOME` 指定一个较旧的 JDK（只给 Gradle 用） |
+| `Unsupported class file major version ...` | Studio 的 jbr 比当前 Gradle 支持的新（Gradle 9.9 能跑 JDK 17–27，JDK 28+ 还不支持） | 升 wrapper 到支持该 JDK 的 Gradle，或用 `LLT_GRADLE_JAVA_HOME` 指定一个较旧的 JDK（只给 Gradle 用） |
 | `Android Gradle plugin requires Java 17` | jbr 或 `JAVA_HOME` 低于 JDK 17 | 把 `JAVA_HOME`/`LLT_GRADLE_JAVA_HOME` 指到 JDK 17+ |
 | `Failed to find Build Tools revision ...` | build-tools 被移走 | SDK Manager 装 `build-tools;36.0.0` |
 | `platforms;android-36` 缺失提示 | 同上 | 装 `platforms;android-36`，或改 `app/build.gradle.kts` 的 `compileSdk` |
@@ -310,11 +315,11 @@ adb install -r android/app/build/outputs/apk/release/app-release.apk
 
 真机/模拟器上再点一遍「数据 → 检查更新」，能拿到线上版本就说明网络与清单都没问题。
 
-> **本机代理坑**：`~/.gradle/gradle.properties` 里配了 `127.0.0.1:7890`，代理没开时
-> Gradle 会报 `SSL misconfiguration`。项目的 `android/gradle.properties` 里用
-> `systemProp.http.nonProxyHosts=*` 让它直连；依赖下载优先走阿里云镜像
-> （`settings.gradle.kts`），AGP 用 `buildscript classpath` 引入而不是 `plugins {}`
-> ——插件标记在部分镜像上解析不稳。
+> **全局代理坑**：如果给 Gradle 配了代理（`~/.gradle/gradle.properties` 里的
+> `127.0.0.1:7890` 这类），代理没开时 Gradle 会报 `SSL misconfiguration`。项目的
+> `android/gradle.properties` 用 `systemProp.http.nonProxyHosts=*` 让它直连；依赖
+> 下载优先走阿里云镜像（`settings.gradle.kts`），AGP 用 `buildscript classpath`
+> 引入而不是 `plugins {}`——插件标记在部分镜像上解析不稳。
 
 ## 5 构建与安装
 

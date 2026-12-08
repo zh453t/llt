@@ -63,15 +63,18 @@ out\release\release-notes-x.y.z.md     # release body
 ## 前置条件
 
 - 桌面：`cargo`、Inno Setup 6/7（`ISCC.exe` 在默认路径或 PATH 上）。
-- Android：`ANDROID_HOME`、`ANDROID_NDK_ROOT`、`JAVA_HOME`、Gradle 8.9+（`GRADLE_HOME` 或 PATH），
-  详见 [`../android.md` 对应段落](../../docs/android.md) 与 `android/build.ps1` 顶部说明。
+- Android：`cargo ndk` + Android SDK（NDK 版本读 `android/app/build.gradle.kts` 的
+  `ndkVersion`）；JDK 与 Gradle 由 `android/_env.ps1` 自己找（Gradle 走仓库 wrapper，
+  版本下限 9.6.0，见 `docs/android.md` 的环境一节）。
 - 发布：`gh auth status` 正常。
 
 ## 常见问题
 
 - **`-Publish` 报「工作区不干净」**：版本文件或说明还没提交，先 `git commit` 再发。
-- **找不到 `gradle`**：`android/build.ps1` 需要 `$env:GRADLE_HOME` 或 PATH 上的 `gradle`；
-  只发桌面包时加 `-SkipAndroid`。
+- **找不到 JDK / Gradle**：`android/build.ps1` 已按「环境变量 > `local.properties` /
+  `~/.gradle/gradle.properties` > 惯例位置 > 仓库 wrapper」自己找，并在开头打印用的是哪一条；
+  真要指定就跑一次 `pwsh -File android/build.ps1 -Release` 看它选了什么，再对症设
+  `JAVA_HOME` / `LLT_GRADLE_JAVA_HOME` / `GRADLE_HOME`。只发桌面包时加 `-SkipAndroid`。
 - **tag 已经打过**：确认要覆盖就加 `-Force`（`gh release create` 会失败而不是覆盖，
   需要的话先 `gh release delete vx.y.z --cleanup-tag`）。
 - **产物体积异常**：安装包约 8 MB、APK 约 16 MB，差很多说明带上了数据库或漏了压缩配置。
