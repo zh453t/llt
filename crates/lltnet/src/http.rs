@@ -3,6 +3,13 @@
 use crate::Config;
 use crate::error::{Error, Result};
 
+/// 一次 GET 的结果：状态码、响应体、`Set-Cookie` 原始值。
+pub(crate) struct Fetched {
+    pub(crate) status: u16,
+    pub(crate) body: String,
+    pub(crate) set_cookies: Vec<String>,
+}
+
 /// 按配置组装 Agent（超时、UA、HTTP 状态码不自动当错误）。
 pub(crate) fn agent(config: &Config) -> ureq::Agent {
     let agent_config = ureq::Agent::config_builder()
@@ -20,6 +27,18 @@ pub(crate) fn get(
     params: &[(&str, &str)],
     referer: &str,
 ) -> Result<(u16, String)> {
+    let fetched = get_with(agent, url, params, referer, &[])?;
+    Ok((fetched.status, fetched.body))
+}
+
+/// 发一个 GET，额外带 `headers`，并保留响应里的 `Set-Cookie`。
+pub(crate) fn get_with(
+    agent: &ureq::Agent,
+    url: &str,
+    params: &[(&str, &str)],
+    referer: &str,
+    headers: &[(&str, &str)],
+) -> Result<Fetched> {
     let mut request = agent
         .get(url)
         .header("Accept", "*/*")
@@ -32,6 +51,9 @@ pub(crate) fn get(
         )
         .header("Cache-Control", "no-cache")
         .header("Pragma", "no-cache");
+    for (key, value) in headers {
+        request = request.header(*key, *value);
+    }
     for (key, value) in params {
         request = request.query(*key, *value);
     }
@@ -39,9 +61,20 @@ pub(crate) fn get(
         .call()
         .map_err(|error| Error::Http(error.to_string()))?;
     let status = response.status().as_u16();
+    let set_cookies = response
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .map(str::to_owned)
+        .collect();
     let body = response
         .body_mut()
         .read_to_string()
         .map_err(|error| Error::Http(error.to_string()))?;
-    Ok((status, body))
+    Ok(Fetched {
+        status,
+        body,
+        set_cookies,
+    })
 }

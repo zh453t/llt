@@ -1,0 +1,659 @@
+//! 12306 余票查询（`otn/leftTicket/query*`）的响应模型与解析。
+//!
+//! 这一层只做「JSON / 竖线串 → 结构体」和余票、价格换算，不发请求；HTTP 在
+//! [`crate::Client`]。余票接口把每趟车压成一条 `|` 分隔的字符串，字段顺序由
+//! 12306 前端决定，这里按字段名取值，不依赖硬编码下标；`yp_info_new` 里还带
+//! 各席别的参考价（单位「角」，与本地票价表一致）。
+//!
+//! 接口的 `data.map` 是电报码 → 站名，解析时顺手补进 `from_station_name` 等字段；
+//! `map` 里没有的站就原样保留电报码。字段顺序与 `yp_info_new` 的口径参考公开实现
+//! （`Joooook/12306-mcp`、`php737/train-12306`），并用 2026-12 的实际响应核对过。
+
+use std::collections::BTreeMap;
+
+use serde_json::Value;
+
+use crate::error::{Error, Result};
+use crate::seat::{FareSlot, SeatClass};
+
+/// 余票接口 `result` 数组的字段顺序（位置敏感，但只按名字取）。
+///
+/// 末尾还有几个 12306 新加的字段，这里不关心，遇到更长的行直接忽略。
+const FIELD_NAMES: &[&str] = &[
+    "secret_Sstr",
+    "button_text_info",
+    "train_no",
+    "station_train_code",
+    "start_station_telecode",
+    "end_station_telecode",
+    "from_station_telecode",
+    "to_station_telecode",
+    "start_time",
+    "arrive_time",
+    "lishi",
+    "canWebBuy",
+    "yp_info",
+    "start_train_date",
+    "train_seat_feature",
+    "location_code",
+    "from_station_no",
+    "to_station_no",
+    "is_support_card",
+    "controlled_train_flag",
+    "gg_num",
+    "gr_num",
+    "qt_num",
+    "rw_num",
+    "rz_num",
+    "tz_num",
+    "wz_num",
+    "yb_num",
+    "yw_num",
+    "yz_num",
+    "ze_num",
+    "zy_num",
+    "swz_num",
+    "srrb_num",
+    "yp_ex",
+    "seat_types",
+    "exchange_train_flag",
+    "houbu_train_flag",
+    "houbu_seat_limit",
+    "yp_info_new",
+    "40",
+    "41",
+    "42",
+    "43",
+    "44",
+    "45",
+    "dw_flag",
+    "47",
+    "stopcheckTime",
+    "country_flag",
+    "local_arrive_time",
+    "local_start_time",
+    "52",
+    "bed_level_info",
+    "seat_discount_info",
+    "sale_time",
+    "56",
+];
+
+/// 一次余票查询的结果。
+#[derive(Debug, Clone, Default)]
+pub struct TicketBoard {
+    /// 接口里的 `httpstatus`（通常 200）。
+    pub http_status: i32,
+    /// 接口里的 `data.map`：电报码 → 站名。
+    pub station_names: BTreeMap<String, String>,
+    /// 每趟车的余票与参考价。
+    pub trains: Vec<OnlineTicket>,
+}
+
+impl TicketBoard {
+    /// 按车次号（含字母前缀，如 `G1`）找一条。
+    pub fn find(&self, code: &str) -> Option<&OnlineTicket> {
+        self.trains
+            .iter()
+            .find(|train| train.code.eq_ignore_ascii_case(code))
+    }
+}
+
+/// 一个席别的余票状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TicketAvailability {
+    /// 有票，但接口只写「有」、不显示张数。
+    Available,
+    /// 具体剩余张数。
+    Count(u32),
+    /// 无票（接口写「无」）。
+    SoldOut,
+    /// 接口没给，或原文无法识别（`--`、`*`、候补等）。
+    Unknown,
+}
+
+impl TicketAvailability {
+    /// 是否有座（「有」或还有具体张数）。
+    pub fn has_seat(self) -> bool {
+        matches!(self, Self::Available | Self::Count(_))
+    }
+
+    /// 具体张数；「有」和无票都没有数字。
+    pub fn count(self) -> Option<u32> {
+        match self {
+            Self::Count(count) => Some(count),
+            Self::Available | Self::SoldOut | Self::Unknown => None,
+        }
+    }
+}
+
+/// 余票接口里的一趟车。
+#[derive(Debug, Clone, Default)]
+pub struct OnlineTicket {
+    /// 下单用的加密串（12306 的 `secretStr`）。
+    pub secret_str: String,
+    /// 按钮文案，例如「预订」「列车停运」。
+    pub button_text: String,
+    /// 12306 内部车次号（如 `24000000G1`）。
+    pub train_no: String,
+    /// 车次号（如 `G1`）。
+    pub code: String,
+    /// 始发站电报码。
+    pub start_station_telecode: String,
+    /// 始发站名（由 `data.map` 补全）。
+    pub start_station_name: String,
+    /// 终到站电报码。
+    pub end_station_telecode: String,
+    /// 终到站名（由 `data.map` 补全）。
+    pub end_station_name: String,
+    /// 查询区间的上车站电报码。
+    pub from_station_telecode: String,
+    /// 查询区间的上车站名（由 `data.map` 补全）。
+    pub from_station_name: String,
+    /// 查询区间的下车站电报码。
+    pub to_station_telecode: String,
+    /// 查询区间的下车站名（由 `data.map` 补全）。
+    pub to_station_name: String,
+    /// 发车时刻 `HH:MM`。
+    pub start_time: String,
+    /// 到达时刻 `HH:MM`（可能是 `24:xx`，表示次日）。
+    pub arrive_time: String,
+    /// 历时 `HH:MM`。
+    pub lishi: String,
+    /// 是否可购票（`Y` / `N` / `IS_TIME_NOT_BUY`）。
+    pub can_web_buy: String,
+    /// 发车日期 `yyyymmdd`。
+    pub start_train_date: String,
+    /// 上车站序号。
+    pub from_station_no: String,
+    /// 下车站序号。
+    pub to_station_no: String,
+    /// 可售席别代码串。
+    pub seat_types: String,
+    /// 原始 `yp_info`（压包余票串，保留给后续兼容用）。
+    pub yp_info: String,
+    /// 原始 `yp_ex`。
+    pub yp_ex: String,
+    /// 原始 `yp_info_new`（各席别的参考价 + 张数）。
+    pub yp_info_new: String,
+    /// 原始特色标签串（`dw_flag`，`#` 分隔）。
+    pub dw_flag: String,
+    /// 原始 `seat_discount_info`。
+    pub seat_discount_info: String,
+    /// 各席别的参考价，单位「角」（来自 `yp_info_new`）。
+    pub prices: BTreeMap<SeatClass, i64>,
+    /// 各席别的余票原文，键是席别。
+    pub counts: BTreeMap<SeatClass, String>,
+}
+
+impl OnlineTicket {
+    fn from_fields(fields: &[&str], names: &BTreeMap<String, String>) -> Self {
+        let text = |key: &str| field(fields, key).to_owned();
+        let station = |key: &str| {
+            let code = field(fields, key);
+            names.get(code).cloned().unwrap_or_else(|| code.to_owned())
+        };
+        let yp_info_new = text("yp_info_new");
+        Self {
+            secret_str: text("secret_Sstr"),
+            button_text: text("button_text_info"),
+            train_no: text("train_no"),
+            code: text("station_train_code"),
+            start_station_name: station("start_station_telecode"),
+            start_station_telecode: text("start_station_telecode"),
+            end_station_name: station("end_station_telecode"),
+            end_station_telecode: text("end_station_telecode"),
+            from_station_name: station("from_station_telecode"),
+            from_station_telecode: text("from_station_telecode"),
+            to_station_name: station("to_station_telecode"),
+            to_station_telecode: text("to_station_telecode"),
+            start_time: text("start_time"),
+            arrive_time: text("arrive_time"),
+            lishi: text("lishi"),
+            can_web_buy: text("canWebBuy"),
+            start_train_date: text("start_train_date"),
+            from_station_no: text("from_station_no"),
+            to_station_no: text("to_station_no"),
+            seat_types: text("seat_types"),
+            yp_info: text("yp_info"),
+            yp_ex: text("yp_ex"),
+            prices: parse_yp_info_new(&yp_info_new),
+            yp_info_new,
+            dw_flag: text("dw_flag"),
+            seat_discount_info: text("seat_discount_info"),
+            counts: counts_from(fields),
+        }
+    }
+
+    /// 某席别的余票原文（空串 / `--` 视为无）。
+    pub fn count(&self, seat: SeatClass) -> Option<&str> {
+        self.counts
+            .get(&seat)
+            .map(String::as_str)
+            .filter(|value| !value.is_empty() && *value != "--")
+    }
+
+    /// 某席别的余票状态。
+    pub fn availability(&self, seat: SeatClass) -> TicketAvailability {
+        let Some(raw) = self.count(seat) else {
+            return TicketAvailability::Unknown;
+        };
+        match raw {
+            "有" => TicketAvailability::Available,
+            "无" => TicketAvailability::SoldOut,
+            _ => raw
+                .parse::<u32>()
+                .map(TicketAvailability::Count)
+                .unwrap_or(TicketAvailability::Unknown),
+        }
+    }
+
+    /// 某席别的参考价，单位「角」（来自 `yp_info_new`；没有这个席别就没有价）。
+    pub fn price_tenths(&self, seat: SeatClass) -> Option<i64> {
+        self.prices.get(&seat).copied()
+    }
+
+    /// 某席别的参考价，格式化为元（如 `177.5`）。
+    pub fn price_yuan(&self, seat: SeatClass) -> Option<String> {
+        self.price_tenths(seat).map(crate::fare::format_tenths)
+    }
+
+    /// 按站站四列取一个席别的余票原文。
+    pub fn count_for_slot(&self, slot: FareSlot) -> Option<&str> {
+        slot.seats().iter().find_map(|seat| self.count(*seat))
+    }
+
+    /// 按站站四列取一个席别的参考价，返回命中的席别与「角」价。
+    pub fn price_for_slot(&self, slot: FareSlot) -> Option<(SeatClass, i64)> {
+        slot.seats()
+            .iter()
+            .find_map(|seat| self.price_tenths(*seat).map(|price| (*seat, price)))
+    }
+
+    /// 这趟车是否正常开行（按钮文案里带「停运」的不算）。
+    pub fn is_running(&self) -> bool {
+        !self.button_text.contains("停运")
+    }
+
+    /// 当前是否可以购票。
+    pub fn can_buy(&self) -> bool {
+        self.can_web_buy.eq_ignore_ascii_case("Y")
+    }
+}
+
+/// 解析余票接口的响应体。
+///
+/// 接受 `data` 为对象（正常）和字符串（接口用文字说明错误）两种形态；
+/// 字段不足、车次号为空的占位行会被跳过，整份响应仍然算成功。
+pub fn parse_left_tickets(body: &str) -> Result<TicketBoard> {
+    let root: Value = serde_json::from_str(body)?;
+    let http_status = root
+        .get("httpstatus")
+        .and_then(Value::as_i64)
+        .unwrap_or_default() as i32;
+    if http_status != 0 && http_status != 200 {
+        return Err(Error::Api(api_message(&root)));
+    }
+    if root.get("status").and_then(Value::as_bool) == Some(false) {
+        return Err(Error::Api(api_message(&root)));
+    }
+    let Some(data_value) = root.get("data") else {
+        return Err(Error::Api(api_message(&root)));
+    };
+    let Some(data) = data_value.as_object() else {
+        let text = data_value
+            .as_str()
+            .map(str::trim)
+            .filter(|text| !text.is_empty());
+        return Err(match text {
+            Some(text) => Error::Api(text.to_owned()),
+            None => Error::Api(api_message(&root)),
+        });
+    };
+    let mut station_names = BTreeMap::new();
+    if let Some(map) = data.get("map").and_then(Value::as_object) {
+        for (code, name) in map {
+            if let Some(name) = name.as_str() {
+                station_names.insert(code.clone(), name.to_owned());
+            }
+        }
+    }
+    let Some(rows) = data.get("result").and_then(Value::as_array) else {
+        let mut message = api_message(&root);
+        if message == "接口未返回余票数据" {
+            message = api_message(data_value);
+        }
+        return Err(Error::Api(message));
+    };
+    let mut trains = Vec::with_capacity(rows.len());
+    for row in rows {
+        let Some(row) = row.as_str() else { continue };
+        let fields: Vec<&str> = row.split('|').collect();
+        // 余票字段排到第 33 位（下标）；更短的行连席别都取不全，直接跳过。
+        if fields.len() < 34 || field(&fields, "station_train_code").is_empty() {
+            continue;
+        }
+        trains.push(OnlineTicket::from_fields(&fields, &station_names));
+    }
+    Ok(TicketBoard {
+        http_status,
+        station_names,
+        trains,
+    })
+}
+
+/// 从 `otn/leftTicket/init` 页面里取余票查询路径。
+///
+/// 页面里有 `var CLeftTicketUrl = 'leftTicket/queryG';`，12306 会不定期换后缀
+/// （`queryG` / `queryZ` / …），所以每次查询前都从 init 页现取。返回值统一成
+/// 不带 `/otn/` 前缀的形式，拼 URL 时再接回 `{base}/otn/`。
+pub fn parse_left_ticket_path(html: &str) -> Result<String> {
+    let marker = "CLeftTicketUrl";
+    let start = html
+        .find(marker)
+        .ok_or_else(|| Error::Parse("init 页面里没有 CLeftTicketUrl".to_owned()))?;
+    let rest = &html[start + marker.len()..];
+    let equals = rest
+        .find('=')
+        .ok_or_else(|| Error::Parse("CLeftTicketUrl 缺少等号".to_owned()))?;
+    let rest = &rest[equals + 1..];
+    let quote_at = rest
+        .find(['\'', '"'])
+        .ok_or_else(|| Error::Parse("CLeftTicketUrl 的值没有引号".to_owned()))?;
+    let quote = rest[quote_at..].chars().next().unwrap_or('\'');
+    let rest = &rest[quote_at + quote.len_utf8()..];
+    let end = rest
+        .find(quote)
+        .ok_or_else(|| Error::Parse("CLeftTicketUrl 的引号没有闭合".to_owned()))?;
+    let path = rest[..end].trim().trim_start_matches('/');
+    let path = path.strip_prefix("otn/").unwrap_or(path);
+    if path.is_empty() {
+        return Err(Error::Parse("CLeftTicketUrl 是空的".to_owned()));
+    }
+    Ok(path.to_owned())
+}
+
+/// 解析 `yp_info_new`：每 10 个字符一段，格式是「席别码 + 5 位价格 + 4 位张数」。
+///
+/// 价格单位「角」，与 [`crate::parse_tenths`] 一致；张数 ≥ 3000 是 12306 前端的
+/// 魔数，表示这一段其实是「无座」。同一个席别出现多次时保留第一次的价格。
+pub fn parse_yp_info_new(raw: &str) -> BTreeMap<SeatClass, i64> {
+    let mut prices = BTreeMap::new();
+    let (chunks, _) = raw.as_bytes().as_chunks::<10>();
+    for chunk in chunks {
+        let Ok(chunk) = std::str::from_utf8(chunk) else {
+            continue;
+        };
+        let (Some(code), Some(price), Some(count)) =
+            (chunk.get(..1), chunk.get(1..6), chunk.get(6..10))
+        else {
+            continue;
+        };
+        let Ok(count) = count.parse::<u32>() else {
+            continue;
+        };
+        // 3000 及以上是 12306 用「无座」占位的老魔数，此时席别一律算无座。
+        let seat = if count >= 3000 {
+            SeatClass::Wz
+        } else {
+            let Some(seat) = seat_from_code(code) else {
+                continue;
+            };
+            seat
+        };
+        let Some(price) = crate::fare::parse_tenths(price) else {
+            continue;
+        };
+        prices.entry(seat).or_insert(price);
+    }
+    prices
+}
+
+/// `yp_info_new` 的席别码 → [`SeatClass`]。未收录的码（其他 / 包厢等）返回 `None`。
+fn seat_from_code(code: &str) -> Option<SeatClass> {
+    Some(match code {
+        "1" => SeatClass::Yz,
+        "2" => SeatClass::Rz,
+        "3" | "J" => SeatClass::Yw,
+        "4" | "I" => SeatClass::Rw,
+        "6" | "A" => SeatClass::Gr,
+        "9" => SeatClass::Swz,
+        "P" => SeatClass::Tz,
+        "M" => SeatClass::Zy,
+        "O" | "S" => SeatClass::Ze,
+        "D" => SeatClass::Gg,
+        "F" => SeatClass::Srrb,
+        "W" | "WZ" => SeatClass::Wz,
+        _ => return None,
+    })
+}
+
+/// 按字段名取一条竖线串里的值；字段不存在时返回空串。
+fn field<'a>(fields: &'a [&'a str], key: &str) -> &'a str {
+    FIELD_NAMES
+        .iter()
+        .position(|name| *name == key)
+        .and_then(|index| fields.get(index).copied())
+        .unwrap_or_default()
+}
+
+/// 从一条车次行里取各席别余票原文。
+fn counts_from(fields: &[&str]) -> BTreeMap<SeatClass, String> {
+    let mut counts = BTreeMap::new();
+    for seat in SeatClass::ALL {
+        let raw = field(fields, seat.count_key()).trim();
+        if !raw.is_empty() {
+            counts.insert(*seat, raw.to_owned());
+        }
+    }
+    counts
+}
+
+/// 接口的 `message` / `messages` / `validateMessages` / `errorMsg` 统一取成一句话。
+fn api_message(value: &Value) -> String {
+    for key in ["message", "messages", "validateMessages", "errorMsg"] {
+        let Some(message) = value.get(key) else {
+            continue;
+        };
+        match message {
+            Value::String(text) if !text.trim().is_empty() => return text.clone(),
+            Value::Array(items) => {
+                let joined = items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join("");
+                if !joined.trim().is_empty() {
+                    return joined;
+                }
+            }
+            _ => {}
+        }
+    }
+    "接口未返回余票数据".to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 用 59 个字段拼一条车次行；只填测试要看的格子，其余留空。
+    fn sample_row() -> String {
+        let mut fields = vec![""; 59];
+        fields[0] = "secret";
+        fields[1] = "预订";
+        fields[2] = "24000000G10L";
+        fields[3] = "G1";
+        fields[4] = "VNP";
+        fields[5] = "AOH";
+        fields[6] = "VNP";
+        fields[7] = "AOH";
+        fields[8] = "06:30";
+        fields[9] = "11:24";
+        fields[10] = "04:54";
+        fields[11] = "Y";
+        fields[12] = "yp";
+        fields[13] = "20261212";
+        fields[16] = "01";
+        fields[17] = "07";
+        fields[26] = "无";
+        fields[30] = "有";
+        fields[31] = "有";
+        fields[32] = "无";
+        fields[34] = "90M0O0W0";
+        fields[35] = "9MOO";
+        fields[39] = "9199500000M100500021O059800021O059803000";
+        fields[46] = "0#1#Q03#0#z#0#z#z#102";
+        fields[54] = "90072M0079O0076W0076";
+        fields.join("|")
+    }
+
+    fn sample_body() -> String {
+        let row = sample_row();
+        format!(
+            r#"{{"httpstatus":200,"status":true,"data":{{"result":["{row}"],"map":{{"VNP":"北京南","AOH":"上海虹桥"}}}}}}"#
+        )
+    }
+
+    #[test]
+    fn parses_left_tickets() {
+        let board = parse_left_tickets(&sample_body()).unwrap();
+        assert_eq!(board.http_status, 200);
+        assert_eq!(
+            board.station_names.get("VNP").map(String::as_str),
+            Some("北京南")
+        );
+        let train = board.find("g1").unwrap();
+        assert_eq!(train.train_no, "24000000G10L");
+        assert_eq!(train.code, "G1");
+        assert_eq!(train.from_station_name, "北京南");
+        assert_eq!(train.to_station_name, "上海虹桥");
+        assert_eq!(train.start_station_name, "北京南");
+        assert_eq!(train.end_station_name, "上海虹桥");
+        assert_eq!(train.start_time, "06:30");
+        assert_eq!(train.arrive_time, "11:24");
+        assert_eq!(train.start_train_date, "20261212");
+        assert!(train.is_running());
+        assert!(train.can_buy());
+
+        assert_eq!(train.count(SeatClass::Ze), Some("有"));
+        assert_eq!(train.count(SeatClass::Swz), Some("无"));
+        assert_eq!(train.count(SeatClass::Yw), None);
+        assert_eq!(
+            train.availability(SeatClass::Ze),
+            TicketAvailability::Available
+        );
+        assert_eq!(
+            train.availability(SeatClass::Swz),
+            TicketAvailability::SoldOut
+        );
+        assert_eq!(
+            train.availability(SeatClass::Yw),
+            TicketAvailability::Unknown
+        );
+
+        assert_eq!(train.price_tenths(SeatClass::Swz), Some(19950));
+        assert_eq!(train.price_tenths(SeatClass::Zy), Some(10050));
+        assert_eq!(train.price_tenths(SeatClass::Ze), Some(5980));
+        assert_eq!(train.price_yuan(SeatClass::Swz).as_deref(), Some("1995"));
+        assert_eq!(train.price_yuan(SeatClass::Ze).as_deref(), Some("598"));
+        assert_eq!(
+            train.price_for_slot(FareSlot::Hard),
+            Some((SeatClass::Ze, 5980))
+        );
+        assert_eq!(
+            train.price_for_slot(FareSlot::Soft),
+            Some((SeatClass::Zy, 10050))
+        );
+        assert_eq!(train.price_for_slot(FareSlot::HardSleeper), None);
+        assert_eq!(train.count_for_slot(FareSlot::Hard), Some("有"));
+    }
+
+    #[test]
+    fn numeric_and_missing_counts_are_distinguished() {
+        let mut fields = vec![""; 59];
+        fields[3] = "K1";
+        fields[6] = "VNP";
+        fields[30] = "12";
+        fields[31] = "--";
+        let row = fields.join("|");
+        let board = parse_left_tickets(&format!(
+            r#"{{"httpstatus":200,"status":true,"data":{{"result":["{row}"]}}}}"#
+        ))
+        .unwrap();
+        let train = &board.trains[0];
+        // `map` 缺失时站名回落到电报码。
+        assert_eq!(train.from_station_name, "VNP");
+        assert_eq!(
+            train.availability(SeatClass::Ze),
+            TicketAvailability::Count(12)
+        );
+        assert!(train.availability(SeatClass::Ze).has_seat());
+        assert_eq!(
+            train.availability(SeatClass::Zy),
+            TicketAvailability::Unknown
+        );
+        assert_eq!(
+            train.availability(SeatClass::Yz),
+            TicketAvailability::Unknown
+        );
+    }
+
+    #[test]
+    fn parses_yp_info_new_and_no_seat_magic() {
+        let prices = parse_yp_info_new("9199500000M100500021O059800021O059803000");
+        assert_eq!(prices.get(&SeatClass::Swz), Some(&19950));
+        assert_eq!(prices.get(&SeatClass::Zy), Some(&10050));
+        assert_eq!(prices.get(&SeatClass::Ze), Some(&5980));
+        // 张数 3000 的那一段是无座，价格沿用二等座。
+        assert_eq!(prices.get(&SeatClass::Wz), Some(&5980));
+        assert_eq!(prices.len(), 4);
+
+        // 未知席别、截断的段、零价都不收。
+        assert!(parse_yp_info_new("H123450001").is_empty());
+        assert!(parse_yp_info_new("M10050002").is_empty());
+        assert!(!parse_yp_info_new("M000000021").contains_key(&SeatClass::Zy));
+    }
+
+    #[test]
+    fn reports_api_errors() {
+        let error =
+            parse_left_tickets(r#"{"status":false,"messages":["系统忙","请稍后"]}"#).unwrap_err();
+        assert!(format!("{error}").contains("系统忙请稍后"));
+        let error = parse_left_tickets(r#"{"httpstatus":500,"status":true}"#).unwrap_err();
+        assert!(format!("{error}").contains("接口未返回余票数据"));
+        let error = parse_left_tickets(r#"{"status":true,"data":"无票"}"#).unwrap_err();
+        assert!(format!("{error}").contains("无票"));
+    }
+
+    #[test]
+    fn skips_short_and_nameless_rows() {
+        let body = r#"{"httpstatus":200,"status":true,"data":{"result":[
+            "too|short",
+            "a|b|c||VNP|AOH",
+            "secret|预订|24000000K1|K1|VNP|AOH|VNP|AOH|06:30|11:24|04:54|Y|yp|20261212"
+        ]}}"#;
+        let board = parse_left_tickets(body).unwrap();
+        assert!(board.trains.is_empty());
+
+        let body = r#"{"httpstatus":200,"status":true,"data":{"result":[]}}"#;
+        let board = parse_left_tickets(body).unwrap();
+        assert!(board.trains.is_empty());
+        assert_eq!(board.http_status, 200);
+    }
+
+    #[test]
+    fn parses_query_path_from_init_page() {
+        let html = "var CLeftTicketUrl = 'leftTicket/queryG';";
+        assert_eq!(parse_left_ticket_path(html).unwrap(), "leftTicket/queryG");
+        assert_eq!(
+            parse_left_ticket_path(r#"var CLeftTicketUrl='/otn/leftTicket/queryZ';"#).unwrap(),
+            "leftTicket/queryZ"
+        );
+        assert_eq!(
+            parse_left_ticket_path("var CLeftTicketUrl = \"leftTicket/queryA\"").unwrap(),
+            "leftTicket/queryA"
+        );
+        assert!(parse_left_ticket_path("<html>没有路径</html>").is_err());
+    }
+}

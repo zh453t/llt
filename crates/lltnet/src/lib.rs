@@ -1,9 +1,9 @@
-//! 12306 公开接口查询：站站票价、车次搜索与在线时刻表。
-//!（余票 / 详细票价待完成）
+//! 12306 公开接口查询：站站票价、余票、车次搜索与在线时刻表。
 //!
 //! 本层只负责网络与 DTO，`lltdb` 保持只读离线。
-//! GUI / CLI 拿到 [`PriceBoard`] 后自行决定是否覆盖本地票价表；车次搜索与在线时刻表
-//! （[`Client::timetable`]）只在离线库里没有这趟车时才用，拿到后也不写库。
+//! GUI / CLI 拿到 [`PriceBoard`] 后自行决定是否覆盖本地票价表；[`TicketBoard`]
+//! 是实时余票（每次查询先访问 `leftTicket/init` 拿查询路径与 Cookie）；车次搜索与
+//! 在线时刻表（[`Client::timetable`]）只在离线库里没有这趟车时才用，拿到后也不写库。
 //!
 //! ```no_run
 //! use jiff::civil::Date;
@@ -26,12 +26,13 @@
 //! | 模块 | 作用 |
 //! |---|---|
 //! | [`fare`] | 公开票价接口的响应模型、纯解析函数 |
+//! | [`ticket`] | 余票接口的响应模型、`yp_info_new` 价格解析 |
 //! | [`train`] | 车次搜索 / 在线时刻表的响应模型、纯解析函数 |
 //! | [`seat`] | 席别代码 → 站站表四列的映射 |
 //! | [`station`] | 站名 → 电报码（内存表 / `station_name.js`） |
 //! | [`cache`] | 带 TTL 的内存缓存 |
 //!)
-//! 暂未包含：详细票价 `leftTicket/queryTicketPrice`、余票查询、Cookie 会话。
+//! 暂未包含：详细票价 `leftTicket/queryTicketPrice`、登录态 / 下单。
 
 #![warn(missing_docs)]
 
@@ -41,6 +42,7 @@ pub mod fare;
 mod http;
 pub mod seat;
 pub mod station;
+pub mod ticket;
 pub mod train;
 
 use std::time::Duration;
@@ -52,6 +54,10 @@ pub use error::{Error, Result};
 pub use fare::{OnlineTrain, PriceBoard, format_tenths, parse_public_prices, parse_tenths};
 pub use seat::{FareSlot, SeatClass};
 pub use station::{StationCodes, parse_station_js};
+pub use ticket::{
+    OnlineTicket, TicketAvailability, TicketBoard, parse_left_ticket_path, parse_left_tickets,
+    parse_yp_info_new,
+};
 pub use train::{
     OnlineStop, TrainMatch, TrainTimetable, parse_train_search, parse_train_timetable,
 };
@@ -163,6 +169,54 @@ impl Client {
         Err(last_error.unwrap_or_else(|| Error::Http("请求未执行".to_owned())))
     }
 
+    /// 查询两个站名之间的实时余票。
+    pub fn left_tickets(&self, from: &str, to: &str, date: Date) -> Result<TicketBoard> {
+        let from_code = self.stations.resolve(from)?;
+        let to_code = self.stations.resolve(to)?;
+        self.left_tickets_by_telecode(from_code, to_code, date)
+    }
+
+    /// 查询两个电报码之间的实时余票（站名解析交给调用方）。
+    ///
+    /// 余票接口的 URL 后缀（`queryG` / `queryZ` / …）会变，所以先访问
+    /// `leftTicket/init`：从页面里取 [`parse_left_ticket_path`]，顺手把响应里的
+    /// Cookie 带给查询接口。一次查询固定两个请求，不缓存登录态。
+    pub fn left_tickets_by_telecode(
+        &self,
+        from_telecode: &str,
+        to_telecode: &str,
+        date: Date,
+    ) -> Result<TicketBoard> {
+        if from_telecode.is_empty() || to_telecode.is_empty() {
+            return Err(Error::Config("车站电报码不能为空".to_owned()));
+        }
+        let base = self.config.base_url.trim_end_matches('/');
+        let init_url = format!("{base}/otn/leftTicket/init");
+        let init = self.fetch(&init_url, &[], &init_url, &[])?;
+        let path = parse_left_ticket_path(&init.body)?;
+        let url = format!("{base}/otn/{path}");
+        let cookie = cookie_header(&init.set_cookies);
+        let date = date.to_string();
+        let params = [
+            ("leftTicketDTO.train_date", date.as_str()),
+            ("leftTicketDTO.from_station", from_telecode),
+            ("leftTicketDTO.to_station", to_telecode),
+            ("purpose_codes", self.config.purpose_codes.as_str()),
+        ];
+        let headers: &[(&str, &str)] = if cookie.is_empty() {
+            &[]
+        } else {
+            &[("Cookie", cookie.as_str())]
+        };
+        let response = self.fetch(&url, &params, &init_url, headers)?;
+        if response.body.trim_start().starts_with('<') {
+            return Err(Error::Api(
+                "12306 返回了网页而不是余票数据，查询路径可能已变化".to_owned(),
+            ));
+        }
+        parse_left_tickets(&response.body)
+    }
+
     /// 按车次号 + 日期查在线时刻表（搜索 + `queryTrainInfo` 两步）。
     ///
     /// 车次号写错、当日不开行、网络失败都会返回错误——界面据此回落成「没有这趟车」。
@@ -213,16 +267,54 @@ impl Client {
 
     /// 带重试的 GET：`2xx` 才算成功，响应体原样返回。
     fn get_text(&self, url: &str, params: &[(&str, &str)], referer: &str) -> Result<String> {
+        self.fetch(url, params, referer, &[])
+            .map(|fetched| fetched.body)
+    }
+
+    /// 带重试的 GET：返回状态码、响应体与 `Set-Cookie`。
+    fn fetch(
+        &self,
+        url: &str,
+        params: &[(&str, &str)],
+        referer: &str,
+        headers: &[(&str, &str)],
+    ) -> Result<http::Fetched> {
         let mut last_error = None;
         for _ in 0..=self.config.retries {
-            match http::get(&self.agent, url, params, referer) {
-                Ok((status, body)) if (200..300).contains(&status) => return Ok(body),
-                Ok((status, _)) => last_error = Some(Error::Status(status)),
+            match http::get_with(&self.agent, url, params, referer, headers) {
+                Ok(fetched) if (200..300).contains(&fetched.status) => return Ok(fetched),
+                Ok(fetched) => last_error = Some(Error::Status(fetched.status)),
                 Err(error) => last_error = Some(error),
             }
         }
         Err(last_error.unwrap_or_else(|| Error::Http("请求未执行".to_owned())))
     }
+}
+
+/// 把响应里的若干条 `Set-Cookie` 拼成一个 `Cookie` 请求头。
+///
+/// 只取每条的第一个 `name=value`，丢掉 `Path` / `Expires` 等属性；同名后写覆盖前写。
+fn cookie_header(set_cookies: &[String]) -> String {
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for raw in set_cookies {
+        let Some(pair) = raw.split(';').next() else {
+            continue;
+        };
+        let Some((name, value)) = pair.split_once('=') else {
+            continue;
+        };
+        let name = name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        pairs.retain(|(existing, _)| existing != name);
+        pairs.push((name.to_owned(), value.trim().to_owned()));
+    }
+    pairs
+        .into_iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 #[cfg(test)]
@@ -253,6 +345,51 @@ mod tests {
     #[test]
     fn dates_are_iso_strings() {
         assert_eq!(Date::new(2026, 12, 3).unwrap().to_string(), "2026-12-03");
+    }
+
+    #[test]
+    fn left_tickets_requires_station_codes() {
+        let client = Client::with_config(Config::default());
+        let error = client
+            .left_tickets("北京南", "上海虹桥", Date::new(2026, 12, 3).unwrap())
+            .unwrap_err();
+        assert!(matches!(error, Error::NoTelecode(_)));
+    }
+
+    #[test]
+    fn joins_set_cookie_headers() {
+        let cookies = vec![
+            "SF_cookie_2=abc; Path=/; HttpOnly".to_owned(),
+            "BIGipServerotn=2880570378.3.0000; path=/".to_owned(),
+            "SF_cookie_2=def; Path=/".to_owned(),
+        ];
+        assert_eq!(
+            cookie_header(&cookies),
+            "BIGipServerotn=2880570378.3.0000; SF_cookie_2=def"
+        );
+        assert_eq!(cookie_header(&[]), "");
+    }
+
+    #[test]
+    #[ignore = "需要访问 12306，手动运行 cargo test -p lltnet -- --ignored"]
+    fn fetches_live_left_tickets() {
+        let client = Client::with_config(Config::default());
+        let board = client
+            .left_tickets_by_telecode("VNP", "AOH", Date::new(2026, 12, 12).unwrap())
+            .unwrap();
+        assert!(!board.trains.is_empty(), "北京南 → 上海虹桥 应该有车");
+        let train = board.find("G1").expect("样本里应有 G1");
+        assert_eq!(train.from_station_name, "北京南");
+        assert_eq!(train.to_station_name, "上海虹桥");
+        assert!(
+            matches!(
+                train.availability(SeatClass::Ze),
+                TicketAvailability::Available | TicketAvailability::Count(_)
+            ),
+            "二等座应该有票：{:?}",
+            train.count(SeatClass::Ze)
+        );
+        assert!(train.price_tenths(SeatClass::Ze).is_some());
     }
 
     #[test]
