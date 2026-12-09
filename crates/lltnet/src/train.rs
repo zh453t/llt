@@ -1,0 +1,293 @@
+//! 12306 车次搜索（`search/v1/train/search`）与在线时刻表（`otn/queryTrainInfo`）。
+//!
+//! 只在「离线库里没有这趟车」时用它兜底：先按车次号搜出 `train_no`，再拉整趟停站。
+//! 这一层只做「JSON → 结构体」，不发请求；HTTP 在 [`crate::Client`]。
+//!
+//! 接口给的东西有限：站名、到点、开点、跨天天数、车型名。里程 / 站台 / 餐车 / 票价
+//! 都没有，所以调用方不要拿这份数据去顶替本地表——它只够画一张「停站 + 时刻」。
+
+use serde_json::Value;
+
+use crate::error::{Error, Result};
+
+/// `search/v1/train/search` 里与车次号完全一致的那一条。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TrainMatch {
+    /// 车次号（如 `V3472`）。
+    pub code: String,
+    /// 12306 内部车次号（如 `56000V347200`），查时刻表要用它。
+    pub train_no: String,
+    /// 始发站名。
+    pub from: String,
+    /// 终到站名。
+    pub to: String,
+    /// 接口回显的日期（`yyyymmdd`）。
+    pub date: String,
+}
+
+/// 在线时刻表的一个停站。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OnlineStop {
+    /// 站名。
+    pub station: String,
+    /// 该站显示的车次号（途中改号时和查询词不同）。
+    pub code: String,
+    /// 到达时刻 `HH:MM`；始发站没有（接口原文是 `----`）。
+    pub arrive: Option<String>,
+    /// 发车时刻 `HH:MM`；终到站没有。
+    pub depart: Option<String>,
+    /// 停留分钟数；首末站或时刻缺失时为 `None`。跨零点的停留按「加一天」算。
+    pub dwell_min: Option<i64>,
+    /// 始发后第几天（1 起，来自 `arrive_day_diff` + 1）。
+    pub day: i64,
+    /// 接口的「当日到达 / 次日到达」原文，给悬停用。
+    pub day_text: String,
+}
+
+/// 一趟车的在线时刻表。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TrainTimetable {
+    /// 12306 内部车次号。
+    pub train_no: String,
+    /// 车型名（如「快速」）；接口每行都带、可能为空。
+    pub class_name: String,
+    /// 停站，按站序排列。
+    pub stops: Vec<OnlineStop>,
+}
+
+impl TrainTimetable {
+    /// 始发站。
+    pub fn first(&self) -> Option<&OnlineStop> {
+        self.stops.first()
+    }
+
+    /// 终到站。
+    pub fn last(&self) -> Option<&OnlineStop> {
+        self.stops.last()
+    }
+
+    /// 全程跨几天（末站的 `arrive_day_diff` + 1）；空表返回 0。
+    pub fn days(&self) -> i64 {
+        self.stops.last().map_or(0, |stop| stop.day)
+    }
+}
+
+/// 解析车次搜索的响应：只认与 `code` 完全一致的那条（接口是模糊的，
+/// `G1` 会把 `G10 / G11 …` 一起返回）。
+pub fn parse_train_search(body: &str, code: &str) -> Result<TrainMatch> {
+    let wanted = code.trim();
+    if wanted.is_empty() {
+        return Err(Error::Config("车次号不能为空".to_owned()));
+    }
+    let root: Value = serde_json::from_str(body)?;
+    let items = root.get("data").and_then(Value::as_array);
+    for item in items.into_iter().flatten() {
+        let found = text(item, "station_train_code");
+        if found.eq_ignore_ascii_case(wanted) {
+            return Ok(TrainMatch {
+                code: found,
+                train_no: text(item, "train_no"),
+                from: text(item, "from_station"),
+                to: text(item, "to_station"),
+                date: text(item, "date"),
+            });
+        }
+    }
+    Err(Error::Api(format!(
+        "12306 没有「{wanted}」这趟车（当日可能不开行）"
+    )))
+}
+
+/// 解析在线时刻表的响应。
+///
+/// 当日不开行时接口返回 `data.data: null`，这里当成「没有时刻表」报出去——
+/// 空表和失败对界面是同一件事，都会回落成「没有这趟车」。
+pub fn parse_train_timetable(body: &str) -> Result<TrainTimetable> {
+    let root: Value = serde_json::from_str(body)?;
+    if let Some(message) = api_message(&root) {
+        return Err(Error::Api(message));
+    }
+    let rows = root
+        .get("data")
+        .and_then(|data| data.get("data"))
+        .and_then(Value::as_array);
+    let Some(rows) = rows.filter(|rows| !rows.is_empty()) else {
+        return Err(Error::Api("12306 当日没有这趟车的时刻表".to_owned()));
+    };
+    let mut timetable = TrainTimetable::default();
+    for row in rows {
+        let stop = OnlineStop {
+            station: text(row, "station_name"),
+            code: text(row, "station_train_code"),
+            arrive: clock(row, "arrive_time"),
+            depart: clock(row, "start_time"),
+            dwell_min: None,
+            day: text(row, "arrive_day_diff").parse::<i64>().unwrap_or(0) + 1,
+            day_text: text(row, "arrive_day_str"),
+        };
+        if timetable.class_name.is_empty() {
+            timetable.class_name = text(row, "train_class_name");
+        }
+        timetable.stops.push(OnlineStop {
+            dwell_min: dwell_minutes(&stop),
+            ..stop
+        });
+    }
+    Ok(timetable)
+}
+
+/// 停留分钟数：两个时刻都有、且发车不早于到达（早于就是跨零点，加一天）。
+fn dwell_minutes(stop: &OnlineStop) -> Option<i64> {
+    let arrive = minutes(stop.arrive.as_deref()?)?;
+    let depart = minutes(stop.depart.as_deref()?)?;
+    let span = if depart >= arrive {
+        depart - arrive
+    } else {
+        depart + 24 * 60 - arrive
+    };
+    // 首末站的两个时刻相同（接口给的是同一份数据），没有停留可言。
+    (span > 0).then_some(span)
+}
+
+/// `HH:MM` → 当天分钟数。
+fn minutes(text: &str) -> Option<i64> {
+    let (hour, minute) = text.split_once(':')?;
+    let hour: i64 = hour.trim().parse().ok()?;
+    let minute: i64 = minute.trim().parse().ok()?;
+    (0..24).contains(&hour).then_some(hour * 60 + minute)
+}
+
+/// 时刻字段：`----` / 空串都算「没有」。
+fn clock(row: &Value, key: &str) -> Option<String> {
+    let value = text(row, key);
+    let value = value.trim();
+    (!value.is_empty() && value != "----" && value != "--").then(|| value.to_owned())
+}
+
+fn text(row: &Value, key: &str) -> String {
+    row.get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+}
+
+/// 接口的 `message` / `messages`；没有就返回 `None`。
+fn api_message(root: &Value) -> Option<String> {
+    for key in ["message", "messages"] {
+        let Some(value) = root.get(key) else { continue };
+        match value {
+            Value::String(text) if !text.trim().is_empty() => return Some(text.clone()),
+            Value::Array(items) => {
+                let joined = items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join("");
+                if !joined.trim().is_empty() {
+                    return Some(joined);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 实际响应裁过：`keyword=G1&date=20261210` 是模糊搜索，`G1` 混在里面。
+    const SEARCH: &str = r#"{
+        "data": [
+            {"date":"20261210","from_station":"北京南","station_train_code":"G10","to_station":"上海虹桥","total_num":"7","train_no":"5l00000G1010"},
+            {"date":"20261210","from_station":"北京南","station_train_code":"G1","to_station":"上海虹桥","total_num":"7","train_no":"24000000G10L"}
+        ],
+        "status": true,
+        "errorMsg": ""
+    }"#;
+
+    /// 实际响应裁到 3 站：始发站的 `arrive_time`、终到站的 `start_time` 都是 `----`。
+    const TIMETABLE: &str = r#"{
+        "status": true,
+        "httpstatus": 200,
+        "data": {"data": [
+            {"station_name":"杭州","station_train_code":"V3472","arrive_time":"----","start_time":"19:09","arrive_day_diff":"0","arrive_day_str":"当日到达","train_class_name":"快速","is_start":"Y","station_no":"01"},
+            {"station_name":"海宁","station_train_code":"V3472","arrive_time":"19:50","start_time":"19:53","arrive_day_diff":"0","arrive_day_str":"当日到达","train_class_name":null,"station_no":"02"},
+            {"station_name":"连云港东","station_train_code":"V3472","arrive_time":"23:40","start_time":"----","arrive_day_diff":"0","arrive_day_str":"当日到达","station_no":"03"}
+        ]}
+    }"#;
+
+    #[test]
+    fn search_picks_the_exact_code() {
+        let hit = parse_train_search(SEARCH, "g1").unwrap();
+        assert_eq!(hit.code, "G1");
+        assert_eq!(hit.train_no, "24000000G10L");
+        assert_eq!(hit.from, "北京南");
+        assert_eq!(hit.to, "上海虹桥");
+        assert_eq!(hit.date, "20261210");
+    }
+
+    #[test]
+    fn search_without_exact_code_is_an_error() {
+        let error = parse_train_search(SEARCH, "G100").unwrap_err();
+        let text = error.to_string();
+        assert!(text.contains("G100"), "报错要带上车次号：{text}");
+        assert!(parse_train_search(r#"{"data":[],"status":true}"#, "V1").is_err());
+        assert!(parse_train_search("不是 JSON", "V1").is_err());
+    }
+
+    #[test]
+    fn parses_timetable_stops() {
+        let timetable = parse_train_timetable(TIMETABLE).unwrap();
+        assert_eq!(timetable.class_name, "快速");
+        assert_eq!(timetable.stops.len(), 3);
+        assert_eq!(timetable.first().unwrap().station, "杭州");
+        assert_eq!(timetable.last().unwrap().station, "连云港东");
+        // 始发站只有开点，终到站只有到点。
+        let first = timetable.first().unwrap();
+        assert_eq!(first.arrive, None);
+        assert_eq!(first.depart.as_deref(), Some("19:09"));
+        assert_eq!(first.dwell_min, None);
+        let middle = &timetable.stops[1];
+        assert_eq!(middle.arrive.as_deref(), Some("19:50"));
+        assert_eq!(middle.depart.as_deref(), Some("19:53"));
+        assert_eq!(middle.dwell_min, Some(3));
+        assert_eq!(middle.day, 1);
+        assert!(timetable.last().unwrap().depart.is_none());
+        assert_eq!(timetable.days(), 1);
+    }
+
+    #[test]
+    fn cross_midnight_dwell_adds_a_day() {
+        let stop = OnlineStop {
+            arrive: Some("23:58".to_owned()),
+            depart: Some("00:06".to_owned()),
+            ..Default::default()
+        };
+        assert_eq!(dwell_minutes(&stop), Some(8));
+    }
+
+    #[test]
+    fn days_follow_day_diff() {
+        let body = r#"{"status":true,"data":{"data":[
+            {"station_name":"A","arrive_time":"----","start_time":"08:00","arrive_day_diff":"0"},
+            {"station_name":"B","arrive_time":"09:30","start_time":"----","arrive_day_diff":"1"}
+        ]}}"#;
+        let timetable = parse_train_timetable(body).unwrap();
+        assert_eq!(timetable.stops[1].day, 2);
+        assert_eq!(timetable.days(), 2);
+        // 没给车型时留空，界面不画那一块。
+        assert!(timetable.class_name.is_empty());
+    }
+
+    #[test]
+    fn empty_data_is_reported_as_no_timetable() {
+        let body = r#"{"status":true,"httpstatus":200,"data":{"data":null}}"#;
+        let error = parse_train_timetable(body).unwrap_err();
+        assert!(error.to_string().contains("时刻表"));
+        let error = parse_train_timetable(r#"{"status":false,"messages":["系统忙"]}"#).unwrap_err();
+        assert!(error.to_string().contains("系统忙"));
+    }
+}
