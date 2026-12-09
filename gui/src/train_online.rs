@@ -1,0 +1,364 @@
+//! 车次本地库没命中时，向 12306 兜底查这趟车的在线时刻表。
+//!
+//! 只在「本地一条都没搜到」时工作（等价于原应用的车次查询：本地不命中就整表换成在线
+//! 时刻表），本地命中时由界面调 [`TrainLookup::cancel`] 收掉。一次只查一个车次，
+//! 换车次 / 换日期即作废在途结果；输入还要打字时先按 [`DEBOUNCE`] 等一手，
+//! 不然每敲一个字母都会发一次「本地查不到」的请求。
+//!
+//! 拿到的是 12306 的时刻表：站名、到点、开点、跨天、车型。没有里程 / 站台 / 票价，
+//! 所以这份结果只画一张停站表，不写库、也不顶替本地数据。
+
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::time::{Duration, Instant};
+
+use eframe::egui;
+use jiff::civil::Date;
+use lltnet::TrainTimetable;
+
+/// 输入停下来多久才发请求（车次号是一边打字一边查的）。
+const DEBOUNCE: Duration = Duration::from_millis(450);
+
+/// 一次查询的条件：车次号 + 查询日期。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Key {
+    /// 车次号（已转大写，见 [`Key::new`]）。
+    pub code: String,
+    /// 车次页选的日期。
+    pub date: Date,
+}
+
+impl Key {
+    /// 车次号统一大写再去比：界面上存的就是大写，这里再兜一次手指打的小写。
+    pub fn new(code: &str, date: Date) -> Self {
+        Self {
+            code: code.trim().to_ascii_uppercase(),
+            date,
+        }
+    }
+
+    fn matches(&self, code: &str, date: Date) -> bool {
+        self.date == date && self.code.eq_ignore_ascii_case(code.trim())
+    }
+}
+
+/// 某个查询条件当前的在线状态。
+pub enum State<'a> {
+    /// 没在查这个条件（本地已命中，或还没轮到它）。
+    Idle,
+    /// 防抖等待中或请求在途。
+    Loading,
+    /// 拿到了在线时刻表。
+    Ready(&'a TrainTimetable),
+    /// 查询失败（网络错误、12306 没有这趟车、当日不开行都是这一档）。
+    Failed(&'a str),
+}
+
+struct Pending {
+    key: Key,
+    /// 什么时候开始等防抖；`None` = 立刻发（「重试」用）。
+    since: Option<Instant>,
+}
+
+struct Job {
+    generation: u64,
+    key: Key,
+}
+
+struct Msg {
+    generation: u64,
+    key: Key,
+    result: Result<TrainTimetable, String>,
+}
+
+/// 车次在线兜底：单 worker + 单结果。
+#[derive(Default)]
+pub struct TrainLookup {
+    tx: Option<Sender<Job>>,
+    rx: Option<Receiver<Msg>>,
+    generation: u64,
+    /// 已经发出去的那个条件（`None` = 没在查）。
+    asked: Option<Key>,
+    /// 等防抖的条件。
+    pending: Option<Pending>,
+    /// `asked` 的结果；条件一换就清掉，避免把上一趟车的时刻表挂在新车次上。
+    result: Option<Result<TrainTimetable, String>>,
+}
+
+impl TrainLookup {
+    /// 换库 / 关库：停掉 worker，清空全部状态。
+    pub fn reset(&mut self) {
+        self.tx = None;
+        self.rx = None;
+        self.asked = None;
+        self.pending = None;
+        self.result = None;
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// 本地命中了 / 输入清空了：放弃在途查询，下一次 `sync` 重新开始。
+    pub fn cancel(&mut self) {
+        if self.asked.is_none() && self.pending.is_none() && self.result.is_none() {
+            return;
+        }
+        self.asked = None;
+        self.pending = None;
+        self.result = None;
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// 失败后重试：同一条件立刻再发一次。
+    pub fn retry(&mut self) {
+        let Some(key) = self.asked.take() else { return };
+        self.result = None;
+        self.pending = Some(Pending { key, since: None });
+    }
+
+    /// 每帧调一次（只在本地没命中时）：条件变了就重新排队，防抖到了就发出去。
+    pub fn sync(&mut self, ctx: &egui::Context, code: &str, date: Date) {
+        let key = Key::new(code, date);
+        if key.code.is_empty() {
+            self.cancel();
+            return;
+        }
+        // 已经在查 / 已经查过这个条件：不用再排队。
+        if self.asked.as_ref() == Some(&key) {
+            self.pending = None;
+            return;
+        }
+        // 换了条件：在途结果作废（`generation` 变了就丢掉），防抖从头开始。
+        if !self
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.key == key)
+        {
+            self.generation = self.generation.wrapping_add(1);
+            self.asked = None;
+            self.result = None;
+            self.pending = Some(Pending {
+                key: key.clone(),
+                since: Some(Instant::now()),
+            });
+        }
+        let due = match self.pending.as_ref().and_then(|pending| pending.since) {
+            Some(since) => since.elapsed() >= DEBOUNCE,
+            None => true,
+        };
+        if !due {
+            return;
+        }
+
+        self.pending = None;
+        if self.tx.is_none() {
+            self.start_worker(ctx);
+        }
+        let generation = self.generation;
+        let sent = self.tx.as_ref().is_some_and(|tx| {
+            tx.send(Job {
+                generation,
+                key: key.clone(),
+            })
+            .is_ok()
+        });
+        if sent {
+            self.asked = Some(key);
+        } else {
+            self.tx = None;
+            self.rx = None;
+            self.asked = Some(key);
+            self.result = Some(Err("在线查询线程已退出".to_owned()));
+        }
+    }
+
+    /// 每帧收 worker 的结果。
+    pub fn poll(&mut self) {
+        // 先把接收端取出来：`accept` 要 `&mut self`，借住 `self.rx` 不放就改不动。
+        let Some(rx) = self.rx.take() else { return };
+        loop {
+            match rx.try_recv() {
+                Ok(msg) => self.accept(msg.generation, msg.key, msg.result),
+                Err(TryRecvError::Empty) => {
+                    self.rx = Some(rx);
+                    break;
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.tx = None;
+                    break;
+                }
+            }
+        }
+    }
+
+    /// 收一条结果：世代或条件对不上就丢掉（用户在等的已经不是它了）。
+    fn accept(&mut self, generation: u64, key: Key, result: Result<TrainTimetable, String>) {
+        if generation != self.generation {
+            return;
+        }
+        if self.asked.as_ref() != Some(&key) {
+            return;
+        }
+        self.result = Some(result);
+    }
+
+    /// 某个查询条件当前的在线状态。
+    pub fn state(&self, code: &str, date: Date) -> State<'_> {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.key.matches(code, date))
+            || self
+                .asked
+                .as_ref()
+                .is_some_and(|key| key.matches(code, date))
+        {
+            return match &self.result {
+                Some(Ok(timetable)) => State::Ready(timetable),
+                Some(Err(error)) => State::Failed(error),
+                None => State::Loading,
+            };
+        }
+        State::Idle
+    }
+
+    fn start_worker(&mut self, ctx: &egui::Context) {
+        let (job_tx, job_rx) = channel::<Job>();
+        let (msg_tx, msg_rx) = channel::<Msg>();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let mut config = lltnet::Config::default();
+            // 本地调试 / 镜像：与在线票价共用同一个环境变量（搜索接口在另一个域上，
+            // 一并指向镜像，mock 只要多提供一条 `/search/v1/train/search`）。
+            if let Ok(base) = std::env::var("LLT_ONLINE_BASE") {
+                let base = base.trim_end_matches('/').to_owned();
+                config.train_search_url = format!("{base}/search/v1/train/search");
+                config.base_url = base;
+            }
+            let client = lltnet::Client::with_config(config);
+            while let Ok(job) = job_rx.recv() {
+                let result = client
+                    .timetable(&job.key.code, job.key.date)
+                    .map_err(|error| error.to_string());
+                if msg_tx
+                    .send(Msg {
+                        generation: job.generation,
+                        key: job.key,
+                        result,
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+                ctx.request_repaint();
+            }
+        });
+        self.tx = Some(job_tx);
+        self.rx = Some(msg_rx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lltnet::OnlineStop;
+
+    fn key() -> Key {
+        Key::new("v3472", Date::new(2026, 12, 10).unwrap())
+    }
+
+    fn timetable() -> TrainTimetable {
+        TrainTimetable {
+            train_no: "56000V347200".to_owned(),
+            class_name: "快速".to_owned(),
+            stops: vec![OnlineStop {
+                station: "杭州".to_owned(),
+                code: "V3472".to_owned(),
+                depart: Some("19:09".to_owned()),
+                day: 1,
+                ..Default::default()
+            }],
+        }
+    }
+
+    #[test]
+    fn key_uppercases_the_train_number() {
+        assert_eq!(key().code, "V3472");
+        assert!(key().matches("V3472", Date::new(2026, 12, 10).unwrap()));
+        assert!(!key().matches("V3472", Date::new(2026, 12, 11).unwrap()));
+    }
+
+    #[test]
+    fn idle_before_asking() {
+        let lookup = TrainLookup::default();
+        assert!(matches!(
+            lookup.state("V3472", Date::new(2026, 12, 10).unwrap()),
+            State::Idle
+        ));
+    }
+
+    #[test]
+    fn result_only_shows_for_the_asked_key() {
+        let mut lookup = TrainLookup::default();
+        let asked = key();
+        lookup.asked = Some(asked.clone());
+        lookup.accept(0, asked, Ok(timetable()));
+        match lookup.state("V3472", Date::new(2026, 12, 10).unwrap()) {
+            State::Ready(timetable) => assert_eq!(timetable.stops[0].station, "杭州"),
+            _ => panic!("当前条件应该拿到在线时刻表"),
+        }
+        // 换一天就是另一个条件：上一趟车的结果不能挂上来。
+        assert!(matches!(
+            lookup.state("V3472", Date::new(2026, 12, 11).unwrap()),
+            State::Idle
+        ));
+        // 换车次同理。
+        assert!(matches!(
+            lookup.state("V3473", Date::new(2026, 12, 10).unwrap()),
+            State::Idle
+        ));
+    }
+
+    #[test]
+    fn stale_generation_is_dropped() {
+        let mut lookup = TrainLookup::default();
+        let asked = key();
+        lookup.asked = Some(asked.clone());
+        lookup.accept(7, asked, Ok(timetable()));
+        assert!(matches!(
+            lookup.state("V3472", Date::new(2026, 12, 10).unwrap()),
+            State::Loading
+        ));
+    }
+
+    #[test]
+    fn failed_lookup_keeps_the_reason() {
+        let mut lookup = TrainLookup::default();
+        let asked = key();
+        lookup.asked = Some(asked.clone());
+        lookup.accept(0, asked, Err("12306 昨日没有".to_owned()));
+        match lookup.state("V3472", Date::new(2026, 12, 10).unwrap()) {
+            State::Failed(error) => assert!(error.contains("12306")),
+            _ => panic!("失败要留在界面上（下面给重试）"),
+        }
+        // 「重试」把条件挪回队列，结果清空，下一次 `sync` 立刻发。
+        lookup.retry();
+        assert!(matches!(
+            lookup.state("V3472", Date::new(2026, 12, 10).unwrap()),
+            State::Loading
+        ));
+        assert!(lookup.pending.as_ref().is_some_and(|p| p.since.is_none()));
+    }
+
+    #[test]
+    fn cancel_drops_everything() {
+        let mut lookup = TrainLookup::default();
+        let asked = key();
+        lookup.asked = Some(asked.clone());
+        lookup.accept(0, asked, Ok(timetable()));
+        lookup.cancel();
+        assert!(matches!(
+            lookup.state("V3472", Date::new(2026, 12, 10).unwrap()),
+            State::Idle
+        ));
+        // 清空后再来一次同样的条件不能直接显示旧结果。
+        assert!(lookup.result.is_none());
+    }
+}

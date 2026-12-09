@@ -12,12 +12,13 @@ use jiff::civil::Date;
 use crate::columns::ColumnGroup;
 use crate::config::Tab;
 use crate::online::{OnlineFare, OnlineFares};
+use crate::train_online::{State as OnlineTrainState, TrainLookup};
 use crate::{columns, config, fonts, theme};
 use lltdb::date::{date_window, date_ymd, origin_ymd, today, weekday_cn, ymd};
 use lltdb::extras::{DiningCar, Duty, DutySegment, ViaPoint};
 use lltdb::fare::{Fare, FareQuery, yuan};
 use lltdb::{Db, OdResult, StationStop, Stop, TrainDetail, TrainSummary};
-use lltnet::FareSlot;
+use lltnet::{FareSlot, TrainTimetable};
 
 const OD_RESULT_LIMIT: usize = 500;
 /// 输入/点击停止多久之后才落盘：逐键写盘既浪费，也会把半截输入写进配置。
@@ -28,6 +29,21 @@ const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
 /// 才进入「调整列宽」模式。鼠标没有这个限制。
 const RESIZE_LONG_PRESS: f64 = 0.4;
 const STATION_SUGGESTIONS: usize = 24;
+/// 在线时刻表的列：12306 只给站名 / 到点 / 开点 / 跨天，所以详情里只留这几列。
+///
+/// 里程、站台、票价在线接口都没有，不摆占位列——原应用那张表把「速度」列写成车型名、
+/// 里程写死 `-`（见 `docs/llt-format-reverse-engineering.md` §15），不照抄。
+const ONLINE_STOP_COLUMNS: &[columns::StopColumn] = &[
+    columns::StopColumn::Station,
+    columns::StopColumn::Arrive,
+    columns::StopColumn::Depart,
+    columns::StopColumn::Dwell,
+    columns::StopColumn::Day,
+];
+/// 在线车次在界面里的假下标：它在本地库里没有 `train_index`。
+const ONLINE_TRAIN_INDEX: i64 = -1;
+/// 表格滚动条的宽度（[`scrollable_table`] 里写进 `bar_width` 的那个值）。
+const TABLE_SCROLL_BAR: f32 = 8.0;
 /// 站站票价缓存：`(train_index, 上车站, 下车站) -> 票价`。
 type FareCache = std::collections::HashMap<(i64, i64, i64), Option<Fare>>;
 /// 宽屏布局（右侧详情栏、自动聚焦输入框）的最小窗口宽度。
@@ -229,6 +245,8 @@ pub struct LltApp {
 
     train_query: String,
     train_results: Vec<TrainSummary>,
+    /// 车次本地库没命中时，向 12306 兜底查这趟车的在线时刻表（见 `train_online`）。
+    train_online: TrainLookup,
 
     station_query: String,
     /// 模糊搜索：把输入解析成同城组，匹配组内所有车站。
@@ -278,6 +296,14 @@ pub struct LltApp {
     /// 结果表的键盘光标：上下键 / Home / End / PageUp / PageDown / 点行都会动它，
     /// `Enter` 打开它指向的车次。和 `selected`（已打开详情的那一趟）分开。
     table_cursor: TableCursor,
+    /// 当前详情是不是 12306 的在线时刻表（本地库没这趟车时）。
+    ///
+    /// 在线详情走同一套 `detail_ui`（抬头 + 停站表 + 杂项），差别只在：停站表去掉
+    /// 里程 / 均速两列、没有经由 / 交路 / 开行计划，抬头写明「在线」。
+    detail_online: bool,
+    /// 上一次打开的在线详情：「← 上一个车次」回到它时，12306 的那份结果可能已经被
+    /// 取消（本地一命中就 `cancel`），所以留一份现成的。
+    online_detail_cache: Option<TrainDetail>,
     detail: Option<TrainDetail>,
     extras: TrainExtras,
     /// 经由列表是否只看车站（记住用户选择，切换车次时不重置）。
@@ -394,6 +420,7 @@ impl LltApp {
             },
             train_query: settings.train.query.clone(),
             train_results: Vec::new(),
+            train_online: TrainLookup::default(),
             station_query: settings.station.query.clone(),
             station_fuzzy: settings.station.fuzzy,
             od_columns: settings
@@ -440,6 +467,8 @@ impl LltApp {
             od_message: None,
             selected: None,
             table_cursor: TableCursor::default(),
+            detail_online: false,
+            online_detail_cache: None,
             fare_cache: FareCache::default(),
             online: OnlineFares::default(),
             od_sort: SortState::default(),
@@ -508,6 +537,7 @@ impl LltApp {
         self.db = None;
         self.fare_cache.clear();
         self.online.reset();
+        self.train_online.reset();
         self.db_suspended = false;
         self.data_version = None;
         self.db_error = None;
@@ -808,6 +838,7 @@ impl LltApp {
         let query = normalize_code(&self.train_query);
         if query.is_empty() {
             self.train_results.clear();
+            self.train_online.cancel();
             return;
         }
 
@@ -825,6 +856,10 @@ impl LltApp {
         };
         self.error = error;
         self.train_results = results;
+        // 本地命中就不再问 12306；上一趟车的在线结果也别留在界面上。
+        if !self.train_results.is_empty() {
+            self.train_online.cancel();
+        }
         self.table_cursor = TableCursor::at(self.train_results.len());
     }
 
@@ -1042,6 +1077,12 @@ impl LltApp {
     }
 
     fn select_train(&mut self, index: i64) {
+        // 负数下标是在线详情（本地库没这趟车）：它没有可查的 `train_index`，
+        // 数据来自 12306。
+        if index == ONLINE_TRAIN_INDEX {
+            self.select_online_train();
+            return;
+        }
         // 换车次时把日历拨回查询日期那一月；已经打开的经由 / 开行计划不关，
         // 内容跟着新选中的车次走（详情与 extras 在本函数末尾整体替换）。
         self.plan_month = 0;
@@ -1084,8 +1125,51 @@ impl LltApp {
         if let Some(detail) = detail {
             self.selected = Some(index);
             self.detail = Some(detail);
+            self.detail_online = false;
             self.extras = extras;
         }
+    }
+
+    /// 打开在线详情：本地库没有这趟车，停站来自 12306（见 `train_online`）。
+    ///
+    /// 数据只够画停站表，所以没有经由 / 交路 / 餐车 / 开行计划；
+    /// 里程与站台也是空的（`lltnet::OnlineStop` 里就没有这两项）。
+    fn select_online_train(&mut self) {
+        let code = normalize_code(&self.train_query);
+        let date = self.dates.train;
+        // 先用当前查询的在线结果；`← 上一个车次` 回到在线车次时那份结果可能已经被
+        // 取消（本地一命中就 `cancel`），退回到上次存下的详情。
+        let detail = match self.train_online.state(&code, date) {
+            OnlineTrainState::Ready(timetable) => Some(online_detail(&code, date, timetable)),
+            _ => self.online_detail_cache.clone(),
+        };
+        let Some(detail) = detail else { return };
+        // 同一趟车再看一次：不动滚动位置，也不改「上一个车次」。
+        if self.detail_online
+            && self.detail.as_ref().is_some_and(|current| {
+                current.summary.code == detail.summary.code
+                    && current.summary.date_from == detail.summary.date_from
+            })
+        {
+            self.selected = Some(ONLINE_TRAIN_INDEX);
+            return;
+        }
+        if let Some(current) = &self.detail {
+            self.train_back = Some((current.summary.index, current.summary.code.clone()));
+        }
+        // 新页面从头开始（`detail_gen` 换了，详情里的滚动区不继承位置）。
+        self.detail_gen = self.detail_gen.wrapping_add(1);
+        self.error = None;
+        self.online_detail_cache = Some(detail.clone());
+        self.detail = Some(detail);
+        self.detail_online = true;
+        self.selected = Some(ONLINE_TRAIN_INDEX);
+        // 在线数据没有这些支线：已打开的面板没有内容可替换，只能收起。
+        self.extras = TrainExtras::default();
+        self.via_page_open = false;
+        self.via_page_size = None;
+        self.via_side_open = false;
+        self.plan_page_open = false;
     }
 
     /// 切标签页：更新当前页、键盘光标与输入框焦点（点击标签页和 ←/→ 共用）。
@@ -1114,6 +1198,7 @@ impl LltApp {
     fn close_detail(&mut self) {
         self.selected = None;
         self.detail = None;
+        self.detail_online = false;
         self.extras = TrainExtras::default();
         self.via_page_open = false;
         self.via_page_size = None;
@@ -1588,11 +1673,7 @@ impl LltApp {
             return;
         }
         if self.train_results.is_empty() {
-            empty_state(
-                ui,
-                "没有匹配的车次",
-                "试试完整车次（G1）或去掉前缀的车次号（54）。",
-            );
+            self.online_train_ui(ui, bar);
             return;
         }
 
@@ -1670,6 +1751,121 @@ impl LltApp {
                 }
             },
         )
+    }
+
+    /// 本地一条都没搜到时的在线兜底：问 12306 要这趟车的时刻表。
+    ///
+    /// 口径同原应用的车次查询——本地不命中就整表换成在线结果，不再混本地数据；
+    /// 本地命中时连请求都不发（`refresh_train_search` 里直接 `cancel`）。查询页只画
+    /// 一行结果，停站表放在详情里（点行 / 方向键 + 回车就开）。
+    fn online_train_ui(&mut self, ui: &mut Ui, bar: bool) {
+        let code = normalize_code(&self.train_query);
+        let date = self.dates.train;
+        self.train_online.sync(ui.ctx(), &code, date);
+        // `state` 会借住 `train_online`：要改它（重试）或改别的字段之前先把状态用完。
+        let mut open_detail = false;
+        {
+            let Self {
+                train_online,
+                table_cursor,
+                train_columns,
+                ..
+            } = self;
+            match train_online.state(&code, date) {
+                OnlineTrainState::Ready(timetable) => {
+                    // 一行结果也要能用方向键 / 回车打开详情，先把光标落上。
+                    if table_cursor.row.is_none() {
+                        table_cursor.row = Some(0);
+                    }
+                    if !bar {
+                        online_query_line(ui, &code, date, timetable);
+                    }
+                    open_detail = Self::online_row_table(
+                        ui,
+                        &code,
+                        date,
+                        timetable,
+                        table_cursor,
+                        train_columns.as_deref(),
+                    );
+                }
+                OnlineTrainState::Loading => {
+                    empty_state(ui, "本地没有这趟车", "正在向 12306 查询这趟车的时刻表…")
+                }
+                OnlineTrainState::Failed(error) => {
+                    let error = error.to_owned();
+                    // 先画失去借用的那一半：`train_online` 已经是 `&mut`，可以重试。
+                    online_train_failed_ui(ui, &error, || train_online.retry());
+                }
+                // 走到这里说明查询被取消了（清空输入 / 换库），按常规空状态收尾。
+                OnlineTrainState::Idle => empty_state(
+                    ui,
+                    "没有匹配的车次",
+                    "试试完整车次（G1）或去掉前缀的车次号（54）。",
+                ),
+            }
+        }
+        if open_detail {
+            self.select_online_train();
+        }
+    }
+
+    /// 在线结果的那一行（与本地结果表同一套列 / 列宽）：点行开详情。
+    fn online_row_table(
+        ui: &mut Ui,
+        code: &str,
+        date: Date,
+        timetable: &TrainTimetable,
+        cursor: &mut TableCursor,
+        custom: Option<&[columns::TrainColumn]>,
+    ) -> bool {
+        use columns::TrainColumn as Col;
+        let specs = table_specs(custom, Col::auto, Col::spec, table_layout_width(ui));
+        let first = timetable
+            .first()
+            .map(|stop| stop.station.as_str())
+            .unwrap_or_default();
+        let last = timetable
+            .last()
+            .map(|stop| stop.station.as_str())
+            .unwrap_or_default();
+        let kind = if timetable.class_name.is_empty() {
+            "-"
+        } else {
+            timetable.class_name.as_str()
+        };
+        let day = date_ymd(ymd(date));
+        let clicked = result_table(
+            ui,
+            "train_results",
+            &specs,
+            Col::key,
+            Col::resizable,
+            ResultRows {
+                count: 1,
+                // 12306 能给出这趟车这一刻的停站，就说明当日开行。
+                running: 1,
+                id: &|_| ONLINE_TRAIN_INDEX,
+            },
+            cursor,
+            false,
+            |ui, column, _| match column {
+                Col::Status => status_cell(ui, true),
+                Col::Code => train_code_cell(ui, code, Some("在线时刻表（12306）")),
+                Col::Kind => {
+                    ui.add(egui::Label::new(kind).truncate());
+                }
+                Col::Route => route_cell(ui, first, last),
+                // 在线接口没有里程。
+                Col::Km => right_label(ui, "-"),
+                Col::Days => right_label(ui, format!("{} 天", timetable.days())),
+                Col::Date => {
+                    ui.label(meta(format!("{day} · 在线")).color(theme::accent(ui)))
+                        .on_hover_text("12306 在线查询日期（本地库没有这趟车）");
+                }
+            },
+        );
+        clicked.is_some()
     }
 
     fn station_ui(&mut self, ui: &mut Ui, part: TabPart) {
@@ -2545,6 +2741,14 @@ impl LltApp {
         }
         let extras = &self.extras;
         let date = ymd(self.dates.get(self.tab));
+        // 在线时刻表（本地库没这趟车）：停站列去掉里程 / 均速，没有经由 / 开行计划。
+        let online = self.detail_online;
+        let stop_columns = stop_table_columns(online, self.stop_columns.as_deref());
+        let stop_all: &'static [columns::StopColumn] = if online {
+            ONLINE_STOP_COLUMNS
+        } else {
+            columns::StopColumn::ALL
+        };
         // 开行计划日历：周期表只读、月份要写回界面状态（两处是不同的字段）。
         let mut plan = RunPlan {
             rules: &self.rules,
@@ -2553,16 +2757,26 @@ impl LltApp {
             // 默认由杂项自己画一行入口；宽屏侧栏把它挪到入口条里，见下面的
             // `plan.entry = false`。
             entry: true,
+            // 开行计划是「区间 + 周期」算出来的，在线数据只有一个日期的时刻表。
+            available: !online,
         };
-        let open = format!(
-            "开行 {}",
-            date_window(detail.summary.date_from, detail.summary.date_to)
-        );
+        let open = if online {
+            format!(
+                "在线时刻表 · {} 开行（12306）",
+                date_ymd(detail.summary.date_from)
+            )
+        } else {
+            format!(
+                "开行 {}",
+                date_window(detail.summary.date_from, detail.summary.date_to)
+            )
+        };
         let mut header = HeaderState {
             open,
             close_label,
             close: false,
             back: None,
+            stop_all,
         };
 
         if compact && ui.available_width() < theme::STACKED_DETAIL_MAX_WIDTH {
@@ -2605,9 +2819,10 @@ impl LltApp {
                 .show(ui, |ui| {
                     // 滚动区内容带一圈 `content_margin`，表格和杂项都从这里起算。
                     let margin = f32::from(ui.spacing().scroll.content_margin.left);
-                    let viewport = ui.available_width();
+                    // 扣掉纵向滚动条：内容正好铺满可用宽度时，最后那一列会被滚动条蓋掉一截。
+                    let viewport = ui.available_width() - TABLE_SCROLL_BAR;
                     let stale = column_layout_stale(ui, "train_stops");
-                    let natural = stops_table_width(self.stop_columns.as_deref(), viewport);
+                    let natural = stops_table_width(stop_columns.as_deref(), viewport);
                     // 用户把列拖宽后表格内容宽度要跟上去；窗口尺寸变了的那一帧
                     // 回到自然宽度，让列重新自适应。
                     let needed = if stale {
@@ -2618,7 +2833,7 @@ impl LltApp {
                     let table_width = needed.max(viewport);
                     // 停站表按行数撑开（而不是吃满剩余高度），竖向跟着页面滚。
                     if let Some(station) =
-                        stops_table_ui(ui, &detail.stops, self.stop_columns.as_deref(), table_width)
+                        stops_table_ui(ui, &detail.stops, stop_columns.as_deref(), table_width)
                     {
                         link = Some(DetailLink::Station(station));
                     }
@@ -2719,7 +2934,7 @@ impl LltApp {
                                 stops_table_ui(
                                     ui,
                                     &detail.stops,
-                                    self.stop_columns.as_deref(),
+                                    stop_columns.as_deref(),
                                     content_width,
                                 )
                             },
@@ -2762,42 +2977,47 @@ impl LltApp {
             plan.entry = false;
             // 入口条：经由占剩下的宽度（它带一串摘要），开行计划按自身文字宽度。
             // 它自带上下两条细线，接在抬头下面就是分隔线，别再补 `separator()`。
-            let summary = via_entry_summary(&extras.via);
-            let mut entries = Vec::new();
-            if has_via {
+            // 在线详情既没经由也没开行计划，这条入口条整条不画。
+            if online {
+                ui.separator();
+            } else {
+                let summary = via_entry_summary(&extras.via);
+                let mut entries = Vec::new();
+                if has_via {
+                    entries.push(Entry {
+                        id: "via-side",
+                        title: "经由",
+                        summary: &summary,
+                        hint: "",
+                        arrow: Some(via_side_open),
+                        width: None,
+                        hover: if via_side_open {
+                            "收起经由分栏"
+                        } else {
+                            "在右侧分出经由表"
+                        },
+                    });
+                }
+                let plan_entry = plan_entry(None);
+                let plan_width = entry_natural_width(ui, &plan_entry);
                 entries.push(Entry {
-                    id: "via-side",
-                    title: "经由",
-                    summary: &summary,
-                    hint: "",
-                    arrow: Some(via_side_open),
-                    width: None,
-                    hover: if via_side_open {
-                        "收起经由分栏"
-                    } else {
-                        "在右侧分出经由表"
-                    },
+                    width: Some(plan_width),
+                    ..plan_entry
                 });
-            }
-            let plan_entry = plan_entry(None);
-            let plan_width = entry_natural_width(ui, &plan_entry);
-            entries.push(Entry {
-                width: Some(plan_width),
-                ..plan_entry
-            });
-            match entry_bar_ui(ui, &entries) {
-                Some("via-side") => via_side_open = !via_side_open,
-                // `plan_page_open` 的借用已经在 `plan.open` 里，
-                // 这里只能顺着写，不能再碰本地变量。
-                Some("run-plan") => *plan.open = true,
-                _ => {}
+                match entry_bar_ui(ui, &entries) {
+                    Some("via-side") => via_side_open = !via_side_open,
+                    // `plan_page_open` 的借用已经在 `plan.open` 里，
+                    // 这里只能顺着写，不能再碰本地变量。
+                    Some("run-plan") => *plan.open = true,
+                    _ => {}
+                }
             }
             ui.add_space(theme::GAP_S);
             let page_left = ui.available_rect_before_wrap().left();
             // 细滚动条：同 `scrollable_table` 的做法，在继承的样式上只改宽度，
             // 并用 `scope` 让改动只活在这个滚动块里。
             let mut scroll_style = ui.spacing().scroll;
-            scroll_style.bar_width = 8.0;
+            scroll_style.bar_width = TABLE_SCROLL_BAR;
             scroll_style.floating_width = 4.0;
             ui.scope(|ui| {
                 ui.style_mut().spacing.scroll = scroll_style;
@@ -2810,9 +3030,10 @@ impl LltApp {
                     .show(ui, |ui| {
                         // 滚动区内容带一圈 `content_margin`，表格、入口条和杂项都从这里起算。
                         let margin = f32::from(ui.spacing().scroll.content_margin.left);
-                        let viewport = ui.available_width();
+                        // 扣掉纵向滚动条：内容正好铺满可用宽度时，最后那一列会被滚动条蓋掉一截。
+                        let viewport = ui.available_width() - TABLE_SCROLL_BAR;
                         let stale = column_layout_stale(ui, "train_stops");
-                        let natural = stops_table_width(self.stop_columns.as_deref(), viewport);
+                        let natural = stops_table_width(stop_columns.as_deref(), viewport);
                         // 用户把列拖宽后表格内容宽度要跟上去；窗口尺寸变了的那一帧
                         // 回到自然宽度，让列重新自适应。
                         let needed = if stale {
@@ -2822,12 +3043,9 @@ impl LltApp {
                         };
                         let table_width = needed.max(viewport);
                         // 停站表按行数撑开（而不是吃满剩余高度），竖向跟着页面滚。
-                        if let Some(station) = stops_table_ui(
-                            ui,
-                            &detail.stops,
-                            self.stop_columns.as_deref(),
-                            table_width,
-                        ) {
+                        if let Some(station) =
+                            stops_table_ui(ui, &detail.stops, stop_columns.as_deref(), table_width)
+                        {
                             link = Some(DetailLink::Station(station));
                         }
                         ui.add_space(theme::GAP_M);
@@ -3125,6 +3343,7 @@ impl eframe::App for LltApp {
         // 否则用户不打开「设置」就永远看不到结果，库也一直不重开。
         self.poll_data(ui.ctx());
         self.online.poll();
+        self.train_online.poll();
         self.sync_zoom(ui.ctx());
         self.persist(ui.ctx());
         self.sync_system_bars(ui.ctx());
@@ -4509,6 +4728,8 @@ struct HeaderState<'a> {
     close_label: &'a str,
     close: bool,
     back: Option<DetailLink>,
+    /// 停站表列清单里能勾的列：在线时刻表没有里程 / 均速。
+    stop_all: &'static [columns::StopColumn],
 }
 
 /// 一张表的列配置（清单要的那几样打包，省得调用点排一长串参数）。
@@ -4629,7 +4850,7 @@ fn header_ui(
             column_picker(
                 ui,
                 stop_columns,
-                columns::StopColumn::ALL,
+                state.stop_all,
                 columns::StopColumn::spec,
                 screen,
             );
@@ -5042,6 +5263,164 @@ fn dwell_text(dwell_min: i64) -> String {
     } else {
         "---".to_owned()
     }
+}
+
+/// `HH:MM` → 当天分钟数；解析不了就 `None`。
+fn clock_minutes_opt(text: &str) -> Option<i64> {
+    let (hour, minute) = text.trim().split_once(':')?;
+    let hour: i64 = hour.parse().ok()?;
+    let minute: i64 = minute.parse().ok()?;
+    (0..24).contains(&hour).then_some(hour * 60 + minute)
+}
+
+/// 在线结果的摘要行：日期 · 站数 · 车型，后面跟一个「在线」标记。
+fn online_query_line(ui: &mut Ui, code: &str, date: Date, timetable: &TrainTimetable) {
+    let mut summary = format!(
+        "{code} · {} · {} 站",
+        date_ymd(ymd(date)),
+        timetable.stops.len()
+    );
+    if !timetable.class_name.is_empty() {
+        summary.push_str(" · ");
+        summary.push_str(&timetable.class_name);
+    }
+    // 和计数行同高：它占的就是原来 `● N ○ M` 那一行。
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = 22.0;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(meta(summary));
+            ui.label(meta("在线").color(theme::accent(ui)))
+                .on_hover_text("本地库没有这趟车，时刻来自 12306：没有里程、站台与票价");
+        });
+    });
+    ui.add_space(theme::GAP_XS);
+}
+
+/// 在线兜底没查到时：保留原来的空状态 + 一行原因 + 重试。
+fn online_train_failed_ui(ui: &mut Ui, error: &str, retry: impl FnOnce()) {
+    empty_state(
+        ui,
+        "没有匹配的车次",
+        "本地库没有收录时，会向 12306 再查一次在线时刻表。",
+    );
+    ui.add_space(theme::GAP_S);
+    ui.vertical_centered(|ui| {
+        ui.label(meta(format!("12306：{error}")));
+        ui.add_space(theme::GAP_XS);
+        if ui
+            .add(egui::Button::new(meta("重试在线查询")))
+            .on_hover_text("同一车次、同一日期再问一次 12306")
+            .clicked()
+        {
+            retry();
+        }
+    });
+}
+
+/// 在线时刻表 → 详情页用的 [`TrainDetail`]。
+///
+/// 12306 只给站名 / 到点 / 开点 / 跨天，所以里程与站台留空（`km = 0`、`platform` 空），
+/// 停站表也因此不画「里程 / 均速」两列（见 [`ONLINE_STOP_COLUMNS`]）。
+/// 首站与终到站缺的那一头时刻按本地数据的口径补齐（首站到达 = 发车、终到发车 = 到达），
+/// 「用时」这类按 `arrive_min - depart_min` 算的地方才对得上；开行区间只写查询那一天
+/// ——12306 只告诉我们那一天的时刻表。
+fn online_detail(code: &str, date: Date, timetable: &TrainTimetable) -> TrainDetail {
+    let day = ymd(date);
+    let first = timetable
+        .first()
+        .map(|stop| stop.station.clone())
+        .unwrap_or_default();
+    let last = timetable
+        .last()
+        .map(|stop| stop.station.clone())
+        .unwrap_or_default();
+    let stops = timetable
+        .stops
+        .iter()
+        .enumerate()
+        .map(|(index, stop)| {
+            let day = stop.day.max(1);
+            let arrive = stop.arrive.clone().or_else(|| stop.depart.clone());
+            let depart = stop.depart.clone().or_else(|| stop.arrive.clone());
+            let arrive_min = arrive
+                .as_deref()
+                .and_then(clock_minutes_opt)
+                .map_or(0, |minute| (day - 1) * 1440 + minute);
+            let depart_min = depart
+                .as_deref()
+                .and_then(clock_minutes_opt)
+                .map_or(arrive_min, |minute| (day - 1) * 1440 + minute);
+            Stop {
+                seq: index as i64 + 1,
+                station: stop.station.clone(),
+                // 在线数据没有车站下标（票价 / 跳转都用站名）。
+                station_index: 0,
+                display_train: if stop.code.is_empty() {
+                    code.to_owned()
+                } else {
+                    stop.code.clone()
+                },
+                platform: String::new(),
+                is_turn: false,
+                arrive: arrive.unwrap_or_default(),
+                depart: depart.unwrap_or_default(),
+                dwell_min: stop.dwell_min.unwrap_or(0),
+                km: 0,
+                day,
+                arrive_min,
+                depart_min,
+            }
+        })
+        .collect();
+    TrainDetail {
+        summary: TrainSummary {
+            index: ONLINE_TRAIN_INDEX,
+            code: code.to_owned(),
+            kind: timetable.class_name.clone(),
+            first,
+            last,
+            total_km: 0,
+            days: timetable.days(),
+            date_from: day,
+            date_to: day,
+            rule_index: None,
+            type_id: None,
+        },
+        stops,
+    }
+}
+
+/// 停站表要画的列：本地车次按用户勾的（`None` = 按宽度自动），在线车次先把里程 / 均速滤掉。
+///
+/// 别把本地车次也走 [`online_stop_columns`]：那样用户勾的列就白勾了（传 `None` 等于回到自动）。
+fn stop_table_columns(
+    online: bool,
+    picked: Option<&[columns::StopColumn]>,
+) -> Option<Vec<columns::StopColumn>> {
+    if online {
+        Some(online_stop_columns(picked))
+    } else {
+        picked.map(<[columns::StopColumn]>::to_vec)
+    }
+}
+
+/// 在线详情能显示的停站列：用户勾的列里去掉里程 / 均速（在线没有这两项）。
+///
+/// 一列都不剩（只勾了里程 / 均速）时回到在线默认的那五列，而不是画一张空表。
+fn online_stop_columns(picked: Option<&[columns::StopColumn]>) -> Vec<columns::StopColumn> {
+    let mut columns: Vec<_> = picked
+        .map(|picked| {
+            picked
+                .iter()
+                .copied()
+                .filter(|column| ONLINE_STOP_COLUMNS.contains(column))
+                .collect()
+        })
+        .unwrap_or_default();
+    if columns.is_empty() {
+        columns = ONLINE_STOP_COLUMNS.to_vec();
+    }
+    columns
 }
 
 /// 均速：本站里程 ÷ 从始发开车到本站到达的时间。
@@ -5658,6 +6037,8 @@ struct RunPlan<'a> {
     /// 桌面：入口是否由 `extras_ui` 在尾上自己画一行。宽屏把它挪到下面的入口条
     /// （和经由并排一行），那时传 `false`。
     entry: bool,
+    /// 能不能画开行计划：它靠「开行区间 + 周期掩码」算，在线时刻表只有一个日期。
+    available: bool,
 }
 
 fn extras_ui(
@@ -5780,6 +6161,10 @@ fn extras_ui(
     // 手机整页：月历直接内嵌在这页里（本来就是滚动的一页，再开一层弹窗反而绕）；
     // 桌面只留一行入口——宽屏时入口在下面的入口条里（见 `detail_ui`），
     // 窄窗口的底部面板没那么宽，入口就接在杂项后面。
+    // 在线时刻表不画：「明天开不开」不能拿一天的时刻表去推。
+    if !plan.available {
+        return;
+    }
     if theme::pointer() == theme::Pointer::Touch {
         ui.add_space(theme::GAP_S);
         run_plan_ui(ui, train, plan, true, date);
@@ -5815,6 +6200,8 @@ fn run_plan_page_ui(
         month,
         open: &mut false,
         entry: false,
+        // 这个弹窗只有本地车次会开（在线详情没有开行计划入口）。
+        available: true,
     };
     let mut close = false;
     let _ = egui::Modal::new(egui::Id::unique(("llt-run-plan-page", size_key)))
@@ -6546,7 +6933,26 @@ fn column_list<C: Copy + PartialEq + Send + Sync + 'static + ColumnGroup>(
         // 弹窗里行距再紧一档：普通列 + 折叠分组一屏能放下，少滚一次。
         ui.spacing_mut().item_spacing.y = 2.0;
     }
-    let visible: Vec<C> = picked.clone().unwrap_or(auto);
+    // 这张表画不出来的列（在线时刻表没有里程 / 均速）不进清单：它们在 `all` 之外，
+    // 既不能勾也不能拖，但用户为本地车次存下的那份要留着（写回时原样带回去）。
+    let unavailable: Vec<C> = picked
+        .iter()
+        .flatten()
+        .copied()
+        .filter(|column| !all.contains(column))
+        .collect();
+    let visible: Vec<C> = picked
+        .clone()
+        .unwrap_or(auto)
+        .into_iter()
+        .filter(|column| all.contains(column))
+        .collect();
+    // 写回时把「这张表没有的列」接在后面，换个车次（本地 ↔ 在线）列不会丢。
+    let keep = |shown: Vec<C>| {
+        let mut columns = shown;
+        columns.extend(unavailable.iter().copied());
+        Some(columns)
+    };
 
     // 顺序：显示中的列先按用户顺序排；没显示的按声明顺序兜底。之后整份顺序都会
     // 被拖动改写并存起来，所以「没显示」的列也可以先拖到想要的位置再勾上。
@@ -6671,7 +7077,7 @@ fn column_list<C: Copy + PartialEq + Send + Sync + 'static + ColumnGroup>(
             if visible.len() > 1 {
                 order.retain(|other| other != &column);
                 order.push(column);
-                *picked = Some(
+                *picked = keep(
                     order
                         .iter()
                         .copied()
@@ -6684,7 +7090,7 @@ fn column_list<C: Copy + PartialEq + Send + Sync + 'static + ColumnGroup>(
             order.retain(|other| other != &column);
             let at = visible.len().min(order.len());
             order.insert(at, column);
-            *picked = Some(
+            *picked = keep(
                 order
                     .iter()
                     .copied()
@@ -6715,7 +7121,7 @@ fn column_list<C: Copy + PartialEq + Send + Sync + 'static + ColumnGroup>(
                         // 只在已显示块内换位：拖出这块就贴到已显示列的末尾。
                         let to = to.min(visible.len().saturating_sub(1)).min(order.len());
                         order.insert(to, column);
-                        *picked = Some(
+                        *picked = keep(
                             order
                                 .iter()
                                 .copied()
@@ -7066,7 +7472,7 @@ fn scrollable_table<R>(
     // 注意必须**继承**当前 style 再改宽度：新建一份 `ScrollStyle::floating()`
     // 会把 `kinetic.rubber_band` 一并拉回默认的「开」，边界橡皮筋就又回来了。
     let mut scroll_style = ui.spacing().scroll;
-    scroll_style.bar_width = 8.0;
+    scroll_style.bar_width = TABLE_SCROLL_BAR;
     scroll_style.floating_width = 4.0;
     // `scope` 让样式改动只活在这个滚动区里，不污染同一页后面的控件。
     ui.scope(|ui| {
@@ -9231,5 +9637,248 @@ mod tests {
         // 前天及更早已经过期：回到今天。
         assert_eq!(startup_date(Some(shift(-2))), today);
         assert_eq!(startup_date(Some(shift(-90))), today);
+    }
+}
+
+/// 在线时刻表 → 详情 / 列集合的换算（纯逻辑，不碰库与网络）。
+#[cfg(test)]
+mod online_train_tests {
+    use super::*;
+    use lltnet::OnlineStop;
+
+    fn stop(station: &str, arrive: Option<&str>, depart: Option<&str>, day: i64) -> OnlineStop {
+        OnlineStop {
+            station: station.to_owned(),
+            code: "V3472".to_owned(),
+            arrive: arrive.map(str::to_owned),
+            depart: depart.map(str::to_owned),
+            dwell_min: None,
+            day,
+            day_text: String::new(),
+        }
+    }
+
+    fn timetable() -> TrainTimetable {
+        let mut middle = stop("南京", Some("01:09"), Some("01:17"), 2);
+        middle.dwell_min = Some(8);
+        TrainTimetable {
+            train_no: "56000V347200".to_owned(),
+            class_name: "快速".to_owned(),
+            stops: vec![
+                // 始发站：12306 不给到达时刻。
+                stop("杭州", None, Some("19:09"), 1),
+                middle,
+                // 终到站：12306 不给发车时刻。
+                stop("连云港东", Some("08:17"), None, 2),
+            ],
+        }
+    }
+
+    #[test]
+    fn detail_fills_missing_terminus_times() {
+        let date = Date::new(2026, 12, 10).unwrap();
+        let detail = online_detail("V3472", date, &timetable());
+        assert_eq!(detail.summary.index, ONLINE_TRAIN_INDEX);
+        assert_eq!(detail.summary.code, "V3472");
+        assert_eq!(detail.summary.kind, "快速");
+        assert_eq!(detail.summary.first, "杭州");
+        assert_eq!(detail.summary.last, "连云港东");
+        assert_eq!(detail.summary.days, 2);
+        // 在线数据只有一个日期，开行区间就写查询那一天。
+        assert_eq!(detail.summary.date_from, ymd(date));
+        assert_eq!(detail.summary.date_to, ymd(date));
+        assert_eq!(detail.stops.len(), 3);
+        // 首站到达 = 发车、终到发车 = 到达（本地数据就是这个口径），
+        // 否则「用时」按 `arrive_min - depart_min` 会算成负的。
+        assert_eq!(detail.stops[0].arrive, "19:09");
+        assert_eq!(detail.stops[0].depart, "19:09");
+        assert_eq!(detail.stops[2].depart, "08:17");
+        assert_eq!(detail.stops[0].arrive_min, 19 * 60 + 9);
+        assert_eq!(detail.stops[2].arrive_min, 1440 + 8 * 60 + 17);
+        // 在线没有里程与站台。
+        assert!(
+            detail
+                .stops
+                .iter()
+                .all(|stop| stop.km == 0 && stop.platform.is_empty())
+        );
+        assert_eq!(detail.stops[1].dwell_min, 8);
+        assert_eq!(detail.stops[2].seq, 3);
+    }
+
+    #[test]
+    fn detail_falls_back_to_the_queried_code() {
+        let mut timetable = timetable();
+        timetable.stops[1].code.clear();
+        let detail = online_detail("v3472", Date::new(2026, 12, 10).unwrap(), &timetable);
+        // 站名旁的「车次变化」标记只比 `display_train`：缺了就退回查询用的车次号。
+        assert_eq!(detail.stops[1].display_train, "v3472");
+        assert_eq!(detail.stops[0].display_train, "V3472");
+    }
+
+    #[test]
+    fn stop_columns_drop_what_the_api_does_not_have() {
+        use columns::StopColumn as Col;
+        // 默认（用户没挑过）：在线那五列。
+        assert_eq!(online_stop_columns(None), ONLINE_STOP_COLUMNS.to_vec());
+        // 挑了里程 / 均速：过滤掉；剩下的照用户顺序。
+        assert_eq!(
+            online_stop_columns(Some(&[Col::Day, Col::Km, Col::Station, Col::Speed])),
+            vec![Col::Day, Col::Station]
+        );
+        // 只挑了在线没有的列：回到默认，而不是画一张空表。
+        assert_eq!(
+            online_stop_columns(Some(&[Col::Km, Col::Speed])),
+            ONLINE_STOP_COLUMNS.to_vec()
+        );
+    }
+
+    #[test]
+    fn local_detail_keeps_the_picked_columns() {
+        use columns::StopColumn as Col;
+        // 回归：本地车次必须照用户勾的画（之前把本地也传成 `None`，列设置看着像失效）。
+        assert_eq!(
+            stop_table_columns(false, Some(&[Col::Station, Col::Dwell])),
+            Some(vec![Col::Station, Col::Dwell])
+        );
+        // 没勾过 → `None`，交回 `Col::auto(宽度)` 自动挑。
+        assert_eq!(stop_table_columns(false, None), None);
+        // 在线：里程 / 均速滤掉。
+        assert_eq!(
+            stop_table_columns(true, Some(&[Col::Km, Col::Arrive, Col::Day])),
+            Some(vec![Col::Arrive, Col::Day])
+        );
+    }
+
+    fn collect_text(shape: &egui::Shape, out: &mut Vec<egui::epaint::TextShape>) {
+        match shape {
+            egui::Shape::Text(text) => out.push(text.clone()),
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    collect_text(shape, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// 在给定的 context 里跑一帧列清单，返回画出来的文字与文字图元。
+    fn show_columns(
+        ctx: &egui::Context,
+        picked: &mut Option<Vec<columns::StopColumn>>,
+        all: &[columns::StopColumn],
+        input: egui::RawInput,
+    ) -> (Vec<String>, Vec<egui::epaint::TextShape>) {
+        let mut output = ctx.run_ui(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(240.0, 600.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        column_list(
+                            ui,
+                            "test_columns",
+                            picked,
+                            Vec::new(),
+                            all,
+                            columns::StopColumn::spec,
+                            true,
+                        );
+                    },
+                );
+            });
+        });
+        // 字体纹理增量必须被消费掉，否则 epaint 的 `TexturesDelta` 在 drop 时 panic。
+        output.textures_delta.clear();
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            collect_text(&clipped.shape, &mut texts);
+        }
+        let labels = texts
+            .iter()
+            .map(|text| text.galley.text().to_owned())
+            .collect();
+        (labels, texts)
+    }
+
+    fn fresh_context() -> egui::Context {
+        let ctx = egui::Context::default();
+        theme::install(&ctx, theme::Pointer::Mouse);
+        ctx
+    }
+
+    /// 点清单里某一列（位置取自上一帧的文字图元）。
+    fn click_column(
+        picked: &mut Option<Vec<columns::StopColumn>>,
+        all: &[columns::StopColumn],
+        label: &str,
+    ) {
+        let ctx = fresh_context();
+        let (labels, texts) = show_columns(&ctx, picked, all, egui::RawInput::default());
+        let row = texts
+            .iter()
+            .find(|text| text.galley.text() == label)
+            .unwrap_or_else(|| panic!("列清单里没有「{label}」：{labels:?}"));
+        let pos = row.visual_bounding_rect().center();
+        let press = |pressed: bool| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let input = egui::RawInput {
+            events: vec![egui::Event::PointerMoved(pos), press(true), press(false)],
+            ..Default::default()
+        };
+        show_columns(&ctx, picked, all, input);
+    }
+
+    /// 回归：在线时刻表的列清单里不出现里程 / 均速，本地那份也不被改。
+    #[test]
+    fn online_column_list_hides_columns_without_data() {
+        use columns::StopColumn as Col;
+        let mut picked = Some(vec![Col::Station, Col::Arrive, Col::Km, Col::Day]);
+        let ctx = fresh_context();
+        let (labels, _) = show_columns(
+            &ctx,
+            &mut picked,
+            ONLINE_STOP_COLUMNS,
+            egui::RawInput::default(),
+        );
+        assert!(
+            labels.iter().any(|label| label == "车站"),
+            "清单里应有车站：{labels:?}"
+        );
+        assert!(
+            !labels.iter().any(|label| label == "里程"),
+            "在线没有里程，不该列出来：{labels:?}"
+        );
+        assert!(
+            !labels.iter().any(|label| label == "均速"),
+            "在线没有均速，不该列出来：{labels:?}"
+        );
+        // 只是不列出来，用户为本地车次存的那份不能被改。
+        assert_eq!(
+            picked,
+            Some(vec![Col::Station, Col::Arrive, Col::Km, Col::Day])
+        );
+    }
+
+    /// 在线详情里改列：改的是能画的那几列，里程（本地才有）留在配置里。
+    #[test]
+    fn online_column_toggle_keeps_unavailable_columns() {
+        use columns::StopColumn as Col;
+        let mut picked = Some(vec![
+            Col::Station,
+            Col::Arrive,
+            Col::Km,
+            Col::Day,
+            Col::Dwell,
+        ]);
+        click_column(&mut picked, ONLINE_STOP_COLUMNS, "停留");
+        assert_eq!(
+            picked,
+            Some(vec![Col::Station, Col::Arrive, Col::Day, Col::Km])
+        );
     }
 }

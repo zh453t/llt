@@ -12,6 +12,7 @@ pub mod files;
 pub mod fonts;
 mod online;
 pub mod theme;
+mod train_online;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
