@@ -130,6 +130,12 @@
   数字 0.564 em）。改字号、换字体后跑 `cargo test -p llt-gui --lib columns`：
   `widths_fit_typical_content` 会用 `ctx.fonts_mut` 真实量一遍，
   `advance_ratios_match_docs` 守着那张表。
+- **列清单只列这张表画得出的列**：`column_list` 的 `all` 是「能勾的列」的全集，清单、
+  拖动、计数都按它算；`picked` 里不在 `all` 中的列（比如在线时刻表没有的里程 / 均速）
+  **不进清单、也不能拖**，但写回 `picked` 时要原样带回去——同一份 `picked` 也服务本地
+  车次，不能因为在线详情里改了一下列就把本地那两列弄丢。另外停站表的列集合走
+  `stop_table_columns(online, picked)`：本地原样用 `picked`（`None` = 自动），在线先滤掉
+  里程 / 均速。两边都别把本地那份传成 `None`，否则列设置看着像失效。
 - **列宽记忆**：四张表（`od_results` / `train_results` / `station_board` / `train_stops`）的
   宽度工作副本在 egui 界面状态里（`(salt, "widths")`），`persist` 时读出来取整写进
   `columns.widths.<表>`，启动时 `seed_column_widths` 塞回去。列序变了按列名把宽度重排
@@ -147,6 +153,16 @@
   哪些列收进分组，分组列在 `order` 里固定排末尾，拖动下标要用 `(order 下标, 矩形)` 映射。
   卧铺一格并列三档 / 两档，超宽省略号收尾；所有票价列共用 `Fare` 与同一份悬停提示
   （四档 + `p*` / `rwp` / `dwp` 两价记录）。
+- **车次页的在线兜底默认就开，没有开关**（与原应用同口径：本地库一条都搜不到时才联网）：
+  `refresh_train_search` 发现 `search_trains` 返回空就在 `gui/src/train_online.rs` 排队
+  （单 worker + `mpsc`，450 ms 防抖，换车次 / 换日期作废在途结果，本地一命中就 `cancel`），
+  `lltnet::Client::timetable` 先查 `search/v1/train/search`（只认车次号完全相等的那条），
+  再拉 `otn/queryTrainInfo`。**查询页只画一行结果，停站表进详情**：`ONLINE_TRAIN_INDEX`（`-1`）
+  是合成出来的假下标，详情由 `online_detail()` 造的一个 `TrainDetail` 表达，走同一套 `detail_ui`。
+  因此停站列只留在线给得出的五列（`ONLINE_STOP_COLUMNS`；用户勾的里程 / 均速会被滤掉，
+  只勾了它们时回到默认五列）、没有经由 / 交路 / 餐车，开行计划靠 `RunPlan::available = false`
+  关掉；「← 上一个车次」回在线车次时用 `online_detail_cache`（12306 的结果在本地命中时就
+  `cancel` 掉了）。不要再另写一套停站表。
 - **在线票价**是站站页的开关（`OdSettings.online_fares`，默认关）：`gui/src/online.rs` 用
   单 worker + `mpsc`，按 `(from, to, date)` 去重、缓存 5 分钟，失败 30 秒后再自动重试；
   选「今天」时按 App 口径查明天（今天的接口常返回空）。每帧 `poll()` 收结果，
