@@ -4071,7 +4071,7 @@ impl LltApp {
         }
     }
 
-    /// 「设置」页：三个查询页的开关 + 数据（子章节）。
+    /// 「设置」页：外观 + 数据（子章节）。
     fn settings_ui(&mut self, ui: &mut Ui) {
         let mut outcome = crate::data::DataOutcome::default();
         egui::ScrollArea::vertical()
@@ -4080,10 +4080,6 @@ impl LltApp {
             .show(ui, |ui| {
                 // 设置页条目多，纵向间距比别处再紧一档（8 → 4）。
                 ui.spacing_mut().item_spacing.y = theme::GAP_XS;
-                self.query_settings_ui(ui);
-                ui.add_space(theme::GAP_XS);
-                ui.separator();
-                ui.add_space(theme::GAP_XS);
                 self.appearance_settings_ui(ui);
                 ui.add_space(theme::GAP_XS);
                 ui.separator();
@@ -4094,10 +4090,6 @@ impl LltApp {
         self.apply_data_outcome(outcome);
     }
 
-    /// 「查询」小节：深浅色 + 两个模糊开关。
-    ///
-    /// 两行的标签列同宽、控件同高，右边才对得齐；选项都做成按钮/勾选框，
-    /// 而不是只有选中的那一个才有底色（未选中的看起来像正文，不像可点的东西）。
     /// 等 egui 把 `set_zoom_factor` 应用完；之后把键盘（Ctrl +/-/0）改的缩放读回来。
     fn sync_zoom(&mut self, ctx: &egui::Context) {
         let zoom = ctx.zoom_factor();
@@ -4120,7 +4112,7 @@ impl LltApp {
         ctx.set_zoom_factor(scale);
     }
 
-    /// 「外观」小节：界面缩放（字号、按钮、间距一起变）与表格行高（只动行距）。
+    /// 「外观」小节：深浅色、界面缩放（字号、按钮、间距一起变）与表格行高（只动行距）。
     fn appearance_settings_ui(&mut self, ui: &mut Ui) {
         ui.label(
             RichText::new("外观")
@@ -4129,38 +4121,6 @@ impl LltApp {
         );
         ui.add_space(theme::GAP_XS);
         let label_width = theme::SETTING_LABEL_WIDTH_WIDE;
-        let scale = (self.ui_scale * 100.0).round() as u16;
-        if let Some(percent) = percent_setting_row(ui, "界面缩放", label_width, scale, 80, 160)
-        {
-            self.set_ui_scale(ui.ctx(), f32::from(percent) / 100.0);
-        }
-        ui.label(meta("字号、按钮和间距一起缩放；Ctrl + / Ctrl - / Ctrl 0 也能调。").weak());
-        if let Some(percent) = percent_setting_row(
-            ui,
-            "表格行高（相对）",
-            label_width,
-            self.row_percent,
-            90,
-            180,
-        ) {
-            self.set_row_percent(percent);
-        }
-    }
-
-    /// 设置表格行高百分比（90–180）；行高下一帧直接跟上，不用等 egui 应用什么。
-    fn set_row_percent(&mut self, percent: u16) {
-        theme::set_row_percent(percent);
-        self.row_percent = theme::row_percent();
-    }
-
-    fn query_settings_ui(&mut self, ui: &mut Ui) {
-        ui.label(
-            RichText::new("查询")
-                .size(theme::FONT_SECTION)
-                .family(fonts::bold_family()),
-        );
-        ui.add_space(theme::GAP_XS);
-        let label_width = theme::SETTING_LABEL_WIDTH;
         ui.horizontal(|ui| {
             setting_label_cell(ui, "深浅色", label_width);
             for (choice, label) in [
@@ -4183,14 +4143,28 @@ impl LltApp {
             }
         });
         ui.add_space(theme::GAP_XS);
-        ui.horizontal(|ui| {
-            setting_label_cell(ui, "模糊查询", label_width);
-            ui.checkbox(&mut self.od_fuzzy, setting_label("站站"))
-                .on_hover_text("出发 / 到达按城市或同城组匹配，包含同城所有车站");
-            ui.add_space(theme::GAP_S);
-            ui.checkbox(&mut self.station_fuzzy, setting_label("车站"))
-                .on_hover_text("按站名所在城市/同城组匹配，包含同城所有车站");
-        });
+        let scale = (self.ui_scale * 100.0).round() as u16;
+        if let Some(percent) = percent_setting_row(ui, "界面缩放", label_width, scale, 80, 160)
+        {
+            self.set_ui_scale(ui.ctx(), f32::from(percent) / 100.0);
+        }
+        ui.label(meta("字号、按钮和间距一起缩放；Ctrl + / Ctrl - / Ctrl 0 也能调。").weak());
+        if let Some(percent) = percent_setting_row(
+            ui,
+            "表格行高（相对）",
+            label_width,
+            self.row_percent,
+            90,
+            180,
+        ) {
+            self.set_row_percent(percent);
+        }
+    }
+
+    /// 设置表格行高百分比（90–180）；行高下一帧直接跟上，不用等 egui 应用什么。
+    fn set_row_percent(&mut self, percent: u16) {
+        theme::set_row_percent(percent);
+        self.row_percent = theme::row_percent();
     }
 
     /// 数据页的副作用：替换库文件前放开连接，完成后重开并重跑查询。
