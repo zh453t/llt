@@ -269,7 +269,7 @@ pub struct LltApp {
     od_to: String,
     /// 模糊搜索：出发/到达都按同城组匹配。
     od_fuzzy: bool,
-    /// 站站是否查 12306 在线实时票价 / 余票；失败时票价回落本地表。
+    /// 站站是否查 12306 在线实时票价 / 余票；打开后不再使用本地票价表。
     online_enabled: bool,
     /// 结果表按实际出发站/到达站筛选。
     od_filter_from: Option<String>,
@@ -2501,8 +2501,16 @@ impl LltApp {
         picked
     }
 
+    /// 在线查询关掉时，把「按票价」退回默认的出发时间排序（按钮已经隐藏）。
+    fn normalize_od_sort(&mut self) {
+        if !self.online_enabled && self.od_sort.key == SortKey::Fare {
+            self.od_sort = SortState::default();
+        }
+    }
+
     /// 站站的结果半页：筛选后的直达车次表（触摸竖屏走六列可横向滚动的版本）。
     fn od_results_ui(&mut self, ui: &mut Ui) {
+        self.normalize_od_sort();
         let filtered: Vec<&OdResult> = self
             .od_results
             .iter()
@@ -2550,8 +2558,13 @@ impl LltApp {
         // 否则光标下标是排序后的行号，却去未排序的表里取，排序后会指错车次
         // （每帧再错一次 → 选中行像跑马灯一样依次跳）。
         let row_count = running.len() + not_running.len();
-        sort_od(&mut running, self.od_sort);
-        sort_od(&mut not_running, self.od_sort);
+        sort_od_groups(
+            &mut running,
+            &mut not_running,
+            self.od_sort,
+            &self.online,
+            date,
+        );
         let cursor_row = {
             let before: Vec<&OdResult> =
                 running.iter().chain(not_running.iter()).copied().collect();
@@ -2583,7 +2596,8 @@ impl LltApp {
         if !self.bottom_bar() {
             ui.horizontal_wrapped(|ui| {
                 if row_count > 1 {
-                    sort_changed = sort_chips(ui, &mut self.od_sort, &OD_SORT_OPTIONS);
+                    sort_changed =
+                        sort_chips(ui, &mut self.od_sort, od_sort_options(self.online_enabled));
                     ui.add_space(theme::GAP_S);
                 }
                 counts_line(ui, note, running_count, row_count - running_count);
@@ -2595,8 +2609,13 @@ impl LltApp {
             ui.add_space(theme::GAP_XS);
         }
         if sort_changed {
-            sort_od(&mut running, self.od_sort);
-            sort_od(&mut not_running, self.od_sort);
+            sort_od_groups(
+                &mut running,
+                &mut not_running,
+                self.od_sort,
+                &self.online,
+                date,
+            );
             self.table_cursor.reveal = true;
         }
         let rows: Vec<&OdResult> = running.iter().chain(not_running.iter()).copied().collect();
@@ -2627,7 +2646,6 @@ impl LltApp {
         } else {
             Vec::new()
         };
-        let ticket_tomorrow = self.online.api_date().is_some_and(|api| api != date);
         let clicked = Self::od_rows_table(
             ui,
             &rows,
@@ -2638,7 +2656,6 @@ impl LltApp {
             &mut self.fare_cache,
             &online_rows,
             self.online_enabled,
-            ticket_tomorrow,
             "od_results",
             self.od_columns.as_deref(),
         );
@@ -2700,7 +2717,6 @@ impl LltApp {
         fares: &mut FareCache,
         online_rows: &[Option<&OnlineRow>],
         online_enabled: bool,
-        ticket_tomorrow: bool,
         salt: &str,
         custom: Option<&[columns::OdColumn]>,
     ) -> Option<i64> {
@@ -2733,21 +2749,13 @@ impl LltApp {
             |ui, column, index| {
                 let hit = rows[index];
                 let running = index < running_count;
-                let fare = if column.is_fare() {
+                let fare = if column.is_fare() && !online_enabled {
                     db.and_then(|db| od_fare(db, fares, hit))
                 } else {
                     None
                 };
                 let online = online_rows.get(index).copied().flatten();
-                od_cell(
-                    ui,
-                    column,
-                    hit,
-                    running,
-                    fare.as_ref(),
-                    online,
-                    ticket_tomorrow,
-                );
+                od_cell(ui, column, hit, running, fare.as_ref(), online);
             },
         )
     }
@@ -3707,7 +3715,8 @@ impl LltApp {
         // 触摸屏的排序 chips 放这里：表格上方少一行，排序又落在拇指够得到的位置。
         let sort_changed = match self.tab {
             Tab::Od if self.od_results.len() > 1 => {
-                sort_chips(ui, &mut self.od_sort, &OD_SORT_OPTIONS)
+                self.normalize_od_sort();
+                sort_chips(ui, &mut self.od_sort, od_sort_options(self.online_enabled))
             }
             Tab::Station if self.station_board.len() > 1 => {
                 sort_chips(ui, &mut self.station_sort, &STATION_SORT_OPTIONS)
@@ -3761,7 +3770,7 @@ impl LltApp {
             );
         }
         online_toggle(ui, &mut self.online_enabled, &mut self.online);
-        // 失败时只给一个「重试」，原文（「失败，已用本地表：…」）进悬停：
+        // 失败时只给一个「重试」，原文（「失败，在线数据不可用：…」）进悬停：
         // 这句话太长，摆在底栏里不是折行就是挤掉计数。
         if self.online.has_error() {
             let hover = self.online.status().unwrap_or_default();
@@ -7580,17 +7589,30 @@ fn table_specs<C: Copy>(
 
 /// 结果表的行参数：车次 / 车站 / 站站三张表的行状态是同一套，只有列与每格内容不同。
 /// 站站 / 车站的排序键（chips 与底栏共用）。
-const OD_SORT_OPTIONS: [(SortKey, &str); 4] = [
+///
+/// 「票价」只在在线查询打开时出现；基础四个键固定在前，在线键追加在末尾，
+/// 这样两套选项共用同一份数组，不会出现两处各改一半。
+const OD_SORT_OPTIONS_ALL: [(SortKey, &str); 5] = [
     (SortKey::Depart, "出发"),
     (SortKey::Arrive, "到达"),
     (SortKey::Duration, "历时"),
     (SortKey::Km, "里程"),
+    (SortKey::Fare, "票价"),
 ];
 const STATION_SORT_OPTIONS: [(SortKey, &str); 3] = [
     (SortKey::Depart, "发车"),
     (SortKey::Arrive, "到达"),
     (SortKey::Km, "里程"),
 ];
+
+/// 站站排序 chips：在线查询关着时不提供「票价」。
+fn od_sort_options(online: bool) -> &'static [(SortKey, &'static str)] {
+    if online {
+        &OD_SORT_OPTIONS_ALL
+    } else {
+        &OD_SORT_OPTIONS_ALL[..4]
+    }
+}
 
 /// 结果表可用的排序键。
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -7599,6 +7621,8 @@ enum SortKey {
     Arrive,
     Duration,
     Km,
+    /// 站站在线实时票价；只有在线查询打开时可选。
+    Fare,
 }
 
 /// 排序键 + 升/降序。
@@ -7626,16 +7650,69 @@ fn clock_minutes(text: &str) -> i64 {
 }
 
 /// 站站结果排序：开行 / 不开行两组各自排，组间顺序不变。
-fn sort_od(rows: &mut [&OdResult], sort: SortState) {
-    rows.sort_by_key(|hit| {
-        let value = match sort.key {
-            SortKey::Depart => clock_minutes(&hit.depart),
-            SortKey::Arrive => clock_minutes(&hit.arrive),
-            SortKey::Duration => hit.duration_min(),
-            SortKey::Km => hit.km(),
-        };
-        if sort.desc { -value } else { value }
+///
+/// 票价排序只看在线实时价；缺价的行排在最后（升序 / 降序都一样），这样切换方向时
+/// 不会让「没有价」的车次在表头跳来跳去。
+fn sort_od(
+    rows: &mut [&OdResult],
+    sort: SortState,
+    mut fare_of: impl FnMut(&OdResult) -> Option<i64>,
+) {
+    rows.sort_by_cached_key(|hit| {
+        let fare = (sort.key == SortKey::Fare).then(|| fare_of(hit)).flatten();
+        od_sort_key(hit, sort, fare)
     });
+}
+
+/// 站站两个分组一起排：开行 / 不开行各自排，组间顺序不变。
+fn sort_od_groups(
+    running: &mut [&OdResult],
+    not_running: &mut [&OdResult],
+    sort: SortState,
+    online: &OnlineQueries,
+    date: Date,
+) {
+    sort_od(running, sort, |hit| online_lowest_fare(online, date, hit));
+    sort_od(not_running, sort, |hit| {
+        online_lowest_fare(online, date, hit)
+    });
+}
+
+/// 单行的排序键：`(没有在线价, 方向修正后的值)`。
+///
+/// 第一个分量让缺价行稳稳排在最后；第二个分量在 `desc` 时取负。
+fn od_sort_key(hit: &OdResult, sort: SortState, fare: Option<i64>) -> (bool, i64) {
+    let (missing, value) = match sort.key {
+        SortKey::Fare => match fare {
+            Some(price) => (false, price),
+            None => (true, 0),
+        },
+        SortKey::Depart => (false, clock_minutes(&hit.depart)),
+        SortKey::Arrive => (false, clock_minutes(&hit.arrive)),
+        SortKey::Duration => (false, hit.duration_min()),
+        SortKey::Km => (false, hit.km()),
+    };
+    (missing, if sort.desc { -value } else { value })
+}
+
+/// 结果行的车次号：优先「出发站的车次」，为空时退回全程车次。
+fn od_display_code(hit: &OdResult) -> &str {
+    if hit.display_train.is_empty() {
+        &hit.code
+    } else {
+        &hit.display_train
+    }
+}
+
+/// 结果行的席别掩码，和票价列 / 余票列共用同一套口径。
+fn od_seat_mask(hit: &OdResult) -> SeatMask {
+    SeatMask::for_train(od_display_code(hit), hit.seat_mask)
+}
+
+/// 在线结果里的最低价（硬座 / 软座取低，按席别掩码过滤）。
+fn online_lowest_fare(online: &OnlineQueries, date: Date, hit: &OdResult) -> Option<i64> {
+    let row = online.row(date, hit)?;
+    FareView::Online(&row.fare, od_seat_mask(hit)).lowest()
 }
 
 /// 车站结果排序：到达 / 发车 / 里程。
@@ -7644,7 +7721,7 @@ fn sort_station(rows: &mut [&StationStop], sort: SortState) {
         let value = match sort.key {
             SortKey::Arrive => clock_minutes(&stop.arrive),
             SortKey::Km => stop.km,
-            _ => clock_minutes(&stop.depart),
+            SortKey::Depart | SortKey::Duration | SortKey::Fare => clock_minutes(&stop.depart),
         };
         if sort.desc { -value } else { value }
     });
@@ -8803,15 +8880,9 @@ fn od_cell(
     running: bool,
     fare: Option<&Fare>,
     online: Option<&OnlineRow>,
-    ticket_tomorrow: bool,
 ) {
     use columns::OdColumn as Col;
-    let code = if hit.display_train.is_empty() {
-        &hit.code
-    } else {
-        &hit.display_train
-    };
-    let mask = SeatMask::for_train(code, hit.seat_mask);
+    let mask = od_seat_mask(hit);
     let fare_view = FareView::from_parts(fare, online.map(|row| &row.fare), mask);
     let ticket = online.map(|row| &row.ticket);
     match column {
@@ -8852,15 +8923,11 @@ fn od_cell(
         Col::FareSoft => fare_value_cell(ui, fare_view, fare_view.and_then(|view| view.soft())),
         Col::FareHardSleeper => fare_sleeper_cell(ui, fare_view, true),
         Col::FareSoftSleeper => fare_sleeper_cell(ui, fare_view, false),
-        Col::Tickets => ticket_summary_cell(ui, ticket, mask, ticket_tomorrow),
-        Col::TicketHard => ticket_slot_cell(ui, ticket, FareSlot::Hard, mask, ticket_tomorrow),
-        Col::TicketSoft => ticket_slot_cell(ui, ticket, FareSlot::Soft, mask, ticket_tomorrow),
-        Col::TicketHardSleeper => {
-            ticket_slot_cell(ui, ticket, FareSlot::HardSleeper, mask, ticket_tomorrow)
-        }
-        Col::TicketSoftSleeper => {
-            ticket_slot_cell(ui, ticket, FareSlot::SoftSleeper, mask, ticket_tomorrow)
-        }
+        Col::Tickets => ticket_summary_cell(ui, ticket, mask),
+        Col::TicketHard => ticket_slot_cell(ui, ticket, FareSlot::Hard, mask),
+        Col::TicketSoft => ticket_slot_cell(ui, ticket, FareSlot::Soft, mask),
+        Col::TicketHardSleeper => ticket_slot_cell(ui, ticket, FareSlot::HardSleeper, mask),
+        Col::TicketSoftSleeper => ticket_slot_cell(ui, ticket, FareSlot::SoftSleeper, mask),
         Col::Km => right_label(ui, format!("{} km", hit.km())),
         Col::Kind => {
             ui.add(egui::Label::new(&hit.kind).truncate());
@@ -8904,12 +8971,15 @@ fn ticket_summary(ticket: Option<&OnlineTicket>, mask: SeatMask) -> TicketSummar
             continue;
         }
         for seat in slot.seats() {
-            match ticket.availability(*seat) {
-                TicketAvailability::Available | TicketAvailability::Count(_) => {
-                    return TicketSummary::Available(*seat, ticket.availability(*seat));
-                }
-                TicketAvailability::SoldOut => sold_out = true,
-                TicketAvailability::Unknown => {}
+            let av = ticket.availability(*seat);
+            if matches!(
+                av,
+                TicketAvailability::Available | TicketAvailability::Count(_)
+            ) {
+                return TicketSummary::Available(*seat, av);
+            }
+            if matches!(av, TicketAvailability::SoldOut) {
+                sold_out = true;
             }
         }
     }
@@ -8956,7 +9026,7 @@ fn ticket_for_slot(
 }
 
 /// 余票列的悬停：全部席别一次列清，价格直接写数字（不再标「实时价」）。
-fn ticket_tip(ticket: &OnlineTicket, tomorrow: bool) -> String {
+fn ticket_tip(ticket: &OnlineTicket) -> String {
     let mut lines = Vec::new();
     for seat in SeatClass::ALL {
         if ticket.count(*seat).is_none() {
@@ -8981,11 +9051,7 @@ fn ticket_tip(ticket: &OnlineTicket, tomorrow: bool) -> String {
     } else if !ticket.can_buy() {
         lines.push("当前不可购票".to_owned());
     }
-    let mut footer = "12306 余票".to_owned();
-    if tomorrow {
-        footer.push_str("（明日）");
-    }
-    lines.push(footer);
+    lines.push("12306 余票".to_owned());
     lines.join("\n")
 }
 
@@ -9000,10 +9066,10 @@ fn ticket_value_cell(ui: &mut Ui, text: String, tip: Option<String>) {
 }
 
 /// 「余票」摘要列：席别短名 + 有 / 数字，悬停看全部席别。
-fn ticket_summary_cell(ui: &mut Ui, ticket: Option<&OnlineTicket>, mask: SeatMask, tomorrow: bool) {
+fn ticket_summary_cell(ui: &mut Ui, ticket: Option<&OnlineTicket>, mask: SeatMask) {
     match ticket_summary(ticket, mask) {
         TicketSummary::Available(seat, av) => {
-            let tip = ticket.map(|ticket| ticket_tip(ticket, tomorrow));
+            let tip = ticket.map(ticket_tip);
             ticket_value_cell(
                 ui,
                 format!("{} {}", seat.short_label(), ticket_text(av)),
@@ -9011,7 +9077,7 @@ fn ticket_summary_cell(ui: &mut Ui, ticket: Option<&OnlineTicket>, mask: SeatMas
             );
         }
         TicketSummary::SoldOut => {
-            let tip = ticket.map(|ticket| ticket_tip(ticket, tomorrow));
+            let tip = ticket.map(ticket_tip);
             ticket_value_cell(ui, "无票".to_owned(), tip);
         }
         TicketSummary::Unknown => {
@@ -9026,13 +9092,7 @@ fn ticket_summary_cell(ui: &mut Ui, ticket: Option<&OnlineTicket>, mask: SeatMas
 }
 
 /// 「余票明细」四列：每格一个席别，只有短文案，悬停给全名。
-fn ticket_slot_cell(
-    ui: &mut Ui,
-    ticket: Option<&OnlineTicket>,
-    slot: FareSlot,
-    mask: SeatMask,
-    tomorrow: bool,
-) {
+fn ticket_slot_cell(ui: &mut Ui, ticket: Option<&OnlineTicket>, slot: FareSlot, mask: SeatMask) {
     let Some(ticket) = ticket else {
         ticket_value_cell(
             ui,
@@ -9042,15 +9102,10 @@ fn ticket_slot_cell(
         return;
     };
     let Some((seat, av)) = ticket_for_slot(ticket, slot, mask) else {
-        ticket_value_cell(ui, "—".to_owned(), Some(ticket_tip(ticket, tomorrow)));
+        ticket_value_cell(ui, "—".to_owned(), Some(ticket_tip(ticket)));
         return;
     };
-    let tip = format!(
-        "{}：{}{}",
-        seat.label(),
-        ticket_text(av),
-        if tomorrow { "（明日）" } else { "" }
-    );
+    let tip = format!("{}：{}", seat.label(), ticket_text(av));
     ticket_value_cell(ui, ticket_text(av), Some(tip));
 }
 
@@ -9198,7 +9253,7 @@ fn counts_width(ui: &Ui, running: usize, not_running: usize) -> f32 {
 fn online_toggle(ui: &mut Ui, enabled: &mut bool, online: &mut OnlineQueries) {
     let before = *enabled;
     ui.checkbox(enabled, meta("在线查询"))
-        .on_hover_text("查 12306 实时票价与余票；失败或没有在线价时票价回落本地表");
+        .on_hover_text("查 12306 实时票价与余票；打开后不再使用本地票价表，缺价显示 —");
     if before && !*enabled {
         online.cancel();
     }
@@ -9730,6 +9785,67 @@ mod tests {
         assert_eq!(clock_minutes("23:59"), 1439);
         // 坏数据不 panic，按 0 点处理。
         assert_eq!(clock_minutes(""), 0);
+    }
+
+    #[test]
+    fn unknown_ticket_defaults_to_dash() {
+        assert_eq!(ticket_text(TicketAvailability::Unknown), "—");
+    }
+
+    #[test]
+    fn fare_sort_keeps_missing_prices_last() {
+        let hit = OdResult {
+            train_index: 1,
+            code: "G1".to_owned(),
+            display_train: "G1".to_owned(),
+            kind: String::new(),
+            first: String::new(),
+            last: String::new(),
+            depart: "06:30".to_owned(),
+            depart_min: 390,
+            depart_day: 1,
+            from_km: 0,
+            arrive: "11:24".to_owned(),
+            arrive_min: 684,
+            arrive_day: 1,
+            to_km: 1318,
+            from_station: "北京南".to_owned(),
+            from_station_index: 1,
+            to_station: "上海虹桥".to_owned(),
+            to_station_index: 2,
+            date_from: 0,
+            date_to: 0,
+            rule_index: None,
+            seat_mask: 0xFFFF,
+        };
+        let asc = SortState {
+            key: SortKey::Fare,
+            desc: false,
+        };
+        let desc = SortState {
+            key: SortKey::Fare,
+            desc: true,
+        };
+        let priced = od_sort_key(&hit, asc, Some(5530));
+        let missing = od_sort_key(&hit, asc, None);
+        assert_eq!(priced, (false, 5530));
+        assert_eq!(missing, (true, 0));
+        // 降序只翻转价格，缺价行仍然排在最后。
+        assert_eq!(od_sort_key(&hit, desc, Some(5530)), (false, -5530));
+        assert_eq!(od_sort_key(&hit, desc, None), (true, 0));
+        assert!(missing > priced);
+        assert!(od_sort_key(&hit, desc, None) > od_sort_key(&hit, desc, Some(5530)));
+        // 「票价」只在在线查询打开时出现在 chips 里。
+        assert!(
+            !od_sort_options(false)
+                .iter()
+                .any(|(key, _)| *key == SortKey::Fare)
+        );
+        assert!(
+            od_sort_options(true)
+                .iter()
+                .any(|(key, _)| *key == SortKey::Fare)
+        );
     }
 
     #[test]

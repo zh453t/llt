@@ -1,6 +1,7 @@
 //! 站站在线查询：12306 实时票价 / 余票，以及待实现的在线站站校正。
 //!
-//! 只在用户打开「在线查询」时工作；查询失败 / 车次缺失时由界面回落本地票价表。
+//! 只在用户打开「在线查询」时工作；打开后票价和余票都只信在线结果，
+//! 查不到的席别 / 行显示 `—`，不再回落到本地票价表。
 //! 一个站对只发一次请求，worker 串行执行并留出间隔，避免打爆 12306。
 //!
 //! 数据源统一为 `lltnet::Client::left_tickets`：它返回的 `yp_info_new` 是实时
@@ -106,7 +107,7 @@ impl OnlineFare {
         }
     }
 
-    /// 四列里至少有一个价；只有商务座等附加席别时不覆盖本地表。
+    /// 四列里至少有一个价；只有商务座等附加席别时票价列显示 `—`。
     pub fn has_price(&self) -> bool {
         self.hard.is_some()
             || self.soft.is_some()
@@ -170,8 +171,6 @@ struct Entry {
 struct Job {
     generation: u64,
     key: Key,
-    /// 真正发给 12306 的日期；选「今天」时按 App 的口径查明天。
-    api_date: Date,
 }
 
 struct Msg {
@@ -190,7 +189,6 @@ pub struct OnlineQueries {
     entries: HashMap<Key, Entry>,
     requested: HashSet<Key>,
     active_date: Option<Date>,
-    active_api_date: Option<Date>,
     active_keys: Vec<Key>,
     /// 与 `active_keys` 同内容，只用于判断「站对集合没变」，不受行序影响。
     active_set: HashSet<Key>,
@@ -207,7 +205,6 @@ impl OnlineQueries {
         self.entries.clear();
         self.requested.clear();
         self.active_date = None;
-        self.active_api_date = None;
         self.active_keys.clear();
         self.active_set.clear();
         self.overflow = 0;
@@ -227,7 +224,6 @@ impl OnlineQueries {
         }
         self.requested.clear();
         self.active_date = None;
-        self.active_api_date = None;
         self.active_keys.clear();
         self.active_set.clear();
         self.overflow = 0;
@@ -332,13 +328,7 @@ impl OnlineQueries {
             self.start_worker(ctx, StationCodes::from_iter(codes));
         }
 
-        // App 在「查今天」时固定向 12306 查明天：今天的接口常常返回空。
-        let api_date = if date == lltdb::date::today() {
-            date.tomorrow().unwrap_or(date)
-        } else {
-            date
-        };
-        self.active_api_date = Some(api_date);
+        // 余票只查所选日期；今天查不到就按默认值显示，不再自动改查明天。
         let now = Instant::now();
         self.overflow = 0;
         let mut enqueued = 0;
@@ -365,7 +355,6 @@ impl OnlineQueries {
                 .send(Job {
                     generation: self.current,
                     key: key.clone(),
-                    api_date,
                 })
                 .is_ok()
             {
@@ -403,11 +392,6 @@ impl OnlineQueries {
         find(&hit.display_train).or_else(|| hit.code.split('/').find_map(|part| find(part.trim())))
     }
 
-    /// 真正发给 12306 的日期；和查询日期不同就说明在看「明日余票」。
-    pub fn api_date(&self) -> Option<Date> {
-        self.active_api_date
-    }
-
     /// 状态栏文案。开关自己已经写着「在线查询」，这里只写状态。
     pub fn status(&self) -> Option<String> {
         self.active_date?;
@@ -415,18 +399,11 @@ impl OnlineQueries {
             return Some("查询中…".to_owned());
         }
         if let Some(error) = &self.last_error {
-            return Some(format!("失败，已用本地表：{error}"));
+            return Some(format!("失败，在线数据不可用：{error}"));
         }
         self.last_success?;
         let time = jiff::ZonedDateTime::now().strftime("%H:%M").to_string();
-        let mut text = if self
-            .active_api_date
-            .is_some_and(|api| Some(api) != self.active_date)
-        {
-            format!("明日余票 · {time} 更新")
-        } else {
-            format!("{time} 更新")
-        };
+        let mut text = format!("{time} 更新");
         if self.overflow > 0 {
             text.push_str(&format!(" · {} 个站对未查询", self.overflow));
         }
@@ -455,9 +432,9 @@ impl OnlineQueries {
             }
             let client = lltnet::Client::new(config, stations);
             while let Ok(job) = job_rx.recv() {
-                let result = match client.left_tickets(&job.key.from, &job.key.to, job.api_date) {
+                let result = match client.left_tickets(&job.key.from, &job.key.to, job.key.date) {
                     // 空数组不是「成功」：多半是日期不在预售期 / 接口没给数据，
-                    // 要让界面显示失败并回落本地，而不是假装已更新。
+                    // 要让界面显示失败并把票价 / 余票留成 `—`，而不是假装已更新。
                     Ok(board) if board.trains.is_empty() => Err("在线接口没有返回车次".to_owned()),
                     Ok(board) => Ok(rows_from_board(board)),
                     Err(error) => Err(error.to_string()),
