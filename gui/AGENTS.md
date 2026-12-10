@@ -163,6 +163,15 @@
   只勾了它们时回到默认五列）、没有经由 / 交路 / 餐车，开行计划靠 `RunPlan::available = false`
   关掉；「← 上一个车次」回在线车次时用 `online_detail_cache`（12306 的结果在本地命中时就
   `cancel` 掉了）。不要再另写一套停站表。
+- **在线详情只有一个入口 `open_online_train(车次, 日期)`**（车次页兜底、站站补录行、「← 上一个
+  车次」都走它）：手上已经有时刻表（本次会话查过 / 车次页刚查过 / 上次看过）就直接换成详情页，
+  否则先占住详情位画「正在查询」，`resolve_detail_pending` 拿到结果再换页；失败留在这一档给
+  「重试在线查询」（文案与车次页的 `online_train_failed_ui` 分开：这里点的是真在跑的车次，
+  差的只是那一天的时刻表）。它用**自己**的查询器 `detail_lookup` + `sync_now`（跳过输入防抖），
+  不要和车次页的 `train_online` 共用：那个每帧按输入框 `sync`，共用一份状态会互相作废、
+  来回发请求。拿到的时刻表按（车次，日期）核对后才用（`cached_online_detail`），12306 按日期给表，
+  拿前一天的停站去画今天的车是错的。没有详情可画时详情栏也得在（`detail_open()`），
+  否则「正在查询」和失败页都没地方画。
 - **在线查询**是站站页唯一的在线开关（`OdSettings.online`，旧键 `online_fares` 仍可读，默认关）：
   `gui/src/online.rs` 用单 worker + `mpsc`，只调 `lltnet::Client::left_tickets`，按
   `(from, to, date)` 去重、缓存 60 秒，失败 30 秒后再自动重试；余票只查所选日期
@@ -174,9 +183,10 @@
   摘要一格显示「席别短名 + 有/张数」，悬停列全席别。开关桌面在排序行、触摸屏在底栏；
   worker 读 `LLT_ONLINE_BASE` 便于本地 mock，不要在 UI 线程里直接联网。
   在线查询会把「同一站对、12306 有而本地没有」的车次补成结果行（类型「在线」、里程 `—`，
-  `train_index = ONLINE_TRAIN_INDEX`；点击由 `od_results_ui` 拦截，只提示暂无停站详情，
-  不能走车次页的 `select_online_train`）；本地一条直达都没有时，用 `od_from_stations` /
-  `od_to_stations` 里查询选中的实际出发站 / 到达站直接查在线。**12306 的余票接口按城市
+  `train_index = ONLINE_TRAIN_INDEX`；点行 / 回车都用**行自己的车次号 + 站站页的查询日期**
+  开在线详情（见上面那条）——补录行下标全是 `-1`，认哪一趟只能靠 `od_pick` 回头看光标那一行）。
+  本地一条直达都没有时，用 `od_from_stations` / `od_to_stations` 里查询选中的实际出发站 /
+  到达站直接查在线。**12306 的余票接口按城市
   返回**（查北京丰台→上海松江，板里也有北京南→上海虹桥、北京→上海），同城各站共用一板：
   `OnlineQueries::sync` 用 `aliases` 把同侧各站归到组内代表站，只查一次；合成行的上下车站
   取余票行自己的 `from_station_name` / `to_station_name`，并按 `(车次, 上车站, 下车站)`

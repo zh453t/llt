@@ -115,6 +115,18 @@ impl TrainLookup {
 
     /// 每帧调一次（只在本地没命中时）：条件变了就重新排队，防抖到了就发出去。
     pub fn sync(&mut self, ctx: &egui::Context, code: &str, date: Date) {
+        self.sync_inner(ctx, code, date, true);
+    }
+
+    /// 立刻查这个条件，不等输入防抖。
+    ///
+    /// 给「点开在线详情」用：车次号是一边打字一边查的，才需要等一手；点行 / 回车
+    /// 打开一趟车是明确意图，再等 450 ms 只是让详情页多白一帧。
+    pub fn sync_now(&mut self, ctx: &egui::Context, code: &str, date: Date) {
+        self.sync_inner(ctx, code, date, false);
+    }
+
+    fn sync_inner(&mut self, ctx: &egui::Context, code: &str, date: Date, debounce: bool) {
         let key = Key::new(code, date);
         if key.code.is_empty() {
             self.cancel();
@@ -138,6 +150,11 @@ impl TrainLookup {
                 key: key.clone(),
                 since: Some(Instant::now()),
             });
+        }
+        // `sync_now` 顺带把已经在排队的这一条也提到队首：先按防抖排的队，
+        // 用户接着点了行，不该还等剩下的那几百毫秒。
+        if !debounce && let Some(pending) = &mut self.pending {
+            pending.since = None;
         }
         let due = match self.pending.as_ref().and_then(|pending| pending.since) {
             Some(since) => since.elapsed() >= DEBOUNCE,
@@ -360,5 +377,30 @@ mod tests {
         ));
         // 清空后再来一次同样的条件不能直接显示旧结果。
         assert!(lookup.result.is_none());
+    }
+
+    /// 点开在线详情不能等车次页那 450 ms 输入防抖。
+    ///
+    /// 换成测试自己的通道：能看见「发出去了没有」，也不会真起线程联网。
+    /// 先按 `sync`（还在防抖）排上，再 `sync_now`，同一条应当当场发出去。
+    #[test]
+    fn opening_a_detail_does_not_wait_for_debounce() {
+        let ctx = egui::Context::default();
+        let mut lookup = TrainLookup::default();
+        let (job_tx, job_rx) = channel::<Job>();
+        let (_msg_tx, msg_rx) = channel::<Msg>();
+        lookup.tx = Some(job_tx);
+        lookup.rx = Some(msg_rx);
+
+        lookup.sync(&ctx, "v3472", key().date);
+        assert!(job_rx.try_recv().is_err(), "防抖没到就发出去了");
+        assert!(matches!(lookup.state("V3472", key().date), State::Loading));
+
+        lookup.sync_now(&ctx, "v3472", key().date);
+        let job = job_rx.try_recv().expect("`sync_now` 应当当场发出");
+        assert_eq!(job.key, key());
+        // 已经发出去的不再重复发（详情页每帧都会 sync 一次）。
+        lookup.sync_now(&ctx, "v3472", key().date);
+        assert!(job_rx.try_recv().is_err(), "同一个条件发了两遍");
     }
 }

@@ -247,6 +247,9 @@ pub struct LltApp {
     train_results: Vec<TrainSummary>,
     /// 车次本地库没命中时，向 12306 兜底查这趟车的在线时刻表（见 `train_online`）。
     train_online: TrainLookup,
+    /// 站站补录行 / 「← 上一个车次」点开的在线详情：单独一个查询器，不和车次页那个抢
+    /// （车次页在自己那一帧按输入框 `sync`，两边共用一份状态会互相作废、来回发请求）。
+    detail_lookup: TrainLookup,
 
     station_query: String,
     /// 模糊搜索：把输入解析成同城组，匹配组内所有车站。
@@ -308,6 +311,11 @@ pub struct LltApp {
     /// 上一次打开的在线详情：「← 上一个车次」回到它时，12306 的那份结果可能已经被
     /// 取消（本地一命中就 `cancel`），所以留一份现成的。
     online_detail_cache: Option<TrainDetail>,
+    /// 正在等 12306 时刻表的在线详情：车次号 + 查询日期。
+    ///
+    /// 打开在线详情时如果手上还没有这趟车（站站补录行点进来），先落到这一档画
+    /// 「正在查询」，`resolve_detail_pending` 拿到结果才换成 `detail`。
+    detail_pending: Option<(String, Date)>,
     detail: Option<TrainDetail>,
     extras: TrainExtras,
     /// 经由列表是否只看车站（记住用户选择，切换车次时不重置）。
@@ -425,6 +433,7 @@ impl LltApp {
             train_query: settings.train.query.clone(),
             train_results: Vec::new(),
             train_online: TrainLookup::default(),
+            detail_lookup: TrainLookup::default(),
             station_query: settings.station.query.clone(),
             station_fuzzy: settings.station.fuzzy,
             od_columns: settings
@@ -475,6 +484,7 @@ impl LltApp {
             table_cursor: TableCursor::default(),
             detail_online: false,
             online_detail_cache: None,
+            detail_pending: None,
             fare_cache: FareCache::default(),
             online: OnlineQueries::default(),
             od_sort: SortState::default(),
@@ -544,6 +554,7 @@ impl LltApp {
         self.fare_cache.clear();
         self.online.reset();
         self.train_online.reset();
+        self.detail_lookup.reset();
         self.db_suspended = false;
         self.data_version = None;
         self.db_error = None;
@@ -1088,14 +1099,16 @@ impl LltApp {
 
     fn select_train(&mut self, index: i64) {
         // 负数下标是在线详情（本地库没这趟车）：它没有可查的 `train_index`，
-        // 数据来自 12306。
+        // 数据来自 12306。「← 上一个车次」退回来时车次号在 `online_detail_cache` 里。
         if index == ONLINE_TRAIN_INDEX {
-            self.select_online_train();
+            self.reopen_online_detail();
             return;
         }
         // 换车次时把日历拨回查询日期那一月；已经打开的经由 / 开行计划不关，
         // 内容跟着新选中的车次走（详情与 extras 在本函数末尾整体替换）。
         self.plan_month = 0;
+        // 换到本地车次以后，上一帧还在等的在线详情不能再顶掉它。
+        self.detail_pending = None;
         if let Some(detail) = &self.detail {
             if detail.summary.index == index {
                 self.selected = Some(index);
@@ -1147,13 +1160,75 @@ impl LltApp {
     fn select_online_train(&mut self) {
         let code = normalize_code(&self.train_query);
         let date = self.dates.train;
-        // 先用当前查询的在线结果；`← 上一个车次` 回到在线车次时那份结果可能已经被
-        // 取消（本地一命中就 `cancel`），退回到上次存下的详情。
-        let detail = match self.train_online.state(&code, date) {
-            OnlineTrainState::Ready(timetable) => Some(online_detail(&code, date, timetable)),
-            _ => self.online_detail_cache.clone(),
+        self.open_online_train(&code, date);
+    }
+
+    /// 「← 上一个车次」回到在线车次：车次页的那份结果可能已经被取消
+    /// （本地一命中就 `cancel`），用上次存下的详情与它自己的日期重开一遍：
+    /// 现成的时刻表直接画，没存过就退回到「正在查询」那一档（见 `open_online_train`）。
+    fn reopen_online_detail(&mut self) {
+        let Some((code, date)) = self
+            .online_detail_cache
+            .as_ref()
+            .map(|detail| (detail.summary.code.clone(), detail.summary.date_from))
+        else {
+            return;
         };
-        let Some(detail) = detail else { return };
+        // `date_from` 是 `YYYYMMDD`，换回 `Date` 好去比查询条件。
+        let Some(date) = ymd_to_date(date) else {
+            return;
+        };
+        self.open_online_train(&code, date);
+    }
+
+    /// 打开某趟车、某一天的在线详情（车次页兜底、站站补录行、「← 上一个车次」共用）。
+    ///
+    /// 手上已经有时刻表（本次会话查过 / 车次页刚查过 / 上次看过）就直接换成详情页，
+    /// 否则先按「正在查询」占住详情位，`resolve_detail_pending` 拿到结果再换页。
+    fn open_online_train(&mut self, code: &str, date: Date) {
+        let code = normalize_code(code).to_owned();
+        if code.is_empty() {
+            return;
+        }
+        if let Some(detail) = cached_online_detail(
+            &self.detail_lookup,
+            &self.train_online,
+            self.online_detail_cache.as_ref(),
+            &code,
+            date,
+        ) {
+            self.show_online_detail(detail);
+            return;
+        }
+        // 已经在等这一趟：别重置进度，也别把刚出来的失败信息清掉（重试由详情里的按钮给）。
+        if self
+            .detail_pending
+            .as_ref()
+            .is_some_and(|pending| pending.0.eq_ignore_ascii_case(&code) && pending.1 == date)
+        {
+            self.selected = Some(ONLINE_TRAIN_INDEX);
+            return;
+        }
+        if let Some(current) = &self.detail {
+            self.train_back = Some((current.summary.index, current.summary.code.clone()));
+        }
+        // 新页面从头开始（`detail_gen` 换了，详情里的滚动区不继承位置）。
+        self.detail_gen = self.detail_gen.wrapping_add(1);
+        self.error = None;
+        self.detail = None;
+        self.detail_online = false;
+        self.detail_pending = Some((code, date));
+        self.selected = Some(ONLINE_TRAIN_INDEX);
+        // 在线数据没有这些支线：已打开的面板没有内容可替换，只能收起。
+        self.extras = TrainExtras::default();
+        self.via_page_open = false;
+        self.via_page_size = None;
+        self.via_side_open = false;
+        self.plan_page_open = false;
+    }
+
+    /// 把一份在线时刻表换成详情页（`online_detail` 造出来的 `TrainDetail`）。
+    fn show_online_detail(&mut self, detail: TrainDetail) {
         // 同一趟车再看一次：不动滚动位置，也不改「上一个车次」。
         if self.detail_online
             && self.detail.as_ref().is_some_and(|current| {
@@ -1162,6 +1237,7 @@ impl LltApp {
             })
         {
             self.selected = Some(ONLINE_TRAIN_INDEX);
+            self.detail_pending = None;
             return;
         }
         if let Some(current) = &self.detail {
@@ -1173,6 +1249,7 @@ impl LltApp {
         self.online_detail_cache = Some(detail.clone());
         self.detail = Some(detail);
         self.detail_online = true;
+        self.detail_pending = None;
         self.selected = Some(ONLINE_TRAIN_INDEX);
         // 在线数据没有这些支线：已打开的面板没有内容可替换，只能收起。
         self.extras = TrainExtras::default();
@@ -1180,6 +1257,23 @@ impl LltApp {
         self.via_page_size = None;
         self.via_side_open = false;
         self.plan_page_open = false;
+    }
+
+    /// 在等的在线详情拿到时刻表了没有：拿到了就换成详情页（每帧 `poll` 之后调）。
+    fn resolve_detail_pending(&mut self) {
+        let Some((code, date)) = self.detail_pending.clone() else {
+            return;
+        };
+        let detail = match self.detail_lookup.state(&code, date) {
+            OnlineTrainState::Ready(timetable) => online_detail(&code, date, timetable),
+            _ => return,
+        };
+        self.show_online_detail(detail);
+    }
+
+    /// 详情栏要不要占位：本地详情、在线详情，或正在等 12306 的那一档。
+    fn detail_open(&self) -> bool {
+        self.detail.is_some() || self.detail_pending.is_some()
     }
 
     /// 切标签页：更新当前页、键盘光标与输入框焦点（点击标签页和 ←/→ 共用）。
@@ -1209,6 +1303,7 @@ impl LltApp {
         self.selected = None;
         self.detail = None;
         self.detail_online = false;
+        self.detail_pending = None;
         self.extras = TrainExtras::default();
         self.via_page_open = false;
         self.via_page_size = None;
@@ -2527,7 +2622,8 @@ impl LltApp {
     /// 同一趟车复制到每个站对上，还会给它安上并不经停的站名。
     ///
     /// 只新增在线独有车次；两边都有的车次仍保留本地行，不用在线行覆盖。
-    /// 合成行的 `train_index = ONLINE_TRAIN_INDEX`，点击时不会误开本地详情。
+    /// 合成行的 `train_index = ONLINE_TRAIN_INDEX`：本地没有这趟车，点击时用行自己的
+    /// 车次号开在线详情（见 `od_pick` / `open_online_train`），不能当本地下标用。
     fn od_online_rows(
         online: &OnlineQueries,
         date: Date,
@@ -2786,12 +2882,12 @@ impl LltApp {
             "od_results",
             self.od_columns.as_deref(),
         );
-        if let Some(index) = clicked {
-            if index == ONLINE_TRAIN_INDEX {
-                // 在线补录车次只有站站结果，没有本地 train_index / 停站详情。
-                self.error = Some("该车次来自 12306 在线补录，暂无本地停站详情。".to_owned());
-            } else {
-                self.select_train(index);
+        if let Some(pick) = od_pick(clicked, self.table_cursor.row, &rows) {
+            match pick {
+                // 在线补录行只有站站结果，没有本地 `train_index`：用行自己的车次号
+                // 与站站页的查询日期去问 12306（停站表进详情，和车次页一样）。
+                OdPick::Online(code) => self.open_online_train(&code, date),
+                OdPick::Local(index) => self.select_train(index),
             }
         }
     }
@@ -2892,12 +2988,79 @@ impl LltApp {
         )
     }
 
+    /// 还没拿到时刻表时的那一档：抬头的车次 / 日期 / 关闭，下面一行「正在查询」，
+    /// 失败时给原因与重试。拿到时刻表后由 `resolve_detail_pending` 换成正常详情页。
+    ///
+    /// 站站页点进来时用的是行自己的车次号 + 站站页的查询日期（不是车次页输入框里那趟）。
+    fn pending_detail_ui(&mut self, ui: &mut Ui, close_label: &str) {
+        let Some((code, date)) = self.detail_pending.clone() else {
+            ui.label("未选择车次");
+            return;
+        };
+        let mut close = false;
+        let mut back = None;
+        let previous = self.train_back.clone();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().interact_size.y = theme::header_height();
+            ui.label(bold(&code).size(theme::FONT_CODE));
+            ui.add_space(theme::GAP_S);
+            ui.label(meta(format!(
+                "在线时刻表 · {} 开行（12306）",
+                date_ymd(ymd(date))
+            )));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add(egui::Button::new(meta(close_label))).clicked() {
+                    close = true;
+                }
+                // 和详情抬头一样给一条「← G105」：换车次时能退回去。
+                if let Some((index, previous)) = &previous {
+                    let text = RichText::new(format!("← {previous}"))
+                        .size(theme::FONT_META)
+                        .color(ui.visuals().hyperlink_color);
+                    if ui
+                        .add(egui::Link::new(text))
+                        .on_hover_text(format!("回到上一个车次 {previous}"))
+                        .clicked()
+                    {
+                        back = Some(*index);
+                    }
+                }
+            });
+        });
+        ui.add_space(theme::GAP_S);
+        // 点了行 / 回车就是明确要看这趟车：跳过车次页那 450 ms 的输入防抖。
+        let lookup = &mut self.detail_lookup;
+        lookup.sync_now(ui.ctx(), &code, date);
+        match lookup.state(&code, date) {
+            OnlineTrainState::Failed(error) => {
+                let error = error.to_owned();
+                online_detail_failed_ui(ui, &code, &error, || lookup.retry());
+            }
+            _ => {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().size(theme::FONT_META));
+                    ui.add_space(theme::GAP_S);
+                    ui.label(meta(format!("正在向 12306 查询 {code} 的停站…")));
+                });
+                // 请求在途：界面空闲时不会自己重绘，催一帧等结果。
+                ui.ctx().request_repaint_after(Duration::from_millis(200));
+            }
+        }
+        if close {
+            self.close_detail();
+        }
+        if let Some(index) = back {
+            self.select_train(index);
+        }
+    }
+
     /// `compact` 为真时（窗口窄、详情在底部），改为左右分栏：
     /// 左边是车次信息，右边是停站表；经由不再内嵌，而是在停站表下方
     /// 放一个入口，点开后用独立页面显示。更窄时改为上下排列。
     fn detail_ui(&mut self, ui: &mut Ui, compact: bool, close_label: &str) {
         let Some(detail) = &self.detail else {
-            ui.label("未选择车次");
+            // 还没拿到时刻表（站站补录行刚点进来）：先画「正在查询」那一档。
+            self.pending_detail_ui(ui, close_label);
             return;
         };
 
@@ -3523,6 +3686,9 @@ impl eframe::App for LltApp {
         self.poll_data(ui.ctx());
         self.online.poll();
         self.train_online.poll();
+        self.detail_lookup.poll();
+        // 在等的在线详情到了就换页：要赶在本帧画详情之前换。
+        self.resolve_detail_pending();
         self.sync_zoom(ui.ctx());
         self.persist(ui.ctx());
         self.sync_system_bars(ui.ctx());
@@ -3643,7 +3809,7 @@ impl LltApp {
         // 触摸窄屏（手机）不建底部面板：列表和面板各分一半后谁都看不清，
         // 改成「整车次一页」——详情直接 replace 掉列表，而不是叠一个会自己长高的模态。
         // 触摸宽屏（平板横屏）右栏够用，仍保留列表与详情并排。
-        let touch_page = self.detail.is_some()
+        let touch_page = self.detail_open()
             && self.platform.pointer == theme::Pointer::Touch
             && ui.available_width() < WIDE_MIN_WIDTH;
 
@@ -3651,7 +3817,7 @@ impl LltApp {
         let landscape = self.bottom_bar()
             && ui.available_height() < theme::LANDSCAPE_MAX_HEIGHT
             && ui.available_width() >= theme::LANDSCAPE_MIN_WIDTH
-            && self.detail.is_none();
+            && !self.detail_open();
         // 手机上看整页详情时也不画头部：那一页自己有车次抬头和「返回」，
         // 上面再顶一条「页名 + 查询词」同样是白占一行（竖屏横屏都一样）。
         self.header_visible = !landscape && !touch_page;
@@ -3663,7 +3829,7 @@ impl LltApp {
         // 右侧的详情栏与经由分栏是**临时**面板：它们占掉的宽度要还给结果表，
         // 否则每开一次详情，表格就要重新挑列、重新分配列宽。先清零，铺完面板再记。
         let mut side_panels = 0.0;
-        if self.detail.is_some() && !touch_page {
+        if self.detail_open() && !touch_page {
             let available = ui.available_width();
             if available >= WIDE_MIN_WIDTH {
                 // 宽屏经由分栏：点详情入口条上的「经由」后从右侧再分出一块
@@ -4081,7 +4247,7 @@ impl LltApp {
             self.via_side_open = false;
         } else if self.via_page_open {
             self.via_page_open = false;
-        } else if self.detail.is_some() && !self.back_undoes_jump() {
+        } else if self.detail_open() && !self.back_undoes_jump() {
             self.close_detail();
         } else if self.tab == Tab::Station && self.return_point.is_some() {
             // 车站页左上角顶着「← 站站 / 车次」（从车次详情点站名跳过来的）。
@@ -4125,7 +4291,7 @@ impl LltApp {
             Some(EscapeTarget::ViaPage)
         } else if self.via_side_open {
             Some(EscapeTarget::ViaSide)
-        } else if self.detail.is_some() {
+        } else if self.detail_open() {
             Some(EscapeTarget::Detail)
         } else {
             None
@@ -5461,6 +5627,69 @@ fn online_train_failed_ui(ui: &mut Ui, error: &str, retry: impl FnOnce()) {
     ui.add_space(theme::GAP_S);
     ui.vertical_centered(|ui| {
         ui.label(meta(format!("12306：{error}")));
+        ui.add_space(theme::GAP_XS);
+        if ui
+            .add(egui::Button::new(meta("重试在线查询")))
+            .on_hover_text("同一车次、同一日期再问一次 12306")
+            .clicked()
+        {
+            retry();
+        }
+    });
+}
+
+/// `YYYYMMDD` → 日期；位数 / 月日不合法时 `None`。
+///
+/// 在线详情缓存里只有 `TrainSummary.date_from`（`YYYYMMDD`），回到这趟车时要换回
+/// `Date` 才能和 `TrainLookup` 的查询条件对上。
+fn ymd_to_date(value: i64) -> Option<Date> {
+    Date::new(
+        (value / 10_000) as i16,
+        ((value / 100) % 100) as i8,
+        (value % 100) as i8,
+    )
+    .ok()
+}
+
+/// 手上有没有这趟车、这一天的在线时刻表（详情用的那份）。
+///
+/// 三个来源按新旧排序：本次会话为在线详情查过的（`detail_lookup`）、车次页兜底刚查过的
+/// （`train_online`）、上一次看过的详情（`cache`：12306 的结果在本地命中时就被
+/// `cancel` 掉了，得靠这份现成的）。
+///
+/// 日期也要对上：12306 的时刻表是按日期查的，拿前一天的停站去画今天的车是错的。
+fn cached_online_detail(
+    detail_lookup: &TrainLookup,
+    train_lookup: &TrainLookup,
+    cache: Option<&TrainDetail>,
+    code: &str,
+    date: Date,
+) -> Option<TrainDetail> {
+    for lookup in [detail_lookup, train_lookup] {
+        if let OnlineTrainState::Ready(timetable) = lookup.state(code, date) {
+            return Some(online_detail(code, date, timetable));
+        }
+    }
+    cache
+        .filter(|detail| {
+            detail.summary.code.eq_ignore_ascii_case(code) && detail.summary.date_from == ymd(date)
+        })
+        .cloned()
+}
+
+/// 在线详情没拿到时刻表：原因 + 重试。
+///
+/// 和车次页的 `online_train_failed_ui` 分开写：那边是「本地库没收录、12306 也没有」，
+/// 这边点的是站站表里真实在跑的车次，差的只是**那一天**的时刻表（12306 按日期给）。
+fn online_detail_failed_ui(ui: &mut Ui, code: &str, error: &str, retry: impl FnOnce()) {
+    empty_state(
+        ui,
+        "没拿到这天的在线时刻表",
+        "在线时刻表按日期给：换一个日期，或稍后再试。",
+    );
+    ui.add_space(theme::GAP_S);
+    ui.vertical_centered(|ui| {
+        ui.label(meta(format!("{code} · 12306：{error}")));
         ui.add_space(theme::GAP_XS);
         if ui
             .add(egui::Button::new(meta("重试在线查询")))
@@ -7951,7 +8180,8 @@ fn online_row_in_groups(ticket: &OnlineTicket, from_group: &[String], to_group: 
 /// 上下车站），不能用查询时输入的站对：12306 按城市返回，同一板里既有
 /// 北京南→上海虹桥，也有北京→上海、北京丰台→上海松江。
 /// 在线结果只有查询区间的发到站 / 时刻 / 历时，没有全程里程、站序和本地
-/// `train_index`；这些字段用 0 / `-1` 占位，详情点击由调用方拦截。
+/// `train_index`；这些字段用 0 / `-1` 占位，点击时用行自己的车次号开在线详情
+/// （见 [`od_pick`]）。
 fn online_od_result(ticket: &OnlineTicket, date: Date) -> Option<OdResult> {
     let code = ticket.code.trim();
     let from = ticket.from_station_name.trim();
@@ -8005,6 +8235,28 @@ fn online_od_result(ticket: &OnlineTicket, date: Date) -> Option<OdResult> {
         rule_index: None,
         seat_mask: 0xFFFF,
     })
+}
+
+/// 站站结果表点中（或键盘选中）一行之后该开哪一趟。
+enum OdPick {
+    /// 本地车次：拿 `train_index` 开本地详情。
+    Local(i64),
+    /// 在线补录行：本地库没这趟车，只能拿车次号去开在线详情。
+    Online(String),
+}
+
+/// 结果表回执（车次下标）+ 光标行 → 用户点的是哪一趟。
+///
+/// 在线补录行的下标全是 `ONLINE_TRAIN_INDEX`（`-1`），光看下标分不出是哪趟车，
+/// 只能回到光标所在行取车次号：`result_table` 点行和方向键都会把光标落到那一行。
+fn od_pick(clicked: Option<i64>, cursor_row: Option<usize>, rows: &[&OdResult]) -> Option<OdPick> {
+    let clicked = clicked?;
+    if clicked != ONLINE_TRAIN_INDEX {
+        return Some(OdPick::Local(clicked));
+    }
+    let hit = rows.get(cursor_row?)?;
+    // 光标没落在补录行上（理论上不会）就当没点，别去问一趟不相干的车。
+    (hit.train_index == ONLINE_TRAIN_INDEX).then(|| OdPick::Online(od_display_code(hit).to_owned()))
 }
 
 /// 结果行的席别掩码，和票价列 / 余票列共用同一套口径。
@@ -9212,7 +9464,7 @@ fn od_cell(
             if hit.train_index == ONLINE_TRAIN_INDEX {
                 tip.push_str(
                     "
-在线补录：本地库没有这趟车",
+在线补录：本地库没有这趟车，点行看 12306 时刻表",
                 );
             }
             train_code_cell(ui, &hit.display_train, Some(tip.as_str()));
@@ -10134,6 +10386,38 @@ mod tests {
         assert_eq!(ticket_text(TicketAvailability::Unknown), "—");
     }
 
+    /// 站站表里点在线补录行：认得出是哪一趟，且不会误开本地详情。
+    ///
+    /// 补录行的 `train_index` 全是 `-1`，只能靠光标行取车次号——取错行就会去查
+    /// 另一趟车的时刻表，而那个错误只有联网才看得出来。
+    #[test]
+    fn od_pick_reads_the_clicked_online_row() {
+        let local = online_test_hit();
+        let mut first = online_test_hit();
+        first.train_index = ONLINE_TRAIN_INDEX;
+        first.code = "G105".to_owned();
+        first.display_train = "G105".to_owned();
+        let mut second = first.clone();
+        second.code = "G532B".to_owned();
+        second.display_train = "G532B".to_owned();
+        let rows = [&local, &first, &second];
+
+        assert!(matches!(
+            od_pick(Some(7), Some(0), &rows),
+            Some(OdPick::Local(7))
+        ));
+        match od_pick(Some(ONLINE_TRAIN_INDEX), Some(2), &rows) {
+            Some(OdPick::Online(code)) => {
+                assert_eq!(code, "G532B", "要拿光标那一行的车次号");
+            }
+            _ => panic!("在线补录行应当开在线详情"),
+        }
+        // 光标不在补录行上 / 根本没有光标：宁可不做事，也别去查一趟不相干的车。
+        assert!(od_pick(Some(ONLINE_TRAIN_INDEX), Some(0), &rows).is_none());
+        assert!(od_pick(Some(ONLINE_TRAIN_INDEX), None, &rows).is_none());
+        assert!(od_pick(None, Some(1), &rows).is_none());
+    }
+
     #[test]
     fn online_row_uses_online_times_without_local_index() {
         let mut fields = vec![""; 59];
@@ -10456,6 +10740,34 @@ mod online_train_tests {
         // 站名旁的「车次变化」标记只比 `display_train`：缺了就退回查询用的车次号。
         assert_eq!(detail.stops[1].display_train, "v3472");
         assert_eq!(detail.stops[0].display_train, "V3472");
+    }
+
+    /// 手上那份在线详情只能给同一趟车、同一天：12306 的时刻表是按日期查的。
+    #[test]
+    fn cached_detail_must_match_both_train_and_date() {
+        let date = Date::new(2026, 12, 10).unwrap();
+        let detail = online_detail("V3472", date, &timetable());
+        let fresh = TrainLookup::default();
+        // 车次页查过、后来本地命中被 `cancel` 掉的那份：还能拿来直接开详情。
+        assert!(
+            cached_online_detail(&fresh, &fresh, Some(&detail), "v3472", date).is_some(),
+            "同一趟车、同一天：应当用手上那份"
+        );
+        // 换一天要重查，不能拿这天的停站冒充那天（在线结果只覆盖查询那一天）。
+        assert!(
+            cached_online_detail(
+                &fresh,
+                &fresh,
+                Some(&detail),
+                "V3472",
+                Date::new(2026, 12, 11).unwrap()
+            )
+            .is_none()
+        );
+        // 换车次同理。
+        assert!(cached_online_detail(&fresh, &fresh, Some(&detail), "V3473", date).is_none());
+        // 什么都没有（刚点开站站补录行）→ `None`，该去问 12306。
+        assert!(cached_online_detail(&fresh, &fresh, None, "V3472", date).is_none());
     }
 
     #[test]
