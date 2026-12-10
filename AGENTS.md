@@ -141,8 +141,8 @@ emulator -avd llt -no-window -gpu swiftshader_indirect -no-audio -no-snapshot
 - `docs/gui-config.md`：`llt-gui.json` 的方案、字段、写入时机与取舍。
 - `gui/README.md`：界面行为与实现细节（很长，按需查具体章节）。
 - `cli/README.md`：CLI 用法与参数。
-- `scripts/installer/README.md` / `scripts/debug/README.md` / `scripts/release/README.md`：
-  安装包、调试脚本与发版流程的清单、参数。
+- `scripts/installer/README.md` / `scripts/debug/README.md` / `scripts/release/README.md` /
+  `scripts/data/README.md`：安装包、调试脚本、发版流程与本地数据统计脚本的清单、参数。
 - `out/timetable/README.md`：本机数据说明（表结构、数据版本；不在版本库）。
 
 ## 7 脚本（`scripts/`，进版本库）
@@ -155,6 +155,8 @@ emulator -avd llt -no-window -gpu swiftshader_indirect -no-audio -no-snapshot
   版本默认读 `Cargo.toml` 的 `[workspace.package] version`，产物写 `out/installer/`。
   `.iss` 里的源目录 / 输出目录 / 数据库路径相对脚本位置解析，改动脚本层级时三个 `#define` 要同步。
 - `scripts/release/`：`release.ps1`（统一版本号 → 构建两个包 → `gh` 发 Release），流程见 §8。
+- `scripts/data/`：`update_readme_stats.py` 从 `meta.json` / SQLite 刷新
+  `out/timetable/README.md` 顶部统计块；`--check` 只检查不写，数据更新后跑一次。
 - 产物（安装包、截图）写被忽略的 `out/`；完整清单与参数见各自目录的 `README.md`。
 
 ## 8 发布新版本

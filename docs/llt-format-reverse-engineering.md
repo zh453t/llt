@@ -6,6 +6,9 @@
 （例：企业表恒为 373 条、`jlb.dat` 的 `qiye_id` 恒在 4..360；`K`/`T` 前缀到 20261205 已全部
 改写为 `V`/`N`，但文件布局不受影响）。
 
+> 当前本机库的规模以 [`out/timetable/README.md`](../out/timetable/README.md) 顶部统计块
+> 与 `out/timetable/meta.json` 为准；本报告里的条数、覆盖率是历史快照，不随数据更新重算。
+
 ## 1 结论
 
 - **不是加密**：无密钥、无 IV、无 MAC，站名/车次明文 UTF-8；匿名 HTTP 即可下载。

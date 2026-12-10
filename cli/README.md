@@ -258,16 +258,16 @@ N5    新空调特快  北京西 → 南宁      2495     3  2026-11-25 起
 
 - gid 自身**不在**成员向量里，App 查询时插到首位；本工具在 `same_city_groups`
   里用 `head_station_index` 表达 gid（城市名节点的 head 为 NULL）。
-- 有 108 对互为镜像的组（天津的 `192(滨海)` 与 `2310(天津)`，成员仅差自身），
+- 存在互为镜像的组（如天津的 `192(滨海)` 与 `2310(天津)`，成员仅差自身），
   因此一个站可能命中多个组，输出时取并集；`groups` 字段保留原始分组。
-- 658 组覆盖 1,406 / 3,331 站（42%）；组大小最大 12（天津、兰州），中位 2。
+- 同城组覆盖的站点数、组大小都随数据版本变化，具体以 `meta.json` / `same_city.csv` 为准。
 - `s.i` 里没有「成都」（站改中），但 S1 有城市名节点 `10004(成都)`，下属
   成都东 / 成都南 / 成都西 / 犀浦。用 `query station 成都` 会直接提示这些车站。
 
 经由点是否「车站」的判据是站名能否在 `s.i` 车站表里找到，也就是能否直接用于
-`llt query station <站名>`。实测 1,514 个不同经由点中 1,111 个是车站，
-其余 403 个多为线路所 / 信号所（名字以「所」结尾，共 175 个）或未收录的货运站；
-按点计 431,364 个经由点里 311,909 个是车站。所谓“非车站”就是搜不到的那种。
+`llt query station <站名>`。大部分经由点是车站，少数是线路所 / 信号所（名字多以「所」结尾）
+或未收录的货运站；具体点数随数据版本变化，以 `meta.json` / `train_routes.csv` 为准。
+所谓“非车站”就是搜不到的那种。
 
 ## `build` 流程
 
@@ -313,16 +313,16 @@ SQLite 里的附加表（Rust 与 Python 两个生成器都会写入）：
 
 | 表 | 内容 |
 |---|---|
-| `lines` / `line_stations` | `routes.dat` 的 796 条线路及其有序节点（站名、电报码、里程） |
+| `lines` / `line_stations` | `routes.dat` 的线路及其有序节点（站名、电报码、里程） |
 | `train_routes` | 车次经由展开结果，每行一个点（`train_index, seq, station, line, km, is_station, station_index`） |
 | `duties` / `duty_segments` | 交路（`jlb.dat`）：日期区间、担当企业、编组、交路串与拆段 |
 | `duty_trains` | 「交路段 ↔ 车次」映射（构建时解析），`duties_for(train_index)` 直接走索引 |
 | `dining_cars` | 餐车车厢与生效区间 |
-| `city_nodes` | `sn.dat` S1：城市名虚拟节点（73 条，id ≥ 10000） |
-| `same_city_groups` / `same_city_members` | `sn.dat` S2：同城组（658 组）与成员（1,026 条） |
-| `tele_aliases` | `sn.dat` S3：站名-电报码别名（364 条） |
-| `price_rates` | `PriceQuery.OooO0O0`：普通票价表 113 档 × 20 列（单位「角」） |
-| `price_pairs` / `price_items` | `p*` / `pk*` / `rwp` / `dwp`：338 个特殊计价站对与价目（`kind` / `item` / `seq` 保持原始顺序） |
+| `city_nodes` | `sn.dat` S1：城市名虚拟节点（id ≥ 10000） |
+| `same_city_groups` / `same_city_members` | `sn.dat` S2：同城组与成员 |
+| `tele_aliases` | `sn.dat` S3：站名-电报码别名 |
+| `price_rates` | `PriceQuery.OooO0O0`：普通票价表（单位「角」） |
+| `price_pairs` / `price_items` | `p*` / `pk*` / `rwp` / `dwp`：特殊计价站对与价目（`kind` / `item` / `seq` 保持原始顺序） |
 
 `stops` 的 `display_train` / `platform` / `is_turn` 分别来自 `xw.dat` / `plat.dat` / `extra.dat` S4；
 `extra.dat` 的复兴号三色与市域列车按项目决定不落库。
@@ -366,7 +366,7 @@ CSV 与 Python 版的 BOM / 行尾 / 引号规则、列集合相同。
 
 ## 数据版本与时间
 
-数据包里唯一的时间信息是 8 字节的 `ver.txt`（`YYYYMMDD`，无换行，例如 `20261108`），
+数据包里唯一的时间信息是 8 字节的 `ver.txt`（`YYYYMMDD`，无换行，例如 `20261212`），
 官方用它作为数据版本；各分片的 zip 时间戳只是打包时文件的 mtime（`ime.dat` 甚至还是 2009 年），
 不可靠。服务器另外会返回 HTTP `Last-Modified` / `ETag`，那是数据包的**发布**时间。
 
@@ -374,7 +374,7 @@ CSV 与 Python 版的 BOM / 行尾 / 引号规则、列集合相同。
 
 | 位置 | 内容 |
 |---|---|
-| `PRAGMA user_version` | 数据版本整数，如 `20261108`（`ver.txt` 缺失时为 0） |
+| `PRAGMA user_version` | 数据版本整数，如 `20261212`（`ver.txt` 缺失时为 0） |
 | `PRAGMA application_id` | `0x4C4C5401`（`LLT` + 格式版本），用于识别本工具生成的库 |
 | `meta` 表 | 见下表 |
 
@@ -383,27 +383,27 @@ CSV 与 Python 版的 BOM / 行尾 / 引号规则、列集合相同。
 | key | 含义 |
 |---|---|
 | `schema_version` | 表结构版本（当前 8） |
-| `generator` | 生成工具，如 `llt 0.1.0` |
-| `data_version` / `data_date` | `ver.txt` 原文 / `2026-11-08` |
+| `generator` | 生成工具，如 `llt 0.3.0` |
+| `data_version` / `data_date` | `ver.txt` 原文 / `2026-12-12` |
 | `built_at` | 本库生成时间（UTC，RFC3339，精确到秒） |
 | `source` | 下载地址，或 `-i` 的输入路径 |
 | `source_last_modified` / `etag` | 仅下载时存在，来自 HTTP 响应头 |
 | `archive_bytes` | 数据包字节数 |
 | `station_count` / `train_count` / `stop_count` | 行数，便于快速校验 |
-| `platform_record_count` | `plat.dat` 的记录数（97,394） |
-| `train_change_count` | 有分段的车次数（`xw.dat`，4,562） |
-| `turn_train_count` / `turn_station_count` | 调向车次 / 调向站条数（`extra.dat`，1,061 / 1,196） |
+| `platform_record_count` | `plat.dat` 的记录数 |
+| `train_change_count` | 有分段的车次数（`xw.dat`） |
+| `turn_train_count` / `turn_station_count` | 调向车次 / 调向站条数（`extra.dat`） |
 | `turn_unmatched_count` | 调向站里没能对上停站的条数（正常 0） |
-| `price_pair_count` / `price_record_count` | 票价去重站对数（338）/ 记录数（443） |
+| `price_pair_count` / `price_record_count` | 票价去重站对数 / 记录数 |
 
 ```sql
-PRAGMA user_version;                               -- 20261108
-SELECT value FROM meta WHERE key = 'data_version';  -- 20261108
-SELECT value FROM meta WHERE key = 'built_at';      -- 2026-10-31T13:15:07Z
+PRAGMA user_version;                               -- 20261212
+SELECT value FROM meta WHERE key = 'data_version';  -- 20261212
+SELECT value FROM meta WHERE key = 'built_at';      -- 2026-12-10T06:09:57Z
 ```
 
 注意 `trains.date_from` / `date_to` 是车次的**开行区间**，不是数据更新日期。
-Python 版 `decode_llt.py` 也会写 `meta`；对比两个库时可按 `generator`（`llt 0.1.0` / `llt py`）区分来源。
+Python 版 `decode_llt.py` 也会写 `meta`；对比两个库时可按 `generator`（`llt 0.3.0` / `llt py`）区分来源。
 
 ## 构建与测试
 

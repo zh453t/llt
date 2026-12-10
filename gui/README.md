@@ -268,8 +268,9 @@ Bold 的子集（919 KB，OFL-1.1），标题/表头/车次号的粗体才有字
 
 ## 数据
 
-表结构见 [`../out/timetable/README.md`](../out/timetable/README.md)。当前数据版本
-20261108：14,889 趟车、3,331 个车站、141,910 条停站。
+表结构见 [`../out/timetable/README.md`](../out/timetable/README.md)。当前数据规模以
+`out/timetable/meta.json` 与 `llt build` 的输出为准；这里只描述表结构与查询口径，
+不写死会随数据版本变化的行数。
 
 GUI 读 `trains`、`stops`、`stations` 三张主表；交路 / 车型 / 餐车 / 经由来自
 `duties`、`duty_segments`、`duty_trains`、`dining_cars`、`train_routes` 等附加表
