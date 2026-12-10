@@ -1,4 +1,4 @@
-# lltnet — 在线票价 / 余票查询
+# lltnet — 在线票价 / 余票 / 列车状态查询
 
 独立于 GUI 与数据管线的在线查询层，供 `llt-gui` 与 `llt`（CLI）共用。
 
@@ -11,6 +11,8 @@
   查询路径（`queryG` / `queryZ` / …）每次从 `leftTicket/init` 页面现取，
   并带上 init 响应里的 Cookie；`data.map` 顺带补全上 / 下车站名。
 - `yp_info_new` 的参考价解析（单位「角」，与本地票价表口径一致）。
+- `index12306/queryTrainStatus`：按日期 + 发到站 + 车次查列车状态，区分
+  「列车正常开行」「列车运输组织调整，本日不开行」「未查到该车次」。
 - 响应解析为 `PriceBoard` / `OnlineTrain` 与 `TicketBoard` / `OnlineTicket`。
 - 席别代码 / 价格字段名 / 站站四列映射（`SeatClass`）。
 - 站名 → 电报码的内存表，以及 12306 `station_name.js` 解析。
@@ -21,7 +23,6 @@
 - 详细票价 `leftTicket/queryTicketPrice`。
 - 登录态、候补 / 下单流程。
 - 车站表在线拉取、持久化缓存、请求去重。
-- GUI / CLI 接线（下一步）。
 
 ## 用法
 

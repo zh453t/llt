@@ -1,9 +1,9 @@
-//! HTTP 细节：组装 `ureq` Agent、公共请求头、GET 文本响应。
+//! HTTP 细节：组装 `ureq` Agent、公共请求头、GET / POST 文本响应。
 
 use crate::Config;
 use crate::error::{Error, Result};
 
-/// 一次 GET 的结果：状态码、响应体、`Set-Cookie` 原始值。
+/// 一次请求的结果：状态码、响应体、`Set-Cookie` 原始值。
 pub(crate) struct Fetched {
     pub(crate) status: u16,
     pub(crate) body: String,
@@ -45,10 +45,6 @@ pub(crate) fn get_with(
         .header("Referer", referer)
         .header("Origin", "https://kyfw.12306.cn")
         .header("X-Requested-With", "XMLHttpRequest")
-        .header(
-            "Content-Type",
-            "application/x-www-form-urlencoded; charset=UTF-8",
-        )
         .header("Cache-Control", "no-cache")
         .header("Pragma", "no-cache");
     for (key, value) in headers {
@@ -57,9 +53,32 @@ pub(crate) fn get_with(
     for (key, value) in params {
         request = request.query(*key, *value);
     }
-    let mut response = request
-        .call()
-        .map_err(|error| Error::Http(error.to_string()))?;
+    finish(request.call())
+}
+
+/// 发一个 `application/x-www-form-urlencoded` POST，并保留 `Set-Cookie`。
+pub(crate) fn post_form(
+    agent: &ureq::Agent,
+    url: &str,
+    params: &[(&str, &str)],
+    referer: &str,
+    origin: &str,
+) -> Result<Fetched> {
+    let request = agent
+        .post(url)
+        .header("Accept", "*/*")
+        .header("Referer", referer)
+        .header("Origin", origin)
+        .header("X-Requested-With", "XMLHttpRequest")
+        .header("Cache-Control", "no-cache")
+        .header("Pragma", "no-cache");
+    finish(request.send_form(params.iter().copied()))
+}
+
+fn finish(
+    response: std::result::Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+) -> Result<Fetched> {
+    let mut response = response.map_err(|error| Error::Http(error.to_string()))?;
     let status = response.status().as_u16();
     let set_cookies = response
         .headers()

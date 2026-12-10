@@ -27,6 +27,7 @@
 //! |---|---|
 //! | [`fare`] | 公开票价接口的响应模型、纯解析函数 |
 //! | [`ticket`] | 余票接口的响应模型、`yp_info_new` 价格解析 |
+//! | [`status`] | 列车状态（正常开行 / 本日不开行）的响应模型 |
 //! | [`train`] | 车次搜索 / 在线时刻表的响应模型、纯解析函数 |
 //! | [`seat`] | 席别代码 → 站站表四列的映射 |
 //! | [`station`] | 站名 → 电报码（内存表 / `station_name.js`） |
@@ -42,6 +43,7 @@ pub mod fare;
 mod http;
 pub mod seat;
 pub mod station;
+pub mod status;
 pub mod ticket;
 pub mod train;
 
@@ -54,6 +56,7 @@ pub use error::{Error, Result};
 pub use fare::{OnlineTrain, PriceBoard, format_tenths, parse_public_prices, parse_tenths};
 pub use seat::{FareSlot, SeatClass};
 pub use station::{StationCodes, parse_station_js};
+pub use status::{TrainStatus, parse_train_status};
 pub use ticket::{
     OnlineTicket, TicketAvailability, TicketBoard, parse_left_ticket_path, parse_left_tickets,
     parse_yp_info_new,
@@ -75,6 +78,8 @@ pub struct Config {
     pub purpose_codes: String,
     /// 车次搜索接口的完整 URL（在 `search.12306.cn` 上，和 `base_url` 不同域）。
     pub train_search_url: String,
+    /// 列车状态接口的完整 URL（在 `www.12306.cn` 上，和 `base_url` 不同域）。
+    pub train_status_url: String,
     /// 网络失败 / 非 200 时的额外重试次数。
     pub retries: u32,
 }
@@ -87,6 +92,8 @@ impl Default for Config {
             timeout: Duration::from_secs(15),
             purpose_codes: "ADULT".to_owned(),
             train_search_url: "https://search.12306.cn/search/v1/train/search".to_owned(),
+            train_status_url: "https://www.12306.cn/index/otn/index12306/queryTrainStatus"
+                .to_owned(),
             retries: 1,
         }
     }
@@ -217,8 +224,60 @@ impl Client {
         parse_left_tickets(&response.body)
     }
 
-    /// 按车次号 + 日期查在线时刻表（搜索 + `queryTrainInfo` 两步）。
+    /// 查列车状态（`index12306/queryTrainStatus`）：正常开行 / 本日不开行。
     ///
+    /// 车次时刻表接口只给停站，不判断当天开不开；这个接口才返回
+    /// 「列车运输组织调整，本日不开行」和「未查到该车次」这类状态。
+    pub fn train_status(
+        &self,
+        code: &str,
+        from: &str,
+        to: &str,
+        date: Date,
+    ) -> Result<TrainStatus> {
+        let from_code = self.stations.resolve(from)?;
+        let to_code = self.stations.resolve(to)?;
+        self.train_status_by_telecode(code, from_code, to_code, date)
+    }
+
+    /// 用发到站电报码查列车状态（站名解析交给调用方）。
+    pub fn train_status_by_telecode(
+        &self,
+        code: &str,
+        from_telecode: &str,
+        to_telecode: &str,
+        date: Date,
+    ) -> Result<TrainStatus> {
+        let code = code.trim();
+        if code.is_empty() {
+            return Err(Error::Config("车次号不能为空".to_owned()));
+        }
+        if from_telecode.is_empty() || to_telecode.is_empty() {
+            return Err(Error::Config("车站电报码不能为空".to_owned()));
+        }
+        let day = format!(
+            "{:04}{:02}{:02}",
+            date.year(),
+            u8::try_from(date.month()).unwrap_or(1),
+            u8::try_from(date.day()).unwrap_or(1)
+        );
+        let url = self.config.train_status_url.clone();
+        let referer = "https://www.12306.cn/index/view/infos/train-query-status.html";
+        let body = self.post_text(
+            &url,
+            &[
+                ("trainDate", day.as_str()),
+                ("from", from_telecode),
+                ("to", to_telecode),
+                ("station_train_code", code),
+            ],
+            referer,
+            "https://www.12306.cn",
+        )?;
+        parse_train_status(&body)
+    }
+
+    /// 按车次号 + 日期查在线时刻表（搜索 + `queryTrainInfo` 两步）。    ///
     /// 车次号写错、当日不开行、网络失败都会返回错误——界面据此回落成「没有这趟车」。
     pub fn timetable(&self, code: &str, date: Date) -> Result<TrainTimetable> {
         let hit = self.search_train(code, date)?;
@@ -289,6 +348,25 @@ impl Client {
         }
         Err(last_error.unwrap_or_else(|| Error::Http("请求未执行".to_owned())))
     }
+
+    /// 带重试的表单 POST，响应体原样返回。
+    fn post_text(
+        &self,
+        url: &str,
+        params: &[(&str, &str)],
+        referer: &str,
+        origin: &str,
+    ) -> Result<String> {
+        let mut last_error = None;
+        for _ in 0..=self.config.retries {
+            match http::post_form(&self.agent, url, params, referer, origin) {
+                Ok(fetched) if (200..300).contains(&fetched.status) => return Ok(fetched.body),
+                Ok(fetched) => last_error = Some(Error::Status(fetched.status)),
+                Err(error) => last_error = Some(error),
+            }
+        }
+        Err(last_error.unwrap_or_else(|| Error::Http("请求未执行".to_owned())))
+    }
 }
 
 /// 把响应里的若干条 `Set-Cookie` 拼成一个 `Cookie` 请求头。
@@ -328,6 +406,10 @@ mod tests {
         assert_eq!(
             config.train_search_url,
             "https://search.12306.cn/search/v1/train/search"
+        );
+        assert_eq!(
+            config.train_status_url,
+            "https://www.12306.cn/index/otn/index12306/queryTrainStatus"
         );
         assert_eq!(config.purpose_codes, "ADULT");
         assert_eq!(config.retries, 1);
@@ -390,6 +472,30 @@ mod tests {
             train.count(SeatClass::Ze)
         );
         assert!(train.price_tenths(SeatClass::Ze).is_some());
+    }
+
+    #[test]
+    #[ignore = "需要访问 12306，手动运行 cargo test -p lltnet -- --ignored"]
+    fn fetches_live_train_status() {
+        let mut stations = StationCodes::default();
+        stations.insert("广州南", "IZQ");
+        stations.insert("深圳北", "IOQ");
+        stations.insert("北京南", "VNP");
+        stations.insert("上海虹桥", "AOH");
+        let client = Client::new(Config::default(), stations);
+        let date = Date::new(2026, 12, 12).unwrap();
+        assert_eq!(
+            client
+                .train_status("G6255", "广州南", "深圳北", date)
+                .unwrap(),
+            TrainStatus::NotRunning
+        );
+        assert_eq!(
+            client
+                .train_status("G1", "北京南", "上海虹桥", date)
+                .unwrap(),
+            TrainStatus::Running
+        );
     }
 
     #[test]
