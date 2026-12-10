@@ -97,7 +97,7 @@
   "ui":      { "tab": "od" },
   "train":   { "query": "G1" },
   "station": { "query": "北京", "fuzzy": false },
-  "od":      { "from": "北京", "to": "上海", "fuzzy": true, "online_fares": false },
+  "od":      { "from": "北京", "to": "上海", "fuzzy": true, "online": false },
   "detail":  { "via_stations_only": true },
   "appearance": { "scale_percent": 100, "row_percent": 100 },
   "render":  { "backend": "auto" },
@@ -122,9 +122,10 @@
 `ui.tab` 的取值就是三个标签页的 `snake_case` 名字：`od` / `train` / `station`，
 缺省或第一次启动是 `od`（站站，界面第一页）。
 
-`od.online_fares` 是站站页的「在线票价」开关，缺省 `false`（纯离线）。打开后按查询日期
-查 12306 公开接口，同一站对缓存 5 分钟；失败、无该车次或站点缺电报码时整行回落本地票价表，
-在线结果只影响显示、不写库。
+`od.online` 是站站页的「在线查询」开关，缺省 `false`（纯离线）。打开后按查询日期
+查 12306 实时票价与余票，同一站对缓存 60 秒；失败、无该车次或站点缺电报码时票价
+回落本地票价表、余票显示 `—`，在线结果只影响显示、不写库。旧配置里的 `online_fares`
+会作为 `online` 的别名读入。
 
 `appearance.scale_percent` 是界面缩放百分比（80–160，缺省 100）：通过
 `egui::Context::set_zoom_factor` 让字号、按钮与间距一起缩放，`Ctrl +` / `Ctrl -` /
@@ -150,7 +151,7 @@
   这是刻意的——宁可一次性回到默认，也不要带着半个状态运行；
 - 写盘用 `serde_json::to_vec_pretty`，UTF-8 无 BOM、LF、缩进 2、字段顺序固定（`serde` 按声明顺序），保证 diff 友好。
 
-默认值必须与现在硬编码的一致：`train.query=""`、`station.fuzzy=false`、`od.fuzzy=false`、`od.online_fares=false`、`detail.via_stations_only=true`。这样「没有配置文件」时行为和今天完全一样（默认不联网）。
+默认值必须与现在硬编码的一致：`train.query=""`、`station.fuzzy=false`、`od.fuzzy=false`、`od.online=false`、`detail.via_stations_only=true`。这样「没有配置文件」时行为和今天完全一样（默认不联网）。
 
 ---
 

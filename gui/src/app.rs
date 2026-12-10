@@ -11,14 +11,14 @@ use jiff::civil::Date;
 
 use crate::columns::ColumnGroup;
 use crate::config::Tab;
-use crate::online::{OnlineFare, OnlineFares};
+use crate::online::{OnlineFare, OnlineQueries, OnlineRow};
 use crate::train_online::{State as OnlineTrainState, TrainLookup};
 use crate::{columns, config, fonts, theme};
 use lltdb::date::{date_window, date_ymd, origin_ymd, today, weekday_cn, ymd};
 use lltdb::extras::{DiningCar, Duty, DutySegment, ViaPoint};
 use lltdb::fare::{Fare, FareQuery, yuan};
 use lltdb::{Db, OdResult, StationStop, Stop, TrainDetail, TrainSummary};
-use lltnet::{FareSlot, TrainTimetable};
+use lltnet::{FareSlot, OnlineTicket, SeatClass, TicketAvailability, TrainTimetable};
 
 const OD_RESULT_LIMIT: usize = 500;
 /// 输入/点击停止多久之后才落盘：逐键写盘既浪费，也会把半截输入写进配置。
@@ -269,8 +269,8 @@ pub struct LltApp {
     od_to: String,
     /// 模糊搜索：出发/到达都按同城组匹配。
     od_fuzzy: bool,
-    /// 站站票价是否优先查 12306；失败逐行回落本地表。
-    online_fares: bool,
+    /// 站站是否查 12306 在线实时票价 / 余票；失败时票价回落本地表。
+    online_enabled: bool,
     /// 结果表按实际出发站/到达站筛选。
     od_filter_from: Option<String>,
     od_filter_to: Option<String>,
@@ -287,8 +287,8 @@ pub struct LltApp {
     selected: Option<i64>,
     /// 站站票价缓存：只有结果表里显示到票价时才算，避免每次重查。
     fare_cache: FareCache,
-    /// 站站在线票价：后台查询 + 内存缓存。
-    online: OnlineFares,
+    /// 站站在线查询：实时票价 + 余票，后台查询 + 内存缓存。
+    online: OnlineQueries,
     /// 站站结果的排序（会话内有效；新一次查询沿用同一选择）。
     od_sort: SortState,
     /// 车站结果的排序。
@@ -455,7 +455,7 @@ impl LltApp {
             od_from: settings.od.from.clone(),
             od_to: settings.od.to.clone(),
             od_fuzzy: settings.od.fuzzy,
-            online_fares: settings.od.online_fares,
+            online_enabled: settings.od.online,
             od_filter_from: None,
             od_filter_to: None,
             od_filter_open: false,
@@ -470,7 +470,7 @@ impl LltApp {
             detail_online: false,
             online_detail_cache: None,
             fare_cache: FareCache::default(),
-            online: OnlineFares::default(),
+            online: OnlineQueries::default(),
             od_sort: SortState::default(),
             station_sort: SortState::default(),
             detail: None,
@@ -727,7 +727,7 @@ impl LltApp {
                 from: self.od_from.clone(),
                 to: self.od_to.clone(),
                 fuzzy: self.od_fuzzy,
-                online_fares: self.online_fares,
+                online: self.online_enabled,
                 date: Some(self.dates.od),
             },
             detail: config::DetailSettings {
@@ -1308,18 +1308,21 @@ impl LltApp {
     fn header_columns(&mut self, ui: &mut Ui, screen: egui::Vec2) {
         let width = screen.x;
         match self.tab {
-            Tab::Od => column_picker(
-                ui,
-                ColumnTable {
-                    salt: "od_results",
-                    title: "站站",
-                    picked: &mut self.od_columns,
-                    auto: columns::OdColumn::auto(width),
-                },
-                columns::OdColumn::ALL,
-                columns::OdColumn::spec,
-                screen,
-            ),
+            Tab::Od => {
+                let auto = self.od_auto_columns(width);
+                column_picker(
+                    ui,
+                    ColumnTable {
+                        salt: "od_results",
+                        title: "站站",
+                        picked: &mut self.od_columns,
+                        auto,
+                    },
+                    columns::OdColumn::ALL,
+                    columns::OdColumn::spec,
+                    screen,
+                )
+            }
             Tab::Train => column_picker(
                 ui,
                 ColumnTable {
@@ -2301,13 +2304,14 @@ impl LltApp {
                 self.clear_od();
             }
             if !bar {
+                let auto = self.od_auto_columns(ui.available_width());
                 column_picker(
                     ui,
                     ColumnTable {
                         salt: "od_results",
                         title: "站站",
                         picked: &mut self.od_columns,
-                        auto: columns::OdColumn::auto(ui.available_width()),
+                        auto,
                     },
                     columns::OdColumn::ALL,
                     columns::OdColumn::spec,
@@ -2488,6 +2492,15 @@ impl LltApp {
         }
     }
 
+    /// 站站自动列：在线查询关着时不摆余票列，避免空列占地方。
+    fn od_auto_columns(&self, width: f32) -> Vec<columns::OdColumn> {
+        let mut picked = columns::OdColumn::auto(width);
+        if !self.online_enabled {
+            picked.retain(|column| !column.is_ticket());
+        }
+        picked
+    }
+
     /// 站站的结果半页：筛选后的直达车次表（触摸竖屏走六列可横向滚动的版本）。
     fn od_results_ui(&mut self, ui: &mut Ui) {
         let filtered: Vec<&OdResult> = self
@@ -2575,7 +2588,7 @@ impl LltApp {
                 }
                 counts_line(ui, note, running_count, row_count - running_count);
                 ui.add_space(theme::GAP_S);
-                online_toggle(ui, &mut self.online_fares, &mut self.online);
+                online_toggle(ui, &mut self.online_enabled, &mut self.online);
                 ui.add_space(theme::GAP_XS);
                 online_status(ui, &mut self.online);
             });
@@ -2595,7 +2608,7 @@ impl LltApp {
         {
             self.table_cursor.row = Some(index);
         }
-        // 在线票价：当前结果里出现过的站对去重后交给后台 worker；排序不影响键集合。
+        // 在线查询：当前结果里出现过的站对去重后交给后台 worker；排序不影响键集合。
         let online_keys: Vec<crate::online::Key> = rows
             .iter()
             .map(|hit| crate::online::Key::from_hit(date, hit))
@@ -2603,15 +2616,18 @@ impl LltApp {
         self.online.sync(
             ui.ctx(),
             self.db.as_ref(),
-            self.online_fares,
+            self.online_enabled,
             date,
             &online_keys,
         );
-        let online_rows: Vec<Option<OnlineFare>> = if self.online_fares {
-            rows.iter().map(|hit| self.online.fare(date, hit)).collect()
+        // TODO(线路校正): 在线结果返回后，用 `online::reconcile_od_rows` 新增本地没有的
+        // 车次、保留本地独有车次并补信息；本次只留了 `unimplemented!()` 的函数占位。
+        let online_rows: Vec<Option<&OnlineRow>> = if self.online_enabled {
+            rows.iter().map(|hit| self.online.row(date, hit)).collect()
         } else {
             Vec::new()
         };
+        let ticket_tomorrow = self.online.api_date().is_some_and(|api| api != date);
         let clicked = Self::od_rows_table(
             ui,
             &rows,
@@ -2621,6 +2637,8 @@ impl LltApp {
             self.db.as_ref(),
             &mut self.fare_cache,
             &online_rows,
+            self.online_enabled,
+            ticket_tomorrow,
             "od_results",
             self.od_columns.as_deref(),
         );
@@ -2680,12 +2698,25 @@ impl LltApp {
         through_modal: bool,
         db: Option<&Db>,
         fares: &mut FareCache,
-        online_rows: &[Option<OnlineFare>],
+        online_rows: &[Option<&OnlineRow>],
+        online_enabled: bool,
+        ticket_tomorrow: bool,
         salt: &str,
         custom: Option<&[columns::OdColumn]>,
     ) -> Option<i64> {
         use columns::OdColumn as Col;
-        let specs = table_specs(custom, Col::auto, Col::spec, table_layout_width(ui));
+        let specs = table_specs(
+            custom,
+            |width| {
+                let mut picked = Col::auto(width);
+                if !online_enabled {
+                    picked.retain(|column| !column.is_ticket());
+                }
+                picked
+            },
+            Col::spec,
+            table_layout_width(ui),
+        );
         result_table(
             ui,
             salt,
@@ -2707,8 +2738,16 @@ impl LltApp {
                 } else {
                     None
                 };
-                let online = online_rows.get(index).and_then(Option::as_ref);
-                od_cell(ui, column, hit, running, fare.as_ref(), online);
+                let online = online_rows.get(index).copied().flatten();
+                od_cell(
+                    ui,
+                    column,
+                    hit,
+                    running,
+                    fare.as_ref(),
+                    online,
+                    ticket_tomorrow,
+                );
             },
         )
     }
@@ -3689,9 +3728,9 @@ impl LltApp {
         });
     }
 
-    /// 站站的动作行：清空 + 列设置 + 在线票价（开关 / 状态），开行计数贴右。
+    /// 站站的动作行：清空 + 列设置 + 在线查询（开关 / 状态），开行计数贴右。
     ///
-    /// 触摸屏底栏就两行（排序 chips + 这一行），所以在线票价的状态不单独占一行，
+    /// 触摸屏底栏就两行（排序 chips + 这一行），所以在线查询的状态不单独占一行，
     /// 而是接在计数后面当 note；失败了也只给一个「重试」。
     fn od_bar(&mut self, ui: &mut Ui) {
         let height = theme::bar_height() - 8.0;
@@ -3707,20 +3746,21 @@ impl LltApp {
         // （触屏没有右键表头，查询行末尾又容易被键盘顶走）。
         let screen = self.safe_screen(ui.ctx());
         if !self.header_visible {
+            let auto = self.od_auto_columns(ui.available_width());
             column_picker(
                 ui,
                 ColumnTable {
                     salt: "od_results",
                     title: "站站",
                     picked: &mut self.od_columns,
-                    auto: columns::OdColumn::auto(ui.available_width()),
+                    auto,
                 },
                 columns::OdColumn::ALL,
                 columns::OdColumn::spec,
                 screen,
             );
         }
-        online_toggle(ui, &mut self.online_fares, &mut self.online);
+        online_toggle(ui, &mut self.online_enabled, &mut self.online);
         // 失败时只给一个「重试」，原文（「失败，已用本地表：…」）进悬停：
         // 这句话太长，摆在底栏里不是折行就是挤掉计数。
         if self.online.has_error() {
@@ -8534,6 +8574,7 @@ impl<'a> FareView<'a> {
         mask: SeatMask,
     ) -> Option<Self> {
         online
+            .filter(|online| online.has_price())
             .map(|online| Self::Online(online, mask))
             .or_else(|| fare.map(|fare| Self::Local(fare, mask)))
     }
@@ -8701,7 +8742,7 @@ fn local_fare_tip(fare: &Fare, mask: SeatMask) -> String {
     tip.join("\n")
 }
 
-/// 在线票价悬停：四列对应的席别、价格与余票；卧铺注明未分上下铺。
+/// 在线票价悬停：四列对应的席别、价格与余票；卧铺注明未分上下铺；价格直接写数字。
 fn online_fare_tip(online: &OnlineFare, mask: SeatMask) -> String {
     let mut tip = Vec::new();
     let mut push = |seat: Option<&crate::online::SeatFare>, note: &str| {
@@ -8733,7 +8774,7 @@ fn online_fare_tip(online: &OnlineFare, mask: SeatMask) -> String {
     for seat in &online.extra {
         push(Some(seat), "");
     }
-    tip.push("12306 在线票价".to_owned());
+    tip.push("12306 票价".to_owned());
     tip.join("\n")
 }
 
@@ -8761,7 +8802,8 @@ fn od_cell(
     hit: &OdResult,
     running: bool,
     fare: Option<&Fare>,
-    online: Option<&OnlineFare>,
+    online: Option<&OnlineRow>,
+    ticket_tomorrow: bool,
 ) {
     use columns::OdColumn as Col;
     let code = if hit.display_train.is_empty() {
@@ -8770,7 +8812,8 @@ fn od_cell(
         &hit.display_train
     };
     let mask = SeatMask::for_train(code, hit.seat_mask);
-    let fare_view = FareView::from_parts(fare, online, mask);
+    let fare_view = FareView::from_parts(fare, online.map(|row| &row.fare), mask);
+    let ticket = online.map(|row| &row.ticket);
     match column {
         Col::Status => status_cell(ui, running),
         Col::Code => {
@@ -8809,6 +8852,15 @@ fn od_cell(
         Col::FareSoft => fare_value_cell(ui, fare_view, fare_view.and_then(|view| view.soft())),
         Col::FareHardSleeper => fare_sleeper_cell(ui, fare_view, true),
         Col::FareSoftSleeper => fare_sleeper_cell(ui, fare_view, false),
+        Col::Tickets => ticket_summary_cell(ui, ticket, mask, ticket_tomorrow),
+        Col::TicketHard => ticket_slot_cell(ui, ticket, FareSlot::Hard, mask, ticket_tomorrow),
+        Col::TicketSoft => ticket_slot_cell(ui, ticket, FareSlot::Soft, mask, ticket_tomorrow),
+        Col::TicketHardSleeper => {
+            ticket_slot_cell(ui, ticket, FareSlot::HardSleeper, mask, ticket_tomorrow)
+        }
+        Col::TicketSoftSleeper => {
+            ticket_slot_cell(ui, ticket, FareSlot::SoftSleeper, mask, ticket_tomorrow)
+        }
         Col::Km => right_label(ui, format!("{} km", hit.km())),
         Col::Kind => {
             ui.add(egui::Label::new(&hit.kind).truncate());
@@ -8826,6 +8878,180 @@ fn od_cell(
             ui.label(meta(date_window(hit.date_from, hit.date_to)));
         }
     }
+}
+
+/// 余票摘要的三种结果：有具体席别、全无票、接口没给。
+enum TicketSummary {
+    Available(SeatClass, TicketAvailability),
+    SoldOut,
+    Unknown,
+}
+
+/// 摘要选席：按硬座 → 软座 → 硬卧 → 软卧，跳过这趟车没有的席别；
+/// 先找有票的，全都没票才算「无票」，接口没给就留 `—`。
+fn ticket_summary(ticket: Option<&OnlineTicket>, mask: SeatMask) -> TicketSummary {
+    let Some(ticket) = ticket else {
+        return TicketSummary::Unknown;
+    };
+    let mut sold_out = false;
+    for slot in [
+        FareSlot::Hard,
+        FareSlot::Soft,
+        FareSlot::HardSleeper,
+        FareSlot::SoftSleeper,
+    ] {
+        if !mask.shows(slot) {
+            continue;
+        }
+        for seat in slot.seats() {
+            match ticket.availability(*seat) {
+                TicketAvailability::Available | TicketAvailability::Count(_) => {
+                    return TicketSummary::Available(*seat, ticket.availability(*seat));
+                }
+                TicketAvailability::SoldOut => sold_out = true,
+                TicketAvailability::Unknown => {}
+            }
+        }
+    }
+    if sold_out {
+        TicketSummary::SoldOut
+    } else {
+        TicketSummary::Unknown
+    }
+}
+
+/// 余票原文 → 一格短文案。
+fn ticket_text(av: TicketAvailability) -> String {
+    match av {
+        TicketAvailability::Available => "有".to_owned(),
+        TicketAvailability::Count(count) => count.to_string(),
+        TicketAvailability::SoldOut => "无".to_owned(),
+        TicketAvailability::Unknown => "—".to_owned(),
+    }
+}
+
+/// 一列对应的席别：先看有没有票，再看接口有没有给这个席别。
+fn ticket_for_slot(
+    ticket: &OnlineTicket,
+    slot: FareSlot,
+    mask: SeatMask,
+) -> Option<(SeatClass, TicketAvailability)> {
+    if !mask.shows(slot) {
+        return None;
+    }
+    let mut fallback = None;
+    for seat in slot.seats() {
+        let av = ticket.availability(*seat);
+        if matches!(
+            av,
+            TicketAvailability::Available | TicketAvailability::Count(_)
+        ) {
+            return Some((*seat, av));
+        }
+        if fallback.is_none() && !matches!(av, TicketAvailability::Unknown) {
+            fallback = Some((*seat, av));
+        }
+    }
+    fallback
+}
+
+/// 余票列的悬停：全部席别一次列清，价格直接写数字（不再标「实时价」）。
+fn ticket_tip(ticket: &OnlineTicket, tomorrow: bool) -> String {
+    let mut lines = Vec::new();
+    for seat in SeatClass::ALL {
+        if ticket.count(*seat).is_none() {
+            continue;
+        }
+        let price = ticket
+            .price_yuan(*seat)
+            .map(|price| format!("（￥{price}）"))
+            .unwrap_or_default();
+        lines.push(format!(
+            "{} {}{}",
+            seat.label(),
+            ticket_text(ticket.availability(*seat)),
+            price
+        ));
+    }
+    if lines.is_empty() {
+        lines.push("12306 没有返回这趟车的余票".to_owned());
+    }
+    if !ticket.is_running() {
+        lines.push("列车停运".to_owned());
+    } else if !ticket.can_buy() {
+        lines.push("当前不可购票".to_owned());
+    }
+    let mut footer = "12306 余票".to_owned();
+    if tomorrow {
+        footer.push_str("（明日）");
+    }
+    lines.push(footer);
+    lines.join("\n")
+}
+
+/// 右对齐的一格，带悬停；余票数字和「有 / 无」都走这里。
+fn ticket_value_cell(ui: &mut Ui, text: String, tip: Option<String>) {
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let response = ui.add(egui::Label::new(text).truncate());
+        if let Some(tip) = tip {
+            response.on_hover_text(tip);
+        }
+    });
+}
+
+/// 「余票」摘要列：席别短名 + 有 / 数字，悬停看全部席别。
+fn ticket_summary_cell(ui: &mut Ui, ticket: Option<&OnlineTicket>, mask: SeatMask, tomorrow: bool) {
+    match ticket_summary(ticket, mask) {
+        TicketSummary::Available(seat, av) => {
+            let tip = ticket.map(|ticket| ticket_tip(ticket, tomorrow));
+            ticket_value_cell(
+                ui,
+                format!("{} {}", seat.short_label(), ticket_text(av)),
+                tip,
+            );
+        }
+        TicketSummary::SoldOut => {
+            let tip = ticket.map(|ticket| ticket_tip(ticket, tomorrow));
+            ticket_value_cell(ui, "无票".to_owned(), tip);
+        }
+        TicketSummary::Unknown => {
+            let tip = if ticket.is_some() {
+                Some("12306 没有返回这趟车的余票".to_owned())
+            } else {
+                Some("打开「在线查询」后显示 12306 实时余票".to_owned())
+            };
+            ticket_value_cell(ui, "—".to_owned(), tip);
+        }
+    }
+}
+
+/// 「余票明细」四列：每格一个席别，只有短文案，悬停给全名。
+fn ticket_slot_cell(
+    ui: &mut Ui,
+    ticket: Option<&OnlineTicket>,
+    slot: FareSlot,
+    mask: SeatMask,
+    tomorrow: bool,
+) {
+    let Some(ticket) = ticket else {
+        ticket_value_cell(
+            ui,
+            "—".to_owned(),
+            Some("打开「在线查询」后显示 12306 实时余票".to_owned()),
+        );
+        return;
+    };
+    let Some((seat, av)) = ticket_for_slot(ticket, slot, mask) else {
+        ticket_value_cell(ui, "—".to_owned(), Some(ticket_tip(ticket, tomorrow)));
+        return;
+    };
+    let tip = format!(
+        "{}：{}{}",
+        seat.label(),
+        ticket_text(av),
+        if tomorrow { "（明日）" } else { "" }
+    );
+    ticket_value_cell(ui, ticket_text(av), Some(tip));
 }
 
 /// 站名一格：窄列用省略号收尾，悬停看全名。
@@ -8968,22 +9194,22 @@ fn counts_width(ui: &Ui, running: usize, not_running: usize) -> f32 {
         .unwrap_or(0.0)
 }
 
-/// 在线票价的开关。状态文字不在这一行画，见 [`online_status`]。
-fn online_toggle(ui: &mut Ui, enabled: &mut bool, online: &mut OnlineFares) {
+/// 在线查询的开关：一次打开实时票价、余票（线路校正待实现）。
+fn online_toggle(ui: &mut Ui, enabled: &mut bool, online: &mut OnlineQueries) {
     let before = *enabled;
-    ui.checkbox(enabled, meta("在线票价"))
-        .on_hover_text("优先查 12306 公开票价；失败或没有在线价时回落本地票价表");
+    ui.checkbox(enabled, meta("在线查询"))
+        .on_hover_text("查 12306 实时票价与余票；失败或没有在线价时票价回落本地表");
     if before && !*enabled {
         online.cancel();
     }
 }
 
-/// 在线票价的状态文字 + 「重试」，给桌面的排序行用（触摸屏底栏另有一套：
+/// 在线查询的状态文字 + 「重试」，给桌面的排序行用（触摸屏底栏另有一套：
 /// 状态并进计数当 note，见 [`LltApp::od_bar`]）。
 ///
 /// 这里按「截断」画：外层是 `horizontal_wrapped`，整块放不下时它会自己挪到下一行，
 /// 文字自己再折一次只会把一行拆成两半。
-fn online_status(ui: &mut Ui, online: &mut OnlineFares) {
+fn online_status(ui: &mut Ui, online: &mut OnlineQueries) {
     if let Some(status) = online.status() {
         ui.add(egui::Label::new(meta(status).weak()).truncate());
     }

@@ -9,7 +9,7 @@
 |---|---|---|
 | `crates/lltdata` | `lltdata` | 数据管线：下载 / 解包 / 解码 / 写库 / 版本比对 |
 | `crates/lltdb` | `lltdb` | 只读查询层（站站 / 车次 / 车站 / 停站 / 经由 / 交路 / 餐车 / 票价），只依赖 `rusqlite` 与 `jiff` |
-| `crates/lltnet` | `lltnet` | 在线票价、车次搜索 / 在线时刻表、站名电报码；只有网络与 DTO，不碰 GUI、不写库 |
+| `crates/lltnet` | `lltnet` | 在线实时票价 / 余票、车次搜索 / 在线时刻表、站名电报码；只有网络与 DTO，不碰 GUI、不写库 |
 | `cli` | `llt` | 命令行：`build` / `check` / `query` |
 | `gui` | `llt-gui`（lib `llt_gui`） | egui 界面，桌面可执行 + 给 Android 复用的库 |
 | `android` | `llt-gui-android` | NativeActivity 壳、JNI、Gradle；**独立 Cargo 包，不在 workspace** |

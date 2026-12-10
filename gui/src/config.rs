@@ -240,8 +240,10 @@ pub struct OdSettings {
     pub from: String,
     pub to: String,
     pub fuzzy: bool,
-    /// 站站票价是否优先查 12306 在线接口；默认关闭（纯离线）。
-    pub online_fares: bool,
+    /// 站站是否查 12306 在线实时票价 / 余票；默认关闭（纯离线）。
+    /// 老配置里的 `online_fares` 仍读得进来。
+    #[serde(alias = "online_fares")]
+    pub online: bool,
     /// 站站页的查询日期；`None` = 今天。
     pub date: Option<Date>,
 }
@@ -443,7 +445,7 @@ mod tests {
                 from: "北京".to_owned(),
                 to: "上海".to_owned(),
                 fuzzy: true,
-                online_fares: true,
+                online: true,
                 date: Some(jiff::civil::date(2026, 12, 24)),
             },
             detail: DetailSettings {
@@ -531,8 +533,18 @@ mod tests {
         assert!(settings.detail.via_stations_only);
         // 缺 ui 段时回到默认的第一页（站站）。
         assert_eq!(settings.ui.tab, Tab::Od);
-        // 在线票价默认关闭，老配置文件不会突然联网。
-        assert!(!settings.od.online_fares);
+        // 在线查询默认关闭，老配置文件不会突然联网。
+        assert!(!settings.od.online);
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn old_online_fares_key_is_read_as_online() {
+        let dir = tempdir();
+        let path = dir.join(CONFIG_FILE);
+        fs::write(&path, r#"{ "od": { "online_fares": true } }"#).unwrap();
+        let (settings, _) = load(&path);
+        assert!(settings.od.online, "旧配置的 online_fares 应继承为 online");
         fs::remove_dir_all(dir).ok();
     }
 

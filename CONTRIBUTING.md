@@ -29,7 +29,7 @@
 - `gui` — `gui/`、`android/`（同一套界面，Android 只是入口与打包）
 - `lltdata` — `crates/lltdata/`（下载 / 解包 / 解码 / 写库，三端共用）
 - `lltdb` — `crates/lltdb/`（只读查询层，GUI 与 CLI 共用）
-- `lltnet` — `crates/lltnet/`（在线票价、站名电报码，只有网络与 DTO）
+- `lltnet` — `crates/lltnet/`（在线实时票价 / 余票、站名电报码，只有网络与 DTO）
 - `tools` — `tools/` 下的解码脚本
 - `scripts` — `scripts/` 下的安装包与调试脚本
 - `data` — `out/` 产物与数据版本说明

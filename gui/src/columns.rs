@@ -54,6 +54,16 @@ pub enum OdColumn {
     FareHardSleeper,
     /// 软卧两档：普通表「上/下」，`pk*` 为「下/上」。
     FareSoftSleeper,
+    /// 实时余票摘要：一格显示一个最有代表性的席别与张数。
+    Tickets,
+    /// 硬座 / 二等座的实时余票。
+    TicketHard,
+    /// 软座 / 一等座的实时余票。
+    TicketSoft,
+    /// 硬卧的实时余票。
+    TicketHardSleeper,
+    /// 软卧 / 动卧的实时余票。
+    TicketSoftSleeper,
     Km,
     Kind,
     Segment,
@@ -161,6 +171,11 @@ impl OdColumn {
         Self::FareSoft,
         Self::FareHardSleeper,
         Self::FareSoftSleeper,
+        Self::Tickets,
+        Self::TicketHard,
+        Self::TicketSoft,
+        Self::TicketHardSleeper,
+        Self::TicketSoftSleeper,
         Self::Km,
         Self::Kind,
         Self::Segment,
@@ -273,6 +288,47 @@ impl OdColumn {
                 em(FONT_MONO, 6.86),
                 0,
             ),
+            // 「高软 12」= 2 汉字 + 空格 + 2 数字 ≈ 4.2 em，留一点余量。
+            Self::Tickets => spec(
+                self,
+                "余票",
+                true,
+                em(FONT_BODY, 5.2),
+                em(FONT_BODY, 4.4),
+                0,
+            ),
+            Self::TicketHard => spec(
+                self,
+                "硬座余票",
+                true,
+                em(FONT_BODY, 4.0),
+                em(FONT_BODY, 3.4),
+                0,
+            ),
+            Self::TicketSoft => spec(
+                self,
+                "软座余票",
+                true,
+                em(FONT_BODY, 4.0),
+                em(FONT_BODY, 3.4),
+                0,
+            ),
+            Self::TicketHardSleeper => spec(
+                self,
+                "硬卧余票",
+                true,
+                em(FONT_BODY, 4.0),
+                em(FONT_BODY, 3.4),
+                0,
+            ),
+            Self::TicketSoftSleeper => spec(
+                self,
+                "软卧余票",
+                true,
+                em(FONT_BODY, 4.0),
+                em(FONT_BODY, 3.4),
+                0,
+            ),
             // 「1142 km」= 4 数字 + 空格 + 2 字母 ≈ 54 点（正文族）。
             Self::Km => spec(
                 self,
@@ -325,6 +381,11 @@ impl OdColumn {
             Self::FareSoft => "fare_soft",
             Self::FareHardSleeper => "fare_hard_sleeper",
             Self::FareSoftSleeper => "fare_soft_sleeper",
+            Self::Tickets => "tickets",
+            Self::TicketHard => "ticket_hard",
+            Self::TicketSoft => "ticket_soft",
+            Self::TicketHardSleeper => "ticket_hard_sleeper",
+            Self::TicketSoftSleeper => "ticket_soft_sleeper",
             Self::Km => "km",
             Self::Kind => "kind",
             Self::Segment => "segment",
@@ -353,6 +414,18 @@ impl OdColumn {
         )
     }
 
+    /// 余票相关的列：在线开关关着时自动列里不摆它们。
+    pub fn is_ticket(self) -> bool {
+        matches!(
+            self,
+            Self::Tickets
+                | Self::TicketHard
+                | Self::TicketSoft
+                | Self::TicketHardSleeper
+                | Self::TicketSoftSleeper
+        )
+    }
+
     /// 按宽度自动挑列（用户没自定义时用）：状态列默认不显示——不开行的行直接整行灰字，
     /// 窄屏先保住车次与两端时刻，宽了再加详情。
     pub fn auto(width: f32) -> Vec<Self> {
@@ -363,6 +436,7 @@ impl OdColumn {
         }
         if width >= 760.0 {
             columns.push(Self::Fare);
+            columns.push(Self::Tickets);
         }
         // 分档票价列默认不展开：列设置里收进「票价明细」分组，用户按需勾。
         if width >= 900.0 {
@@ -384,11 +458,25 @@ impl OdColumn {
         Self::FareHardSleeper,
         Self::FareSoftSleeper,
     ];
+
+    /// 列设置里收进「余票明细」分组的四列；摘要列仍在主清单。
+    pub const TICKET_DETAIL: &'static [Self] = &[
+        Self::TicketHard,
+        Self::TicketSoft,
+        Self::TicketHardSleeper,
+        Self::TicketSoftSleeper,
+    ];
 }
 
 impl ColumnGroup for OdColumn {
     fn group(self) -> Option<&'static str> {
-        Self::FARE_DETAIL.contains(&self).then_some("票价明细")
+        if Self::FARE_DETAIL.contains(&self) {
+            Some("票价明细")
+        } else if Self::TICKET_DETAIL.contains(&self) {
+            Some("余票明细")
+        } else {
+            None
+        }
     }
 }
 
@@ -856,9 +944,20 @@ mod tests {
             );
         }
         assert_eq!(OdColumn::FareHard.group(), Some("票价明细"));
+        assert_eq!(OdColumn::TicketHard.group(), Some("余票明细"));
         assert_eq!(OdColumn::Km.group(), None);
         assert!(OdColumn::FareHardSleeper.is_fare());
         assert!(!OdColumn::Km.is_fare());
+        assert!(OdColumn::Tickets.is_ticket());
+        assert!(!OdColumn::Fare.is_ticket());
+        for width in [900.0, 1100.0, 1600.0] {
+            assert!(
+                OdColumn::auto(width)
+                    .iter()
+                    .all(|column| !OdColumn::TICKET_DETAIL.contains(column))
+            );
+        }
+        assert!(OdColumn::auto(900.0).contains(&OdColumn::Tickets));
         assert!(TrainColumn::auto(720.0).contains(&TrainColumn::Date));
         assert!(!StopColumn::auto(320.0).contains(&StopColumn::Km));
         assert!(StopColumn::auto(420.0).contains(&StopColumn::Km));
@@ -975,6 +1074,11 @@ mod tests {
         case!("站站", OdColumn::FareSoft, time("￥1234.5"));
         case!("站站", OdColumn::FareHardSleeper, time("304.5/315.5/325.5"));
         case!("站站", OdColumn::FareSoftSleeper, time("476.5/497.5"));
+        case!("站站", OdColumn::Tickets, bodyw("高软 12"));
+        case!("站站", OdColumn::TicketHard, bodyw("123"));
+        case!("站站", OdColumn::TicketSoft, bodyw("123"));
+        case!("站站", OdColumn::TicketHardSleeper, bodyw("123"));
+        case!("站站", OdColumn::TicketSoftSleeper, bodyw("123"));
         case!("站站", OdColumn::Km, bodyw("1142 km"));
         case!("站站", OdColumn::Kind, bodyw("动车组"));
         case!("站站", OdColumn::Segment, bodyw("北京南 → 上海虹桥"));

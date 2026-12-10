@@ -375,7 +375,7 @@ fn price(args: &PriceArgs) -> Result<()> {
     Ok(())
 }
 
-/// 在线票价：查 12306 公开接口，按席别逐项列出。
+/// 在线票价：查 12306 余票接口里的实时价，按席别逐项列出。
 #[allow(clippy::too_many_arguments)]
 fn online_price(
     db: &Db,
@@ -396,7 +396,7 @@ fn online_price(
     }
     let client = lltnet::Client::new(config, stations);
     let board = client
-        .prices(&from.station, &to.station, date)
+        .left_tickets(&from.station, &to.station, date)
         .map_err(|err| anyhow!("在线票价查询失败：{err}"))?;
     let Some(train) = board
         .trains
@@ -413,7 +413,7 @@ fn online_price(
     let seats: Vec<lltnet::SeatClass> = lltnet::SeatClass::ALL
         .iter()
         .copied()
-        .filter(|seat| train.price(*seat).is_some())
+        .filter(|seat| train.price_tenths(*seat).is_some())
         .collect();
     if seats.is_empty() {
         bail!("在线接口没有返回 {} 的票价", summary.code);
@@ -461,7 +461,7 @@ fn online_price(
     ];
     eprintln!("{}", banner(&summary.code, &notes));
     let mut fields = Fields::new(0);
-    fields.push("来源", format!("12306 公开票价（{}）", train.code));
+    fields.push("来源", format!("12306 实时票价（{}）", train.code));
     fields.push("车次", format!("{} · {}", train.code, train.train_no));
     fields.push(
         "时刻",

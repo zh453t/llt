@@ -163,13 +163,18 @@
   只勾了它们时回到默认五列）、没有经由 / 交路 / 餐车，开行计划靠 `RunPlan::available = false`
   关掉；「← 上一个车次」回在线车次时用 `online_detail_cache`（12306 的结果在本地命中时就
   `cancel` 掉了）。不要再另写一套停站表。
-- **在线票价**是站站页的开关（`OdSettings.online_fares`，默认关）：`gui/src/online.rs` 用
-  单 worker + `mpsc`，按 `(from, to, date)` 去重、缓存 5 分钟，失败 30 秒后再自动重试；
-  选「今天」时按 App 口径查明天（今天的接口常返回空）。每帧 `poll()` 收结果，
-  `od_results_ui` 里 `sync()` 排队；在线有价整行用在线结果，失败 / 无车次 / 缺电报码整行
-  回落本地，不混用。票价列还要按 `OdResult.seat_mask`（`xw.dat` 的 `seatMask`）过滤：
-  普通车 1/2/4/8、G/D/C/S 32/16/64/8。开关桌面在排序行、触摸屏在
-  底栏；worker 读 `LLT_ONLINE_BASE` 便于本地 mock，不要在 UI 线程里直接联网。
+- **在线查询**是站站页唯一的在线开关（`OdSettings.online`，旧键 `online_fares` 仍可读，默认关）：
+  `gui/src/online.rs` 用单 worker + `mpsc`，只调 `lltnet::Client::left_tickets`，按
+  `(from, to, date)` 去重、缓存 60 秒，失败 30 秒后再自动重试；选「今天」时按 App 口径查
+  明天（今天的接口常返回空），状态写「明日余票」。每帧 `poll()` 收结果，`od_results_ui` 里
+  `sync()` 排队。票价用 `yp_info_new` 的实时价（不再走公布价接口），余票用 `*_num`；
+  在线价缺失 / 失败时票价回落本地表，余票显示 `—`，不混用。票价列按
+  `OdResult.seat_mask`（`xw.dat` 的 `seatMask`）过滤：普通车 1/2/4/8、G/D/C/S 32/16/64/8。
+  「余票」摘要列只在开关打开时进 `auto`（宽 ≥ 760），四个分档列收进「余票明细」分组；
+  摘要一格显示「席别短名 + 有/张数」，悬停列全席别。开关桌面在排序行、触摸屏在底栏；
+  worker 读 `LLT_ONLINE_BASE` 便于本地 mock，不要在 UI 线程里直接联网。
+  在线站站校正（新增本地没有的车次 / 保留本地独有车次并补信息）只在 `online.rs` 里留了
+  `unimplemented!()` 的函数占位，界面暂不接线。
 - **详情停站表的「车次变化 / 调向」用车站名旁的小标记**（橙色 `→Z323`、绿色 `调向`，
   与深蓝站名区分；悬停给说明），不新增列：
   列配置与表格宽度都不动，避免多一列后窄屏 / 侧栏要横向滚动。判断只比相邻停站的

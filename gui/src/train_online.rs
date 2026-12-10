@@ -225,7 +225,7 @@ impl TrainLookup {
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let mut config = lltnet::Config::default();
-            // 本地调试 / 镜像：与在线票价共用同一个环境变量（搜索接口在另一个域上，
+            // 本地调试 / 镜像：与在线查询共用同一个环境变量（搜索接口在另一个域上，
             // 一并指向镜像，mock 只要多提供一条 `/search/v1/train/search`）。
             if let Ok(base) = std::env::var("LLT_ONLINE_BASE") {
                 let base = base.trim_end_matches('/').to_owned();

@@ -112,6 +112,25 @@ impl SeatClass {
         }
     }
 
+    /// 余票摘要用的短席别名（「二等」「高软」等），比 [`Self::label`] 少一个「座 / 卧」。
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Yz => "硬座",
+            Self::Rz => "软座",
+            Self::Yw => "硬卧",
+            Self::Rw => "软卧",
+            Self::Gr => "高软",
+            Self::Zy => "一等",
+            Self::Ze => "二等",
+            Self::Tz => "特等",
+            Self::Gg => "优一",
+            Self::Yb => "优一",
+            Self::Swz => "商务",
+            Self::Srrb => "动卧",
+            Self::Wz => "无座",
+        }
+    }
+
     /// 公开票价接口里的价格字段名；无座没有价格。
     pub fn price_key(self) -> Option<&'static str> {
         Some(match self {
@@ -169,6 +188,9 @@ mod tests {
     #[test]
     fn codes_and_keys_are_consistent() {
         assert_eq!(SeatClass::Ze.code(), "O");
+        assert_eq!(SeatClass::Ze.label(), "二等座");
+        assert_eq!(SeatClass::Ze.short_label(), "二等");
+        assert_eq!(SeatClass::Gr.short_label(), "高软");
         assert_eq!(SeatClass::Yz.price_key(), Some("yz_price"));
         assert_eq!(SeatClass::Wz.price_key(), None);
         assert_eq!(SeatClass::Wz.count_key(), "wz_num");
