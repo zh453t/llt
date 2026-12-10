@@ -7556,8 +7556,13 @@ fn candidates_popup(
 /// 只感知拖动的控件压在点击目标上时，点击会被整个丢掉（`hit_test.rs` 的
 /// `(Some(hit_click), Some(hit_drag))` 分支），放在内容后面会让这块区域的按钮、链接全点不动。
 /// 反过来，内容在手势上方的写法正是想要的：点击各归各的控件，拖动仍然落在滚动区背景之上。
-/// 滚动条也不受影响——它在滚动区的 `end` 里注册，比这些都晚。代价是这一段松手后没有惯性
-/// （`state.vel` 只有滚动区自己那条拖动路径会设），到边也不回弹。
+/// 滚动条也不受影响——它在滚动区的 `end` 里注册，比这些都晚。
+///
+/// **惯性**自己做：滚动区那条拖动路径被抢走了，它的 `state.vel` 就不会被设，
+/// `AxisPhysics` 的指数衰减对这一段失效——松手就硬停，跟整页其它地方手感不一致。
+/// 这里照同一份公式补上（`v(t) = v₀·e^(-t/decay_time)`，一帧位移取积分
+/// `decay_time·(v − v_new)`，总滑行距离 `v₀ × decay_time`），参数读
+/// `style.scroll.kinetic`，主题改参数这里跟着变。到边不回弹：`rubber_band` 在主题里是关的。
 fn drag_scrolls_page_vertically(ui: &mut Ui, top: f32, id: egui::Id) {
     // 这条是「从 `top` 到视口下沿」，每帧按当前可见范围重算：内容滚走之后这块
     // 自然落空（`interact` 会把它裁进 clip，负矩形直接不参与命中）。
@@ -7567,15 +7572,77 @@ fn drag_scrolls_page_vertically(ui: &mut Ui, top: f32, id: egui::Id) {
         egui::pos2(clip.right(), clip.bottom()),
     );
     let response = ui.interact(band, id, Sense::drag());
+
     // 与滚动区自己的拖动开关（默认 `DragScroll::OnTouch`）保持一致：
     // 鼠标拖动本来就不滚，桌面上别凭空多出一种手势。
-    if response.dragged() && egui::scroll_area::DragScroll::OnTouch.enabled(ui.ctx()) {
-        let delta = response.drag_delta();
-        ui.scroll_with_delta_animation(
-            egui::vec2(0.0, delta.y),
-            egui::style::ScrollAnimation::none(),
-        );
+    if !egui::scroll_area::DragScroll::OnTouch.enabled(ui.ctx()) {
+        return;
     }
+
+    let fling_id = id.with("fling");
+    let scroll = |dy: f32| {
+        ui.scroll_with_delta_animation(egui::vec2(0.0, dy), egui::style::ScrollAnimation::none());
+    };
+    let store = |velocity: f32| ui.data_mut(|data| data.insert_temp(fling_id, velocity));
+
+    if response.dragged() {
+        // 拖动 1:1 跟手（跟滚动区里的 `AxisPhysics::drag` 一致）。
+        scroll(response.drag_delta().y);
+        store(0.0);
+        return;
+    }
+
+    if response.drag_stopped() {
+        // 记的是「手指」速度（同 `drag_delta` 一套符号：正 = 内容往下走），
+        // 这样后面每一帧的位移可以直接喂给 `scroll_with_delta`。
+        store(ui.input(|i| i.pointer.velocity().y));
+        ui.ctx().request_repaint();
+        return;
+    }
+
+    let velocity = ui
+        .data(|data| data.get_temp::<f32>(fling_id))
+        .unwrap_or(0.0);
+    if velocity == 0.0 {
+        return;
+    }
+    // 手指又按下了（不管按在哪）：立刻停。
+    if ui.input(|i| i.pointer.any_down()) {
+        store(0.0);
+        return;
+    }
+    let kinetic = ui.style().spacing.scroll.kinetic;
+    let Some((delta, decayed)) = coast_step(velocity, ui.input(|i| i.stable_dt), kinetic) else {
+        store(0.0);
+        return;
+    };
+    scroll(delta);
+    store(decayed);
+    ui.ctx().request_repaint();
+}
+
+/// 惯性滑行一步：返回这一帧该滚的位移与衰减后的速度；该停了返回 `None`。
+///
+/// 与 `egui` 的 `AxisPhysics::step` 滑行分支同一份公式：`v(t) = v₀·e^(-t/decay_time)`，
+/// 一帧的位移取速度在这一帧上的积分 `∫v dt = decay_time·(v − v_new)`（与帧率无关，
+/// 总计 `v₀ × decay_time`），剩下的距离不到 `stop_distance` 就收尾——指数衰减自己到不了零。
+///
+/// 符号跟 [`Ui::scroll_with_delta`] 一致：正 = 内容往下走、手指往下划。
+fn coast_step(
+    velocity: f32,
+    dt: f32,
+    kinetic: egui::style::KineticScrollStyle,
+) -> Option<(f32, f32)> {
+    if kinetic.decay_time <= 0.0 || velocity == 0.0 {
+        return None;
+    }
+    if velocity.abs() * kinetic.decay_time < kinetic.stop_distance {
+        return None;
+    }
+    // 掉帧时别一步跳出去太远（正常一帧十几毫秒）。
+    let dt = dt.clamp(0.0, 0.1);
+    let decayed = velocity * (-dt / kinetic.decay_time).exp();
+    Some((kinetic.decay_time * (velocity - decayed), decayed))
 }
 
 /// 一张「横竖都能滚」的列表表格：外层负责滚动，表格只负责铺行列。
@@ -10485,6 +10552,83 @@ mod online_train_tests {
         assert_eq!(
             picked,
             Some(vec![Col::Station, Col::Arrive, Col::Day, Col::Km])
+        );
+    }
+}
+
+#[cfg(test)]
+mod coast_tests {
+    use super::*;
+
+    /// 每帧走一遍，返回累计位移与帧数。
+    fn coast(velocity: f32, dt: f32, kinetic: egui::style::KineticScrollStyle) -> (f32, u32) {
+        let (mut velocity, mut total, mut frames) = (velocity, 0.0, 0);
+        while let Some((delta, decayed)) = coast_step(velocity, dt, kinetic) {
+            total += delta;
+            velocity = decayed;
+            frames += 1;
+            assert!(frames < 100_000, "滑行没能停下来");
+        }
+        (total, frames)
+    }
+
+    /// 总滑行距离就是「松手速度 × 衰减时间」，且换帧率不该变——这条对着
+    /// egui 的 `AxisPhysics::step` 的注释（`coast distance = v₀ × decay_time`）。
+    #[test]
+    fn coast_distance_matches_velocity_times_decay() {
+        let kinetic = egui::style::KineticScrollStyle::default();
+        for velocity in [200.0, 1_000.0, 4_000.0] {
+            let (slow, _) = coast(velocity, 1.0 / 30.0, kinetic);
+            let (normal, _) = coast(velocity, 1.0 / 60.0, kinetic);
+            let (fast, _) = coast(velocity, 1.0 / 144.0, kinetic);
+            let expected = velocity * kinetic.decay_time;
+            for (label, actual) in [("30fps", slow), ("60fps", normal), ("144fps", fast)] {
+                let err = (actual - expected).abs() / expected;
+                assert!(
+                    err < 0.01,
+                    "{label} 下 {velocity} 点/秒滑了 {actual}，期望约 {expected}"
+                );
+            }
+        }
+    }
+
+    /// 符号跟着手指：往下划（正速度）内容往下走，往上划反过来；两者对称。
+    #[test]
+    fn coast_keeps_drag_direction() {
+        let kinetic = egui::style::KineticScrollStyle::default();
+        let (down, _) = coast(800.0, 1.0 / 60.0, kinetic);
+        let (up, _) = coast(-800.0, 1.0 / 60.0, kinetic);
+        assert!(down > 0.0, "往下划的滑行位移应为正，实际 {down}");
+        assert!(up < 0.0, "往上划的滑行位移应为负，实际 {up}");
+        assert!((down + up).abs() < 0.01, "两个方向应对称：{down} / {up}");
+    }
+
+    /// 关掉惯性（`decay_time = 0`）、速度小到滑不出 `stop_distance`、松手时速度为 0，
+    /// 都不该再滚。
+    #[test]
+    fn coast_stops_when_disabled_or_negligible() {
+        let default = egui::style::KineticScrollStyle::default();
+        let off = egui::style::KineticScrollStyle {
+            decay_time: 0.0,
+            ..default
+        };
+        assert!(
+            coast_step(1_000.0, 1.0 / 60.0, off).is_none(),
+            "关掉惯性不该滑"
+        );
+        assert!(
+            coast_step(0.0, 1.0 / 60.0, default).is_none(),
+            "速度为 0 不该滑"
+        );
+        // 滑行距离 = v × decay_time，默认 stop_distance 0.5 → 速度低于 1 点/秒就停。
+        let slow = default.stop_distance / default.decay_time;
+        assert!(
+            coast_step(slow * 0.99, 1.0 / 60.0, default).is_none(),
+            "滑不出 stop_distance 就该停"
+        );
+        assert!(
+            coast_step(slow * 1.01, 1.0 / 60.0, default).is_some(),
+            "刚超过阈值还该继续滑"
         );
     }
 }
