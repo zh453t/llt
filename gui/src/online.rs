@@ -1,7 +1,9 @@
-//! 站站在线查询：12306 实时票价 / 余票，以及待实现的在线站站校正。
+//! 站站在线查询：12306 实时票价 / 余票，以及在线独有车次补录。
 //!
 //! 只在用户打开「在线查询」时工作；打开后票价和余票都只信在线结果，
 //! 查不到的席别 / 行显示 `—`，不再回落到本地票价表。
+//! 同一站对的本地结果里，12306 有而本地没有的车次会补成新行（见 `app::od_online_rows`）；
+//! 「本地有、在线没有」的车次补查列车状态，明确不开行的移入不开行组。
 //! 一个站对只发一次请求，worker 串行执行并留出间隔，避免打爆 12306。
 //!
 //! 数据源统一为 `lltnet::Client::left_tickets`：它返回的 `yp_info_new` 是实时
@@ -16,10 +18,13 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use jiff::civil::Date;
 use lltdb::OdResult;
-use lltnet::{FareSlot, OnlineTicket, SeatClass, StationCodes, TicketBoard};
+use lltdb::date::origin_ymd;
+use lltnet::{FareSlot, OnlineTicket, SeatClass, StationCodes, TicketBoard, TrainStatus};
 
 /// 在线查询的缓存时间。
 const CACHE_TTL: Duration = Duration::from_secs(60);
+/// 列车状态缓存时间（状态变化不频繁，避免每次刷新都补查）。
+const STATUS_TTL: Duration = Duration::from_secs(300);
 /// 失败后多久内不再自动重试。
 const FAIL_TTL: Duration = Duration::from_secs(30);
 /// 一次同步最多排队的站对数（模糊查询可能命中很多站对）。
@@ -163,20 +168,79 @@ fn rows_from_board(board: TicketBoard) -> HashMap<String, OnlineRow> {
         .collect()
 }
 
+/// 本地数据里的 `B` 后缀是车次号标记，匹配在线车次时去掉。
+fn code_base(code: &str) -> &str {
+    let code = code.trim();
+    code.strip_suffix('B').unwrap_or(code)
+}
+
+/// 按车次号取一行；大小写不敏感，兼容本地 `G532B` / 在线 `G532`。
+fn find_row<'a>(rows: &'a HashMap<String, OnlineRow>, code: &str) -> Option<&'a OnlineRow> {
+    let wanted = code_base(code);
+    rows.get(code).or_else(|| rows.get(wanted)).or_else(|| {
+        rows.iter()
+            .find(|(key, _)| code_base(key).eq_ignore_ascii_case(wanted))
+            .map(|(_, row)| row)
+    })
+}
+
+/// 列车状态接口用的车次号：优先出发站显示车次，空时取全名第一段，
+/// 再去掉本地数据里的 `B` 后缀（12306 只认 `G532`，查 `G532B` 会说未查到）。
+fn status_code(hit: &OdResult) -> &str {
+    let code = if hit.display_train.is_empty() {
+        hit.code.split('/').next().unwrap_or("").trim()
+    } else {
+        &hit.display_train
+    };
+    code_base(code)
+}
+
+/// 列车状态接口按「乘车日期」查：跨天车用实际出发日期，而不是站站页的查询日期。
+fn status_date(date: Date, hit: &OdResult) -> Date {
+    let value = origin_ymd(date, hit.depart_day);
+    Date::new(
+        (value / 10_000) as i16,
+        ((value / 100) % 100) as i8,
+        (value % 100) as i8,
+    )
+    .unwrap_or(date)
+}
+
 struct Entry {
     at: Instant,
     data: Result<HashMap<String, OnlineRow>, String>,
 }
 
-struct Job {
-    generation: u64,
-    key: Key,
+/// 补查「本地有、在线 leftTicket 没返回」的列车状态键。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct StatusKey {
+    date: Date,
+    from: String,
+    to: String,
+    code: String,
 }
 
-struct Msg {
-    generation: u64,
-    key: Key,
-    result: Result<HashMap<String, OnlineRow>, String>,
+struct StatusEntry {
+    at: Instant,
+    result: Result<TrainStatus, String>,
+}
+
+enum Job {
+    Pair { generation: u64, key: Key },
+    Status { generation: u64, key: StatusKey },
+}
+
+enum Msg {
+    Pair {
+        generation: u64,
+        key: Key,
+        result: Result<HashMap<String, OnlineRow>, String>,
+    },
+    Status {
+        generation: u64,
+        key: StatusKey,
+        result: Result<TrainStatus, String>,
+    },
 }
 
 /// 站站在线查询管理器：缓存 + 单 worker。
@@ -188,6 +252,9 @@ pub struct OnlineQueries {
     current: u64,
     entries: HashMap<Key, Entry>,
     requested: HashSet<Key>,
+    /// 补查的列车状态缓存（只对 leftTicket 没返回的本地车次）。
+    status_entries: HashMap<StatusKey, StatusEntry>,
+    status_requested: HashSet<StatusKey>,
     active_date: Option<Date>,
     active_keys: Vec<Key>,
     /// 与 `active_keys` 同内容，只用于判断「站对集合没变」，不受行序影响。
@@ -204,6 +271,8 @@ impl OnlineQueries {
         self.rx = None;
         self.entries.clear();
         self.requested.clear();
+        self.status_entries.clear();
+        self.status_requested.clear();
         self.active_date = None;
         self.active_keys.clear();
         self.active_set.clear();
@@ -219,10 +288,12 @@ impl OnlineQueries {
             && self.active_keys.is_empty()
             && self.active_set.is_empty()
             && self.requested.is_empty()
+            && self.status_requested.is_empty()
         {
             return;
         }
         self.requested.clear();
+        self.status_requested.clear();
         self.active_date = None;
         self.active_keys.clear();
         self.active_set.clear();
@@ -233,6 +304,7 @@ impl OnlineQueries {
     /// 显式重试：丢掉缓存，下一次同步重新排队。
     pub fn retry(&mut self) {
         self.entries.clear();
+        self.status_entries.clear();
         self.cancel();
         self.last_error = None;
     }
@@ -243,33 +315,51 @@ impl OnlineQueries {
         loop {
             match rx.try_recv() {
                 Ok(msg) => {
-                    if msg.generation != self.current {
-                        continue;
-                    }
-                    self.requested.remove(&msg.key);
                     let at = Instant::now();
-                    let key = msg.key;
-                    match msg.result {
-                        Ok(board) => {
-                            self.last_success = Some(at);
-                            self.last_error = None;
-                            self.entries.insert(
-                                key,
-                                Entry {
-                                    at,
-                                    data: Ok(board),
-                                },
-                            );
+                    match msg {
+                        Msg::Pair {
+                            generation,
+                            key,
+                            result,
+                        } => {
+                            if generation != self.current {
+                                continue;
+                            }
+                            self.requested.remove(&key);
+                            match result {
+                                Ok(board) => {
+                                    self.last_success = Some(at);
+                                    self.last_error = None;
+                                    self.entries.insert(
+                                        key,
+                                        Entry {
+                                            at,
+                                            data: Ok(board),
+                                        },
+                                    );
+                                }
+                                Err(error) => {
+                                    self.last_error = Some(error.clone());
+                                    self.entries.insert(
+                                        key,
+                                        Entry {
+                                            at,
+                                            data: Err(error),
+                                        },
+                                    );
+                                }
+                            }
                         }
-                        Err(error) => {
-                            self.last_error = Some(error.clone());
-                            self.entries.insert(
-                                key.clone(),
-                                Entry {
-                                    at,
-                                    data: Err(error),
-                                },
-                            );
+                        Msg::Status {
+                            generation,
+                            key,
+                            result,
+                        } => {
+                            if generation != self.current {
+                                continue;
+                            }
+                            self.status_requested.remove(&key);
+                            self.status_entries.insert(key, StatusEntry { at, result });
                         }
                     }
                 }
@@ -313,19 +403,8 @@ impl OnlineQueries {
             self.active_set = seen;
         }
 
-        if self.tx.is_none() {
-            let Some(db) = db else {
-                self.last_error = Some("数据库未打开".to_owned());
-                return;
-            };
-            let codes = match db.station_tele_codes() {
-                Ok(codes) => codes,
-                Err(error) => {
-                    self.last_error = Some(format!("读取车站电报码失败：{error}"));
-                    return;
-                }
-            };
-            self.start_worker(ctx, StationCodes::from_iter(codes));
+        if !self.ensure_worker(ctx, db) {
+            return;
         }
 
         // 余票只查所选日期；今天查不到就按默认值显示，不再自动改查明天。
@@ -352,7 +431,7 @@ impl OnlineQueries {
             }
             let Some(tx) = &self.tx else { break };
             if tx
-                .send(Job {
+                .send(Job::Pair {
                     generation: self.current,
                     key: key.clone(),
                 })
@@ -369,10 +448,107 @@ impl OnlineQueries {
         }
     }
 
+    /// 对 leftTicket 没返回的本地车次补查列车状态。
+    ///
+    /// 只对「本地判定当日开行、在线站对已有结果、但 leftTicket 没有这趟车」的行
+    /// 调用；`queryTrainInfo` 只给停站，判断不了开行，必须用 `queryTrainStatus`。
+    pub fn ensure_status(
+        &mut self,
+        ctx: &egui::Context,
+        db: Option<&lltdb::Db>,
+        date: Date,
+        hit: &OdResult,
+    ) {
+        let code = status_code(hit);
+        if code.is_empty() {
+            return;
+        }
+        let key = StatusKey {
+            date: status_date(date, hit),
+            from: hit.from_station.clone(),
+            to: hit.to_station.clone(),
+            code: code.to_owned(),
+        };
+        if let Some(entry) = self.status_entries.get(&key) {
+            let ttl = if entry.result.is_ok() {
+                STATUS_TTL
+            } else {
+                FAIL_TTL
+            };
+            if entry.at.elapsed() < ttl {
+                return;
+            }
+        }
+        if self.status_requested.contains(&key) {
+            return;
+        }
+        if !self.ensure_worker(ctx, db) {
+            return;
+        }
+        let Some(tx) = &self.tx else { return };
+        if tx
+            .send(Job::Status {
+                generation: self.current,
+                key: key.clone(),
+            })
+            .is_ok()
+        {
+            self.status_requested.insert(key);
+        } else {
+            self.tx = None;
+            self.rx = None;
+            self.last_error = Some("在线查询线程已退出".to_owned());
+        }
+    }
+
+    /// 列车状态是否明确为「本日不开行」（含「未查到该车次」）。
+    ///
+    /// 状态缓存过期后仍保留上一次结果；`ensure_status` 会按 TTL 重新补查，
+    /// 避免过期瞬间把已经判为不开行的行又弹回开行组。
+    pub fn status_not_running(&self, date: Date, hit: &OdResult) -> bool {
+        let code = status_code(hit);
+        if code.is_empty() {
+            return false;
+        }
+        let key = StatusKey {
+            date: status_date(date, hit),
+            from: hit.from_station.clone(),
+            to: hit.to_station.clone(),
+            code: code.to_owned(),
+        };
+        let Some(entry) = self.status_entries.get(&key) else {
+            return false;
+        };
+        matches!(&entry.result, Ok(TrainStatus::NotRunning))
+    }
+
     /// 当前日期 + 结果行的在线票价与余票。
     pub fn row(&self, date: Date, hit: &OdResult) -> Option<&OnlineRow> {
-        let key = Key::from_hit(date, hit);
-        let entry = self.entries.get(&key)?;
+        let rows = self.entry_rows(&Key::from_hit(date, hit))?;
+        find_row(rows, &hit.display_train).or_else(|| {
+            hit.code
+                .split('/')
+                .find_map(|part| find_row(rows, part.trim()))
+        })
+    }
+
+    /// 某个站对的全部在线车次；给「补充本地库没有的车次」用。
+    pub fn rows_for(
+        &self,
+        date: Date,
+        from: &str,
+        to: &str,
+    ) -> Option<&HashMap<String, OnlineRow>> {
+        self.entry_rows(&Key {
+            from: from.to_owned(),
+            to: to.to_owned(),
+            date,
+        })
+    }
+
+    /// 缓存条目的有效行；过期 / 失败都返回 `None`。
+    fn entry_rows(&self, key: &Key) -> Option<&HashMap<String, OnlineRow>> {
+        let entry = self.entries.get(key)?;
         let ttl = if entry.data.is_ok() {
             CACHE_TTL
         } else {
@@ -381,21 +557,13 @@ impl OnlineQueries {
         if entry.at.elapsed() >= ttl {
             return None;
         }
-        let rows = entry.data.as_ref().ok()?;
-        let find = |code: &str| {
-            rows.get(code).or_else(|| {
-                rows.iter()
-                    .find(|(key, _)| key.eq_ignore_ascii_case(code))
-                    .map(|(_, row)| row)
-            })
-        };
-        find(&hit.display_train).or_else(|| hit.code.split('/').find_map(|part| find(part.trim())))
+        entry.data.as_ref().ok()
     }
 
     /// 状态栏文案。开关自己已经写着「在线查询」，这里只写状态。
     pub fn status(&self) -> Option<String> {
         self.active_date?;
-        if !self.requested.is_empty() {
+        if !self.requested.is_empty() || !self.status_requested.is_empty() {
             return Some("查询中…".to_owned());
         }
         if let Some(error) = &self.last_error {
@@ -415,6 +583,26 @@ impl OnlineQueries {
         self.last_error.is_some()
     }
 
+    /// 确保 worker 已启动；启动失败返回 `false`（错误已写进 `last_error`）。
+    fn ensure_worker(&mut self, ctx: &egui::Context, db: Option<&lltdb::Db>) -> bool {
+        if self.tx.is_some() {
+            return true;
+        }
+        let Some(db) = db else {
+            self.last_error = Some("数据库未打开".to_owned());
+            return false;
+        };
+        let codes = match db.station_tele_codes() {
+            Ok(codes) => codes,
+            Err(error) => {
+                self.last_error = Some(format!("读取车站电报码失败：{error}"));
+                return false;
+            }
+        };
+        self.start_worker(ctx, StationCodes::from_iter(codes));
+        true
+    }
+
     fn next_generation(&mut self) {
         self.current = self.current.wrapping_add(1);
         self.generation.store(self.current, Ordering::Relaxed);
@@ -432,21 +620,33 @@ impl OnlineQueries {
             }
             let client = lltnet::Client::new(config, stations);
             while let Ok(job) = job_rx.recv() {
-                let result = match client.left_tickets(&job.key.from, &job.key.to, job.key.date) {
-                    // 空数组不是「成功」：多半是日期不在预售期 / 接口没给数据，
-                    // 要让界面显示失败并把票价 / 余票留成 `—`，而不是假装已更新。
-                    Ok(board) if board.trains.is_empty() => Err("在线接口没有返回车次".to_owned()),
-                    Ok(board) => Ok(rows_from_board(board)),
-                    Err(error) => Err(error.to_string()),
+                let msg = match job {
+                    Job::Pair { generation, key } => {
+                        // 空数组也算成功：该站对当天确实可能一趟车都没有（如南通→哈尔滨西），
+                        // 后面的列车状态补查还要靠这份「查过了、没有」的结论；预售期外接口
+                        // 返回 HTML 页面，会走下面的 `Err`。
+                        let result = match client.left_tickets(&key.from, &key.to, key.date) {
+                            Ok(board) => Ok(rows_from_board(board)),
+                            Err(error) => Err(error.to_string()),
+                        };
+                        Msg::Pair {
+                            generation,
+                            key,
+                            result,
+                        }
+                    }
+                    Job::Status { generation, key } => {
+                        let result = client
+                            .train_status(&key.code, &key.from, &key.to, key.date)
+                            .map_err(|error| error.to_string());
+                        Msg::Status {
+                            generation,
+                            key,
+                            result,
+                        }
+                    }
                 };
-                if msg_tx
-                    .send(Msg {
-                        generation: job.generation,
-                        key: job.key,
-                        result,
-                    })
-                    .is_err()
-                {
+                if msg_tx.send(msg).is_err() {
                     break;
                 }
                 ctx.request_repaint();
@@ -458,12 +658,13 @@ impl OnlineQueries {
     }
 }
 
-// ── 在线站站校正（规划，本次不实现）─────────────────────────────────
+// ── 在线站站校正（补充在线独有车次 + 本地独有车次补查状态）───────────
 //
 // 目标：用 12306 站站结果修正本地结果——两边都有的车次以在线实时票价 / 余票为准；
 // 在线有、本地没有的车次新增一行（合成 `OdResult`，沿用 `ONLINE_TRAIN_INDEX = -1`）；
-// 本地有、在线没有的车次保留，并用本地库补齐信息。
-// 这些函数只占位置，调用会 panic，界面暂不接线。
+// 本地有、在线没有的车次保留，并按 `queryTrainStatus` 决定开行分组。
+// 在线独有车次由 `app::od_online_rows` 生成；「用本地库补齐在线缺失字段」的完整合并
+// 仍是占位，调用会 panic，界面暂不接线。
 
 /// 用 12306 站站结果校正本地结果，返回最终展示的行。
 #[allow(dead_code)]
@@ -472,19 +673,7 @@ pub(crate) fn reconcile_od_rows(
     _online: &TicketBoard,
     _date: Date,
 ) -> Vec<OdResult> {
-    unimplemented!("待实现：用 12306 站站结果校正本地结果（新增在线车次 / 保留本地车次并补信息）")
-}
-
-/// 在线有、本地没有的车次：要新增到结果表里。
-#[allow(dead_code)]
-pub(crate) fn online_only_trains<'a>(
-    _local: &[OdResult],
-    online: &'a TicketBoard,
-) -> Vec<&'a OnlineTicket> {
-    unimplemented!(
-        "待实现：找出 12306 有而本地库没有的车次（当前在线共 {} 趟）",
-        online.trains.len()
-    )
+    unimplemented!("待实现：用 12306 站站结果校正本地结果（本地独有车次补信息）")
 }
 
 /// 本地有、在线没有的车次：保留本地行，并把在线没有的字段由本地库补齐。
@@ -505,11 +694,17 @@ mod tests {
     use lltnet::TicketAvailability;
 
     #[test]
-    fn key_uses_actual_stations_and_date() {
-        let hit = OdResult {
+    fn strips_b_suffix_for_matching() {
+        assert_eq!(code_base("G532B"), "G532");
+        assert_eq!(code_base("C5228B"), "C5228");
+        assert_eq!(code_base("G1"), "G1");
+    }
+
+    fn od_hit(code: &str, display_train: &str) -> OdResult {
+        OdResult {
             train_index: 1,
-            code: "Z132/Z133".to_owned(),
-            display_train: "Z133".to_owned(),
+            code: code.to_owned(),
+            display_train: display_train.to_owned(),
             kind: String::new(),
             first: String::new(),
             last: String::new(),
@@ -529,7 +724,32 @@ mod tests {
             date_to: 0,
             rule_index: None,
             seat_mask: 0xFFFF,
-        };
+        }
+    }
+
+    #[test]
+    fn status_code_strips_b_suffix_and_falls_back_to_code() {
+        let hit = od_hit("G532B", "G532B");
+        assert_eq!(status_code(&hit), "G532");
+        let hit = od_hit("G2655/G2658", "");
+        assert_eq!(status_code(&hit), "G2655");
+        let hit = od_hit("Z132/Z133", "Z133");
+        assert_eq!(status_code(&hit), "Z133");
+    }
+
+    #[test]
+    fn status_date_uses_actual_departure_day() {
+        let date = Date::new(2026, 12, 10).unwrap();
+        let mut hit = od_hit("G1", "G1");
+        assert_eq!(status_date(date, &hit), date);
+        // 站站页查 12-10、车次实际 12-09 从始发站开出：状态接口要查 12-09。
+        hit.depart_day = 2;
+        assert_eq!(status_date(date, &hit), Date::new(2026, 12, 9).unwrap());
+    }
+
+    #[test]
+    fn key_uses_actual_stations_and_date() {
+        let hit = od_hit("Z132/Z133", "Z133");
         let date = Date::new(2026, 12, 5).unwrap();
         let key = Key::from_hit(date, &hit);
         assert_eq!(key.from, "北京丰台");

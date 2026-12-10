@@ -281,6 +281,10 @@ pub struct LltApp {
     od_missing: Option<OdField>,
     od_suggestions: Vec<String>,
     od_results: Vec<OdResult>,
+    /// 当前查询选中的实际出发站 / 到达站名；本地一条直达都没有时，用它们
+    /// 直接向 12306 查在线车次。
+    od_from_stations: Vec<String>,
+    od_to_stations: Vec<String>,
     od_truncated: bool,
     od_message: Option<String>,
 
@@ -463,6 +467,8 @@ impl LltApp {
             od_missing: None,
             od_suggestions: Vec::new(),
             od_results: Vec::new(),
+            od_from_stations: Vec::new(),
+            od_to_stations: Vec::new(),
             od_truncated: false,
             od_message: None,
             selected: None,
@@ -964,6 +970,8 @@ impl LltApp {
         self.error = None;
         self.online.cancel();
         self.od_results.clear();
+        self.od_from_stations.clear();
+        self.od_to_stations.clear();
         self.od_truncated = false;
         self.od_message = None;
         self.od_missing = None;
@@ -1051,6 +1059,8 @@ impl LltApp {
         else {
             return;
         };
+        self.od_from_stations = from_stations.iter().map(|(_, name)| name.clone()).collect();
+        self.od_to_stations = to_stations.iter().map(|(_, name)| name.clone()).collect();
 
         let from_indices: Vec<i64> = from_stations.iter().map(|(index, _)| *index).collect();
         let to_indices: Vec<i64> = to_stations.iter().map(|(index, _)| *index).collect();
@@ -2508,6 +2518,36 @@ impl LltApp {
         }
     }
 
+    /// 给定站对，用 12306 结果补齐「本地库没有的车次」。
+    ///
+    /// 只新增在线独有车次；两边都有的车次仍保留本地行，不用在线行覆盖。
+    /// 合成行的 `train_index = ONLINE_TRAIN_INDEX`，点击时不会误开本地详情。
+    fn od_online_rows(
+        online: &OnlineQueries,
+        date: Date,
+        local: &[&OdResult],
+        pairs: &BTreeSet<(String, String)>,
+    ) -> Vec<OdResult> {
+        let mut extra = Vec::new();
+        for (from, to) in pairs {
+            let Some(rows) = online.rows_for(date, from, to) else {
+                continue;
+            };
+            for (code, row) in rows {
+                if local.iter().any(|hit| {
+                    hit.from_station == *from && hit.to_station == *to && od_matches_code(hit, code)
+                }) {
+                    continue;
+                }
+                if let Some(result) = online_od_result(&row.ticket, date, from, to) {
+                    extra.push(result);
+                }
+            }
+        }
+        extra.sort_by(|a, b| a.code.cmp(&b.code));
+        extra
+    }
+
     /// 站站的结果半页：筛选后的直达车次表（触摸竖屏走六列可横向滚动的版本）。
     fn od_results_ui(&mut self, ui: &mut Ui) {
         self.normalize_od_sort();
@@ -2524,7 +2564,79 @@ impl LltApp {
                         .is_none_or(|name| &hit.to_station == name)
             })
             .collect();
-        if filtered.is_empty() {
+        let date = self.dates.get(self.tab);
+        // 在线查询的站对：本地结果里出现过的；本地一条直达都没有时，用查询时选中的
+        // 实际出发站 / 到达站补上，这样在线补录不会因为本地空结果而整块跳过。
+        let mut pairs: BTreeSet<(String, String)> = BTreeSet::new();
+        for hit in &filtered {
+            pairs.insert((hit.from_station.clone(), hit.to_station.clone()));
+        }
+        if self.online_enabled && self.od_results.is_empty() {
+            for from in &self.od_from_stations {
+                for to in &self.od_to_stations {
+                    pairs.insert((from.clone(), to.clone()));
+                }
+            }
+        }
+        let online_keys: Vec<crate::online::Key> = pairs
+            .iter()
+            .map(|(from, to)| crate::online::Key {
+                from: from.clone(),
+                to: to.clone(),
+                date,
+            })
+            .collect();
+        self.online.sync(
+            ui.ctx(),
+            self.db.as_ref(),
+            self.online_enabled,
+            date,
+            &online_keys,
+        );
+        if self.online_enabled {
+            // 本地有、在线 leftTicket 没返回：再补查列车状态。只查本地判定当日
+            // 开行、且该站对在线结果已经拿到的少量车次，避免对空结果整片补查。
+            // 今天已经开走的车不在余票板里，缺行不代表停运；今天只补查还没发车的车次
+            // （跨天车按实际出发日期算，仍会查）。
+            let today_query = date == today();
+            let now_minutes = if today_query {
+                let now = jiff::ZonedDateTime::now();
+                i64::from(now.hour()) * 60 + i64::from(now.minute())
+            } else {
+                0
+            };
+            for hit in &filtered {
+                if today_query && hit.depart_day <= 1 && hit.depart_min < now_minutes {
+                    continue;
+                }
+                if !self.running(
+                    origin_ymd(date, hit.depart_day),
+                    hit.date_from,
+                    hit.date_to,
+                    hit.rule_index,
+                ) {
+                    continue;
+                }
+                if self
+                    .online
+                    .rows_for(date, &hit.from_station, &hit.to_station)
+                    .is_none()
+                    || self.online.row(date, hit).is_some()
+                {
+                    continue;
+                }
+                self.online
+                    .ensure_status(ui.ctx(), self.db.as_ref(), date, hit);
+            }
+        }
+        let extra_rows = if self.online_enabled {
+            Self::od_online_rows(&self.online, date, &filtered, &pairs)
+        } else {
+            Vec::new()
+        };
+        let mut all_rows: Vec<&OdResult> = filtered.to_vec();
+        all_rows.extend(extra_rows.iter());
+        if all_rows.is_empty() {
             ui.add_space(theme::GAP_XS);
             // 横屏右栏（折叠后就是整块结果区）只有这半边：没查过时说「输入…」；
             // 查过但没直达 / 站名没解析出来时把左边那句 `od_message` 再摆一次
@@ -2543,16 +2655,14 @@ impl LltApp {
             }
             return;
         }
-
-        let date = self.dates.get(self.tab);
         let (mut running, mut not_running): (Vec<&OdResult>, Vec<&OdResult>) =
-            filtered.iter().copied().partition(|hit| {
+            all_rows.into_iter().partition(|hit| {
                 self.running(
                     origin_ymd(date, hit.depart_day),
                     hit.date_from,
                     hit.date_to,
                     hit.rule_index,
-                )
+                ) && !(self.online_enabled && self.online.status_not_running(date, hit))
             });
         // 先把「当前排序」应用到列表上，再按行下标取光标对应的车次；
         // 否则光标下标是排序后的行号，却去未排序的表里取，排序后会指错车次
@@ -2576,6 +2686,7 @@ impl LltApp {
                         hit.train_index,
                         hit.from_station.clone(),
                         hit.to_station.clone(),
+                        od_display_code(hit).to_owned(),
                     )
                 })
         };
@@ -2620,27 +2731,17 @@ impl LltApp {
         }
         let rows: Vec<&OdResult> = running.iter().chain(not_running.iter()).copied().collect();
         // 排序可能来自表格上方或底栏，任何时候都把光标挪到同一趟车上。
-        if let Some((train, from, to)) = cursor_row
+        if let Some((train, from, to, code)) = cursor_row
             && let Some(index) = rows.iter().position(|hit| {
-                hit.train_index == train && hit.from_station == from && hit.to_station == to
+                hit.train_index == train
+                    && hit.from_station == from
+                    && hit.to_station == to
+                    && od_display_code(hit) == code
             })
         {
             self.table_cursor.row = Some(index);
         }
-        // 在线查询：当前结果里出现过的站对去重后交给后台 worker；排序不影响键集合。
-        let online_keys: Vec<crate::online::Key> = rows
-            .iter()
-            .map(|hit| crate::online::Key::from_hit(date, hit))
-            .collect();
-        self.online.sync(
-            ui.ctx(),
-            self.db.as_ref(),
-            self.online_enabled,
-            date,
-            &online_keys,
-        );
-        // TODO(线路校正): 在线结果返回后，用 `online::reconcile_od_rows` 新增本地没有的
-        // 车次、保留本地独有车次并补信息；本次只留了 `unimplemented!()` 的函数占位。
+        // 在线行按最终排序取；本地车次与在线补录车次共用同一份查询结果。
         let online_rows: Vec<Option<&OnlineRow>> = if self.online_enabled {
             rows.iter().map(|hit| self.online.row(date, hit)).collect()
         } else {
@@ -2660,7 +2761,12 @@ impl LltApp {
             self.od_columns.as_deref(),
         );
         if let Some(index) = clicked {
-            self.select_train(index);
+            if index == ONLINE_TRAIN_INDEX {
+                // 在线补录车次只有站站结果，没有本地 train_index / 停站详情。
+                self.error = Some("该车次来自 12306 在线补录，暂无本地停站详情。".to_owned());
+            } else {
+                self.select_train(index);
+            }
         }
     }
 
@@ -7704,6 +7810,92 @@ fn od_display_code(hit: &OdResult) -> &str {
     }
 }
 
+/// 本地数据里的 `B` 后缀是车次号标记，比较时去掉。
+fn normalize_od_code(code: &str) -> &str {
+    let code = code.trim();
+    code.strip_suffix('B').unwrap_or(code)
+}
+
+/// 本地车次是否就是 12306 返回的这个车次号（兼容 `Z132/Z133` 这种方向写法）。
+///
+/// 本地数据会给部分车次加 `B` 后缀（`G532B`、`C5225/C5228B`），12306 用
+/// 基础号（`G532` / `C5228`）；比较时统一去掉末尾的 `B`。
+fn od_matches_code(hit: &OdResult, online_code: &str) -> bool {
+    let online = normalize_od_code(online_code);
+    hit.display_train
+        .split('/')
+        .any(|part| normalize_od_code(part).eq_ignore_ascii_case(online))
+        || hit
+            .code
+            .split('/')
+            .any(|part| normalize_od_code(part).eq_ignore_ascii_case(online))
+}
+
+/// `HH:MM` 历时 → 分钟；在线接口也可能给 `24:xx` 这类跨零点时刻。
+fn lishi_minutes(text: &str) -> Option<i64> {
+    let (hour, minute) = text.trim().split_once(':')?;
+    let hour: i64 = hour.parse().ok()?;
+    let minute: i64 = minute.parse().ok()?;
+    (0..60).contains(&minute).then_some(hour * 60 + minute)
+}
+
+/// 把 12306 的一趟车补成站站结果行。
+///
+/// 在线结果只有查询区间的发到站 / 时刻 / 历时，没有全程里程、站序和本地
+/// `train_index`；这些字段用 0 / `-1` 占位，详情点击由调用方拦截。
+fn online_od_result(ticket: &OnlineTicket, date: Date, from: &str, to: &str) -> Option<OdResult> {
+    let code = ticket.code.trim();
+    if code.is_empty() {
+        return None;
+    }
+    let depart = ticket.start_time.trim().to_owned();
+    let arrive = ticket.arrive_time.trim().to_owned();
+    let depart_min = clock_minutes(&depart);
+    let duration = lishi_minutes(&ticket.lishi).unwrap_or_else(|| {
+        let clock = clock_minutes(&arrive) - depart_min;
+        if clock >= 0 { clock } else { clock + 24 * 60 }
+    });
+    let arrive_min = depart_min + duration;
+    let arrive_day = 1 + arrive_min.div_euclid(24 * 60);
+    // 在线结果已经是按查询日期筛过的；跨天车也按查询日算开行，不能拿
+    // `start_train_date`（可能是前一天）去和查询日比。
+    let travel_date = ymd(date);
+    let first = if ticket.start_station_name.is_empty() {
+        from.to_owned()
+    } else {
+        ticket.start_station_name.clone()
+    };
+    let last = if ticket.end_station_name.is_empty() {
+        to.to_owned()
+    } else {
+        ticket.end_station_name.clone()
+    };
+    Some(OdResult {
+        train_index: ONLINE_TRAIN_INDEX,
+        code: code.to_owned(),
+        display_train: code.to_owned(),
+        kind: "在线".to_owned(),
+        first,
+        last,
+        depart,
+        depart_min,
+        depart_day: 1,
+        from_km: 0,
+        arrive,
+        arrive_min,
+        arrive_day,
+        to_km: 0,
+        from_station: from.to_owned(),
+        from_station_index: -1,
+        to_station: to.to_owned(),
+        to_station_index: -1,
+        date_from: travel_date,
+        date_to: travel_date,
+        rule_index: None,
+        seat_mask: 0xFFFF,
+    })
+}
+
 /// 结果行的席别掩码，和票价列 / 余票列共用同一套口径。
 fn od_seat_mask(hit: &OdResult) -> SeatMask {
     SeatMask::for_train(od_display_code(hit), hit.seat_mask)
@@ -8906,6 +9098,12 @@ fn od_cell(
                     hit.code
                 ));
             }
+            if hit.train_index == ONLINE_TRAIN_INDEX {
+                tip.push_str(
+                    "
+在线补录：本地库没有这趟车",
+                );
+            }
             train_code_cell(ui, &hit.display_train, Some(tip.as_str()));
         }
         Col::From => station_name_cell(ui, &hit.from_station),
@@ -8928,7 +9126,13 @@ fn od_cell(
         Col::TicketSoft => ticket_slot_cell(ui, ticket, FareSlot::Soft, mask),
         Col::TicketHardSleeper => ticket_slot_cell(ui, ticket, FareSlot::HardSleeper, mask),
         Col::TicketSoftSleeper => ticket_slot_cell(ui, ticket, FareSlot::SoftSleeper, mask),
-        Col::Km => right_label(ui, format!("{} km", hit.km())),
+        Col::Km => {
+            if hit.train_index == ONLINE_TRAIN_INDEX {
+                right_label(ui, meta("—"));
+            } else {
+                right_label(ui, format!("{} km", hit.km()));
+            }
+        }
         Col::Kind => {
             ui.add(egui::Label::new(&hit.kind).truncate());
         }
@@ -9692,6 +9896,33 @@ mod via_table_tests {
 mod tests {
     use super::*;
 
+    fn online_test_hit() -> OdResult {
+        OdResult {
+            train_index: 1,
+            code: "G1".to_owned(),
+            display_train: "G1".to_owned(),
+            kind: String::new(),
+            first: String::new(),
+            last: String::new(),
+            depart: "06:30".to_owned(),
+            depart_min: 390,
+            depart_day: 1,
+            from_km: 0,
+            arrive: "11:24".to_owned(),
+            arrive_min: 684,
+            arrive_day: 1,
+            to_km: 1318,
+            from_station: "北京南".to_owned(),
+            from_station_index: 1,
+            to_station: "上海虹桥".to_owned(),
+            to_station_index: 2,
+            date_from: 0,
+            date_to: 0,
+            rule_index: None,
+            seat_mask: 0xFFFF,
+        }
+    }
+
     #[test]
     fn pair_prices_hides_empty_and_keeps_half_steps() {
         assert_eq!(pair_prices(0, 0), None);
@@ -9790,6 +10021,65 @@ mod tests {
     #[test]
     fn unknown_ticket_defaults_to_dash() {
         assert_eq!(ticket_text(TicketAvailability::Unknown), "—");
+    }
+
+    #[test]
+    fn online_row_uses_online_times_without_local_index() {
+        let mut fields = vec![""; 59];
+        fields[1] = "预订";
+        fields[2] = "24000000G999";
+        fields[3] = "G999";
+        fields[4] = "VNP";
+        fields[5] = "AOH";
+        fields[6] = "VNP";
+        fields[7] = "AOH";
+        fields[8] = "23:30";
+        fields[9] = "01:30";
+        fields[10] = "02:00";
+        fields[13] = "20261212";
+        let row = fields.join("|");
+        let body = format!(
+            r#"{{"httpstatus":200,"status":true,"data":{{"result":["{row}"],"map":{{"VNP":"北京南","AOH":"上海虹桥"}}}}}}"#
+        );
+        let board = lltnet::parse_left_tickets(&body).unwrap();
+        let hit = online_od_result(
+            &board.trains[0],
+            Date::new(2026, 12, 12).unwrap(),
+            "北京南",
+            "上海虹桥",
+        )
+        .unwrap();
+        assert_eq!(hit.train_index, ONLINE_TRAIN_INDEX);
+        assert_eq!(hit.kind, "在线");
+        assert_eq!(hit.depart_min, 23 * 60 + 30);
+        assert_eq!(hit.duration_min(), 120);
+        assert_eq!(hit.arrive_day, 2);
+        assert_eq!(hit.date_from, 20261212);
+        assert_eq!(hit.from_station_index, -1);
+        assert_eq!(hit.km(), 0);
+    }
+
+    #[test]
+    fn online_code_matches_direction_variants() {
+        let hit = OdResult {
+            train_index: 1,
+            code: "Z132/Z133".to_owned(),
+            display_train: "Z133".to_owned(),
+            ..online_test_hit()
+        };
+        assert!(od_matches_code(&hit, "Z133"));
+        assert!(od_matches_code(&hit, "Z132"));
+        assert!(!od_matches_code(&hit, "Z134"));
+
+        let hit = OdResult {
+            train_index: 2,
+            code: "C5225/C5228B".to_owned(),
+            display_train: "C5225".to_owned(),
+            ..online_test_hit()
+        };
+        assert!(od_matches_code(&hit, "C5228"));
+        assert!(od_matches_code(&hit, "C5225"));
+        assert!(!od_matches_code(&hit, "C5229"));
     }
 
     #[test]
