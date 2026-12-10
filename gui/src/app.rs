@@ -2518,7 +2518,13 @@ impl LltApp {
         }
     }
 
-    /// 给定站对，用 12306 结果补齐「本地库没有的车次」。
+    /// 用 12306 结果补齐「本地库没有的车次」。
+    ///
+    /// 12306 的余票接口按**城市**返回：查北京丰台→上海松江，整板里也包含
+    /// 北京南→上海虹桥、北京→上海这些车次，每一行带自己的实际上下车站。
+    /// 所以只补「实际上下车站都在查询城市组内」的车次，并按
+    /// `(车次, 上车站, 下车站)` 去重——不能按查询站对补，否则同城查询会把
+    /// 同一趟车复制到每个站对上，还会给它安上并不经停的站名。
     ///
     /// 只新增在线独有车次；两边都有的车次仍保留本地行，不用在线行覆盖。
     /// 合成行的 `train_index = ONLINE_TRAIN_INDEX`，点击时不会误开本地详情。
@@ -2526,20 +2532,31 @@ impl LltApp {
         online: &OnlineQueries,
         date: Date,
         local: &[&OdResult],
-        pairs: &BTreeSet<(String, String)>,
+        from_group: &[String],
+        to_group: &[String],
+        keys: &[crate::online::Key],
     ) -> Vec<OdResult> {
         let mut extra = Vec::new();
-        for (from, to) in pairs {
-            let Some(rows) = online.rows_for(date, from, to) else {
+        let mut seen = std::collections::HashSet::new();
+        for key in keys {
+            let Some(rows) = online.rows_for(date, &key.from, &key.to) else {
                 continue;
             };
             for (code, row) in rows {
+                if !online_row_in_groups(&row.ticket, from_group, to_group) {
+                    continue;
+                }
+                let from = row.ticket.from_station_name.trim();
+                let to = row.ticket.to_station_name.trim();
                 if local.iter().any(|hit| {
-                    hit.from_station == *from && hit.to_station == *to && od_matches_code(hit, code)
+                    hit.from_station == from && hit.to_station == to && od_matches_code(hit, code)
                 }) {
                     continue;
                 }
-                if let Some(result) = online_od_result(&row.ticket, date, from, to) {
+                if !seen.insert((code.clone(), from.to_owned(), to.to_owned())) {
+                    continue;
+                }
+                if let Some(result) = online_od_result(&row.ticket, date) {
                     extra.push(result);
                 }
             }
@@ -2565,33 +2582,35 @@ impl LltApp {
             })
             .collect();
         let date = self.dates.get(self.tab);
-        // 在线查询的站对：本地结果里出现过的；本地一条直达都没有时，用查询时选中的
-        // 实际出发站 / 到达站补上，这样在线补录不会因为本地空结果而整块跳过。
-        let mut pairs: BTreeSet<(String, String)> = BTreeSet::new();
-        for hit in &filtered {
-            pairs.insert((hit.from_station.clone(), hit.to_station.clone()));
-        }
-        if self.online_enabled && self.od_results.is_empty() {
-            for from in &self.od_from_stations {
-                for to in &self.od_to_stations {
-                    pairs.insert((from.clone(), to.clone()));
-                }
+        // 12306 的余票接口按城市返回，同城各站共用一板车次；同一侧只查一个
+        // 代表站，其余同城站用 `aliases` 归到代表站，缓存键与查询都归一。
+        let mut aliases = HashMap::new();
+        if let Some(first) = self.od_from_stations.first() {
+            for name in &self.od_from_stations {
+                aliases.insert(name.clone(), first.clone());
             }
         }
-        let online_keys: Vec<crate::online::Key> = pairs
-            .iter()
-            .map(|(from, to)| crate::online::Key {
-                from: from.clone(),
-                to: to.clone(),
-                date,
-            })
-            .collect();
+        if let Some(first) = self.od_to_stations.first() {
+            for name in &self.od_to_stations {
+                aliases.insert(name.clone(), first.clone());
+            }
+        }
+        let online_keys: Vec<crate::online::Key> =
+            match (self.od_from_stations.first(), self.od_to_stations.first()) {
+                (Some(from), Some(to)) => vec![crate::online::Key {
+                    from: from.clone(),
+                    to: to.clone(),
+                    date,
+                }],
+                _ => Vec::new(),
+            };
         self.online.sync(
             ui.ctx(),
             self.db.as_ref(),
             self.online_enabled,
             date,
             &online_keys,
+            &aliases,
         );
         if self.online_enabled {
             // 本地有、在线 leftTicket 没返回：再补查列车状态。只查本地判定当日
@@ -2630,7 +2649,14 @@ impl LltApp {
             }
         }
         let extra_rows = if self.online_enabled {
-            Self::od_online_rows(&self.online, date, &filtered, &pairs)
+            Self::od_online_rows(
+                &self.online,
+                date,
+                &filtered,
+                &self.od_from_stations,
+                &self.od_to_stations,
+                &online_keys,
+            )
         } else {
             Vec::new()
         };
@@ -7906,13 +7932,31 @@ fn lishi_minutes(text: &str) -> Option<i64> {
     (0..60).contains(&minute).then_some(hour * 60 + minute)
 }
 
+/// 在线行是否落在查询的同城组内。
+///
+/// 余票板按城市返回，行里的 `from_station_name` / `to_station_name` 才是这趟车
+/// 实际的上 / 下车站；不能拿查询时输入的站对去套。
+fn online_row_in_groups(ticket: &OnlineTicket, from_group: &[String], to_group: &[String]) -> bool {
+    let from = ticket.from_station_name.trim();
+    let to = ticket.to_station_name.trim();
+    !from.is_empty()
+        && !to.is_empty()
+        && from_group.iter().any(|name| name == from)
+        && to_group.iter().any(|name| name == to)
+}
+
 /// 把 12306 的一趟车补成站站结果行。
 ///
+/// 上下车站取余票行的 `from_station_name` / `to_station_name`（这趟车实际的
+/// 上下车站），不能用查询时输入的站对：12306 按城市返回，同一板里既有
+/// 北京南→上海虹桥，也有北京→上海、北京丰台→上海松江。
 /// 在线结果只有查询区间的发到站 / 时刻 / 历时，没有全程里程、站序和本地
 /// `train_index`；这些字段用 0 / `-1` 占位，详情点击由调用方拦截。
-fn online_od_result(ticket: &OnlineTicket, date: Date, from: &str, to: &str) -> Option<OdResult> {
+fn online_od_result(ticket: &OnlineTicket, date: Date) -> Option<OdResult> {
     let code = ticket.code.trim();
-    if code.is_empty() {
+    let from = ticket.from_station_name.trim();
+    let to = ticket.to_station_name.trim();
+    if code.is_empty() || from.is_empty() || to.is_empty() {
         return None;
     }
     let depart = ticket.start_time.trim().to_owned();
@@ -10109,21 +10153,46 @@ mod tests {
             r#"{{"httpstatus":200,"status":true,"data":{{"result":["{row}"],"map":{{"VNP":"北京南","AOH":"上海虹桥"}}}}}}"#
         );
         let board = lltnet::parse_left_tickets(&body).unwrap();
-        let hit = online_od_result(
-            &board.trains[0],
-            Date::new(2026, 12, 12).unwrap(),
-            "北京南",
-            "上海虹桥",
-        )
-        .unwrap();
+        let hit = online_od_result(&board.trains[0], Date::new(2026, 12, 12).unwrap()).unwrap();
         assert_eq!(hit.train_index, ONLINE_TRAIN_INDEX);
         assert_eq!(hit.kind, "在线");
+        assert_eq!(hit.from_station, "北京南");
+        assert_eq!(hit.to_station, "上海虹桥");
         assert_eq!(hit.depart_min, 23 * 60 + 30);
         assert_eq!(hit.duration_min(), 120);
         assert_eq!(hit.arrive_day, 2);
         assert_eq!(hit.date_from, 20261212);
         assert_eq!(hit.from_station_index, -1);
         assert_eq!(hit.km(), 0);
+    }
+
+    #[test]
+    fn online_row_keeps_ticket_stations_outside_query_pair() {
+        // 12306 按城市返回：查北京丰台→上海松江，板里也有北京南→上海虹桥的车。
+        // 这一行不能补成「北京丰台→上海松江」，否则同城查询会出现大量错误重复行。
+        let mut fields = vec![""; 59];
+        fields[1] = "预订";
+        fields[2] = "24000000G531";
+        fields[3] = "G531";
+        fields[4] = "VNP";
+        fields[5] = "AOH";
+        fields[6] = "VNP";
+        fields[7] = "AOH";
+        fields[8] = "06:08";
+        fields[9] = "12:04";
+        fields[10] = "05:56";
+        let row = fields.join("|");
+        let body = format!(
+            r#"{{"httpstatus":200,"status":true,"data":{{"result":["{row}"],"map":{{"VNP":"北京南","AOH":"上海虹桥","FTP":"北京丰台","IMH":"上海松江"}}}}}}"#
+        );
+        let board = lltnet::parse_left_tickets(&body).unwrap();
+        let ticket = &board.trains[0];
+        let from_group = vec!["北京丰台".to_owned()];
+        let to_group = vec!["上海松江".to_owned()];
+        assert!(!online_row_in_groups(ticket, &from_group, &to_group));
+        let hit = online_od_result(ticket, Date::new(2026, 12, 12).unwrap()).unwrap();
+        assert_eq!(hit.from_station, "北京南");
+        assert_eq!(hit.to_station, "上海虹桥");
     }
 
     #[test]

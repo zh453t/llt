@@ -35,23 +35,12 @@ const REQUEST_GAP: Duration = Duration::from_millis(400);
 /// 在线查询的缓存键。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Key {
-    /// 实际出发站名。
+    /// 查询侧的出发站；同城查询时是组内代表站。
     pub from: String,
-    /// 实际到达站名。
+    /// 查询侧的到达站；同城查询时是组内代表站。
     pub to: String,
     /// 站站页查询日期。
     pub date: Date,
-}
-
-impl Key {
-    /// 从一条站站结果取键（同城多站时按实际站名区分）。
-    pub fn from_hit(date: Date, hit: &OdResult) -> Self {
-        Self {
-            from: hit.from_station.clone(),
-            to: hit.to_station.clone(),
-            date,
-        }
-    }
 }
 
 /// 一个席位的一档在线价。
@@ -255,6 +244,11 @@ pub struct OnlineQueries {
     /// 补查的列车状态缓存（只对 leftTicket 没返回的本地车次）。
     status_entries: HashMap<StatusKey, StatusEntry>,
     status_requested: HashSet<StatusKey>,
+    /// 同城查询的站名归一：站名 → 组内代表站。
+    ///
+    /// 12306 的余票接口按**城市**返回（查北京丰台→上海松江，返回的仍是
+    /// 北京各站→上海各站的整板车次），所以同一组站只查一次，缓存键用代表站。
+    aliases: HashMap<String, String>,
     active_date: Option<Date>,
     active_keys: Vec<Key>,
     /// 与 `active_keys` 同内容，只用于判断「站对集合没变」，不受行序影响。
@@ -273,6 +267,7 @@ impl OnlineQueries {
         self.requested.clear();
         self.status_entries.clear();
         self.status_requested.clear();
+        self.aliases.clear();
         self.active_date = None;
         self.active_keys.clear();
         self.active_set.clear();
@@ -376,6 +371,7 @@ impl OnlineQueries {
     /// 根据当前结果表同步请求队列。
     ///
     /// `keys` 只用来决定要查哪些站对；排序变化不会改变键集合，因此不会重复请求。
+    /// `aliases` 把同城各站归到组内代表站：12306 余票板按城市返回，同城只需查一次。
     pub fn sync(
         &mut self,
         ctx: &egui::Context,
@@ -383,15 +379,22 @@ impl OnlineQueries {
         enabled: bool,
         date: Date,
         keys: &[Key],
+        aliases: &HashMap<String, String>,
     ) {
         if !enabled || keys.is_empty() {
             self.cancel();
             return;
         }
 
+        self.aliases = aliases.clone();
         let mut unique = Vec::new();
         let mut seen = HashSet::new();
         for key in keys {
+            let key = Key {
+                from: self.alias(&key.from).to_owned(),
+                to: self.alias(&key.to).to_owned(),
+                date: key.date,
+            };
             if seen.insert(key.clone()) {
                 unique.push(key.clone());
             }
@@ -522,9 +525,19 @@ impl OnlineQueries {
         matches!(&entry.result, Ok(TrainStatus::NotRunning))
     }
 
+    /// 站名 → 同城代表站；没有配置时原样返回。
+    fn alias<'a>(&'a self, name: &'a str) -> &'a str {
+        self.aliases.get(name).map(String::as_str).unwrap_or(name)
+    }
+
     /// 当前日期 + 结果行的在线票价与余票。
     pub fn row(&self, date: Date, hit: &OdResult) -> Option<&OnlineRow> {
-        let rows = self.entry_rows(&Key::from_hit(date, hit))?;
+        let key = Key {
+            from: self.alias(&hit.from_station).to_owned(),
+            to: self.alias(&hit.to_station).to_owned(),
+            date,
+        };
+        let rows = self.entry_rows(&key)?;
         find_row(rows, &hit.display_train).or_else(|| {
             hit.code
                 .split('/')
@@ -540,8 +553,8 @@ impl OnlineQueries {
         to: &str,
     ) -> Option<&HashMap<String, OnlineRow>> {
         self.entry_rows(&Key {
-            from: from.to_owned(),
-            to: to.to_owned(),
+            from: self.alias(from).to_owned(),
+            to: self.alias(to).to_owned(),
             date,
         })
     }
@@ -748,13 +761,15 @@ mod tests {
     }
 
     #[test]
-    fn key_uses_actual_stations_and_date() {
-        let hit = od_hit("Z132/Z133", "Z133");
-        let date = Date::new(2026, 12, 5).unwrap();
-        let key = Key::from_hit(date, &hit);
-        assert_eq!(key.from, "北京丰台");
-        assert_eq!(key.to, "广州白云");
-        assert_eq!(key.date, date);
+    fn aliases_normalize_same_city_stations() {
+        let mut online = OnlineQueries::default();
+        online
+            .aliases
+            .insert("北京".to_owned(), "北京南".to_owned());
+        assert_eq!(online.alias("北京"), "北京南");
+        assert_eq!(online.alias("北京南"), "北京南");
+        // 没有配置的站原样返回。
+        assert_eq!(online.alias("上海"), "上海");
     }
 
     #[test]
