@@ -20,6 +20,10 @@ pub enum Error {
     Parse(String),
     /// 站名没有对应的电报码。
     NoTelecode(String),
+    /// 12306 拒绝了这个查询，常见于查询日期超出预售期（也可能是请求被拦）。
+    ///
+    /// 这类失败重发同样的条件也不会有结果，见 [`Error::deterministic`]。
+    Rejected(String),
 }
 
 impl fmt::Display for Error {
@@ -31,7 +35,21 @@ impl fmt::Display for Error {
             Self::Api(message) => write!(f, "在线查询接口错误：{message}"),
             Self::Parse(message) => write!(f, "在线查询数据解析失败：{message}"),
             Self::NoTelecode(station) => write!(f, "找不到车站「{station}」的电报码"),
+            Self::Rejected(reason) => write!(f, "在线查询被拒绝：{reason}"),
         }
+    }
+}
+
+impl Error {
+    /// 同样的条件再发一次也不会有结果（配置错、站名没电报码、12306 拒绝查询）。
+    ///
+    /// 界面据此不做自动重试，只留手动「重试」：对确定性失败反复请求只会白打 12306，
+    /// 还会把「这个日期查不到」刷成「接口坏了」。
+    pub fn deterministic(&self) -> bool {
+        matches!(
+            self,
+            Self::Config(_) | Self::NoTelecode(_) | Self::Rejected(_)
+        )
     }
 }
 

@@ -174,7 +174,13 @@
   否则「正在查询」和失败页都没地方画。
 - **在线查询**是站站页唯一的在线开关（`OdSettings.online`，旧键 `online_fares` 仍可读，默认关）：
   `gui/src/online.rs` 用单 worker + `mpsc`，只调 `lltnet::Client::left_tickets`，按
-  `(from, to, date)` 去重、缓存 60 秒，失败 30 秒后再自动重试；余票只查所选日期
+  `(from, to, date)` 去重、缓存 60 秒，普通失败 30 秒后再自动重试。**确定性的失败（如 12306
+  不卖这一天）不自动重试**：`lltnet::Error::deterministic()` 为真的那种（`Rejected` / `Config` /
+  `NoTelecode`）在 `Entry` 里记成「确定性」、`entry_due` 直接返回 false，只留手动「重试」；
+  状态行也不能写成「失败，在线数据不可用」（那是给网络 / 接口故障的，不是给「这个日期查不到」的）。
+  这类判定见 `lltnet` 的 `html_error`：12306 超出预售期不是返回空结果，而是 302 到
+  `mormhweb/logFiles/error.html`，只有最终地址是那个页才算拒绝（别单凭「响应是 HTML」）；
+  余票只查所选日期
   （今天就是今天，不再自动改查明天），查不到按默认 `—` 显示。每帧 `poll()` 收结果，`od_results_ui` 里
   `sync()` 排队。票价用 `yp_info_new` 的实时价（不再走公布价接口），余票用 `*_num`；
   在线价缺失 / 失败时票价和余票都显示 `—`，不再回落到本地票价表。票价列按

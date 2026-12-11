@@ -1,5 +1,7 @@
 //! HTTP 细节：组装 `ureq` Agent、公共请求头、GET / POST 文本响应。
 
+use ureq::ResponseExt;
+
 use crate::Config;
 use crate::error::{Error, Result};
 
@@ -8,6 +10,11 @@ pub(crate) struct Fetched {
     pub(crate) status: u16,
     pub(crate) body: String,
     pub(crate) set_cookies: Vec<String>,
+    /// 跟完重定向后的最终地址。
+    ///
+    /// 12306 不卖某一天时会 302 到 `mormhweb/logFiles/error.html`，得靠它认出来
+    /// （见 `Client` 里的 `html_error`）。
+    pub(crate) uri: String,
 }
 
 /// 按配置组装 Agent（超时、UA、HTTP 状态码不自动当错误）。
@@ -80,6 +87,7 @@ fn finish(
 ) -> Result<Fetched> {
     let mut response = response.map_err(|error| Error::Http(error.to_string()))?;
     let status = response.status().as_u16();
+    let uri = response.get_uri().to_string();
     let set_cookies = response
         .headers()
         .get_all("set-cookie")
@@ -95,5 +103,6 @@ fn finish(
         status,
         body,
         set_cookies,
+        uri,
     })
 }

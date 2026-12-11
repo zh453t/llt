@@ -4,7 +4,9 @@
 //! 查不到的席别 / 行显示 `—`，不再回落到本地票价表。
 //! 同一站对的本地结果里，12306 有而本地没有的车次会补成新行（见 `app::od_online_rows`）；
 //! 「本地有、在线没有」的车次补查列车状态，明确不开行的移入不开行组。
-//! 一个站对只发一次请求，worker 串行执行并留出间隔，避免打爆 12306。
+//! 一个站对只发一次请求，worker 串行执行并留出间隔，避免打爆 12306；
+//! 普通失败按 `FAIL_TTL` 自动重试，12306 明确拒绝的那一天（超出预售期，
+//! `lltnet::Error::deterministic`）不重试，只留手动「重试」。
 //!
 //! 数据源统一为 `lltnet::Client::left_tickets`：它返回的 `yp_info_new` 是实时
 //! 票价，`*_num` 是余票，票价不再走公布价接口。二者口径一致，悬停里直接显示价格。
@@ -197,7 +199,44 @@ fn status_date(date: Date, hit: &OdResult) -> Date {
 
 struct Entry {
     at: Instant,
-    data: Result<HashMap<String, OnlineRow>, String>,
+    data: Result<HashMap<String, OnlineRow>, Failure>,
+}
+
+/// 一次失败：给界面看的文案 + 重发同样的条件还有没有意义。
+#[derive(Clone)]
+struct Failure {
+    message: String,
+    /// 确定性失败（12306 不卖这一天 / 车站没电报码）：不按 `FAIL_TTL` 自动重排。
+    deterministic: bool,
+}
+
+impl Failure {
+    fn new(error: lltnet::Error) -> Self {
+        Self {
+            deterministic: error.deterministic(),
+            message: error.to_string(),
+        }
+    }
+
+    /// 线程已退出 / 数据库没打开这类本地故障。
+    fn local(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            deterministic: false,
+        }
+    }
+}
+
+/// 缓存条目现在该不该重新排队。
+///
+/// 成功按 `CACHE_TTL` 过期；普通失败按 `FAIL_TTL` 自动重试；确定性失败
+/// （12306 就不卖这一天）永远不自动重排，等用户点「重试」。
+fn entry_due(entry: &Entry, now: Instant) -> bool {
+    match &entry.data {
+        Ok(_) => now.duration_since(entry.at) >= CACHE_TTL,
+        Err(failure) if failure.deterministic => false,
+        Err(_) => now.duration_since(entry.at) >= FAIL_TTL,
+    }
 }
 
 /// 补查「本地有、在线 leftTicket 没返回」的列车状态键。
@@ -223,7 +262,7 @@ enum Msg {
     Pair {
         generation: u64,
         key: Key,
-        result: Result<HashMap<String, OnlineRow>, String>,
+        result: Result<HashMap<String, OnlineRow>, Failure>,
     },
     Status {
         generation: u64,
@@ -255,7 +294,7 @@ pub struct OnlineQueries {
     active_set: HashSet<Key>,
     overflow: usize,
     last_success: Option<Instant>,
-    last_error: Option<String>,
+    last_error: Option<Failure>,
 }
 
 impl OnlineQueries {
@@ -418,15 +457,10 @@ impl OnlineQueries {
             if self.requested.contains(key) {
                 continue;
             }
-            if let Some(entry) = self.entries.get(key) {
-                let ttl = if entry.data.is_ok() {
-                    CACHE_TTL
-                } else {
-                    FAIL_TTL
-                };
-                if now.duration_since(entry.at) < ttl {
-                    continue;
-                }
+            if let Some(entry) = self.entries.get(key)
+                && !entry_due(entry, now)
+            {
+                continue;
             }
             if enqueued >= MAX_PAIRS {
                 self.overflow += 1;
@@ -445,7 +479,7 @@ impl OnlineQueries {
             } else {
                 self.tx = None;
                 self.rx = None;
-                self.last_error = Some("在线查询线程已退出".to_owned());
+                self.last_error = Some(Failure::local("在线查询线程已退出"));
                 break;
             }
         }
@@ -500,7 +534,7 @@ impl OnlineQueries {
         } else {
             self.tx = None;
             self.rx = None;
-            self.last_error = Some("在线查询线程已退出".to_owned());
+            self.last_error = Some(Failure::local("在线查询线程已退出"));
         }
     }
 
@@ -572,7 +606,6 @@ impl OnlineQueries {
         }
         entry.data.as_ref().ok()
     }
-
     /// 状态栏文案。开关自己已经写着「在线查询」，这里只写状态。
     pub fn status(&self) -> Option<String> {
         self.active_date?;
@@ -580,7 +613,13 @@ impl OnlineQueries {
             return Some("查询中…".to_owned());
         }
         if let Some(error) = &self.last_error {
-            return Some(format!("失败，在线数据不可用：{error}"));
+            // 确定性失败（12306 不卖这一天）不是「在线数据不可用」，别把这两种写成一个词；
+            // 那种情况下也不会自动重试，只有旁边的手动「重试」。
+            return Some(if error.deterministic {
+                error.message.clone()
+            } else {
+                format!("失败，在线数据不可用：{}", error.message)
+            });
         }
         self.last_success?;
         let time = jiff::ZonedDateTime::now().strftime("%H:%M").to_string();
@@ -602,13 +641,13 @@ impl OnlineQueries {
             return true;
         }
         let Some(db) = db else {
-            self.last_error = Some("数据库未打开".to_owned());
+            self.last_error = Some(Failure::local("数据库未打开"));
             return false;
         };
         let codes = match db.station_tele_codes() {
             Ok(codes) => codes,
             Err(error) => {
-                self.last_error = Some(format!("读取车站电报码失败：{error}"));
+                self.last_error = Some(Failure::local(format!("读取车站电报码失败：{error}")));
                 return false;
             }
         };
@@ -637,10 +676,10 @@ impl OnlineQueries {
                     Job::Pair { generation, key } => {
                         // 空数组也算成功：该站对当天确实可能一趟车都没有（如南通→哈尔滨西），
                         // 后面的列车状态补查还要靠这份「查过了、没有」的结论；预售期外接口
-                        // 返回 HTML 页面，会走下面的 `Err`。
+                        // 返回 HTML 页面，`lltnet` 会把它们分类成 `Rejected`。
                         let result = match client.left_tickets(&key.from, &key.to, key.date) {
                             Ok(board) => Ok(rows_from_board(board)),
-                            Err(error) => Err(error.to_string()),
+                            Err(error) => Err(Failure::new(error)),
                         };
                         Msg::Pair {
                             generation,
@@ -758,6 +797,73 @@ mod tests {
         // 站站页查 12-10、车次实际 12-09 从始发站开出：状态接口要查 12-09。
         hit.depart_day = 2;
         assert_eq!(status_date(date, &hit), Date::new(2026, 12, 9).unwrap());
+    }
+
+    fn entry(data: Result<HashMap<String, OnlineRow>, Failure>, age: Duration) -> Entry {
+        Entry {
+            at: Instant::now() - age,
+            data,
+        }
+    }
+
+    /// 12306 不卖这一天：不能按 `FAIL_TTL` 每 30 秒自动重发。
+    #[test]
+    fn rejected_dates_are_not_requeued() {
+        let now = Instant::now();
+        let rejected = Failure::new(lltnet::Error::Rejected(
+            "查询日期可能超出预售期，或请求被 12306 拦下".to_owned(),
+        ));
+        let ok = Ok(HashMap::new());
+        let transient = Failure::local("在线查询网络错误：timed out");
+
+        assert!(
+            !entry_due(&entry(Err(rejected), Duration::from_secs(3600)), now),
+            "确定性失败等一天也不该自动重试"
+        );
+        assert!(
+            !entry_due(&entry(ok.clone(), Duration::from_secs(30)), now),
+            "刚查到的结果在 CACHE_TTL 内不重查"
+        );
+        assert!(
+            entry_due(&entry(ok, Duration::from_secs(90)), now),
+            "过期的结果该重查"
+        );
+        assert!(
+            !entry_due(&entry(Err(transient.clone()), Duration::from_secs(5)), now),
+            "普通失败先等 FAIL_TTL"
+        );
+        assert!(
+            entry_due(&entry(Err(transient), Duration::from_secs(60)), now),
+            "普通失败过了 FAIL_TTL 自动重试"
+        );
+    }
+
+    /// 状态行要把「这个日期查不到」与「在线数据不可用」分开说。
+    #[test]
+    fn rejected_status_does_not_claim_the_whole_feature_is_broken() {
+        let status_of = |error: Failure| {
+            let online = OnlineQueries {
+                active_date: Some(Date::new(2026, 12, 10).unwrap()),
+                last_error: Some(error),
+                ..OnlineQueries::default()
+            };
+            assert!(online.has_error(), "失败一律给「重试」按钮");
+            online.status().expect("有错误就该有状态文字")
+        };
+
+        let rejected = status_of(Failure::new(lltnet::Error::Rejected(
+            "查询日期可能超出预售期，或请求被 12306 拦下".to_owned(),
+        )));
+        assert_eq!(
+            rejected,
+            "在线查询被拒绝：查询日期可能超出预售期，或请求被 12306 拦下"
+        );
+
+        let transient = status_of(Failure::local("在线查询网络错误：timed out"));
+        assert!(
+            transient.starts_with("失败，在线数据不可用："),
+            "{transient}"
+        );
     }
 
     #[test]

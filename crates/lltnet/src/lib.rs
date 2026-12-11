@@ -216,10 +216,8 @@ impl Client {
             &[("Cookie", cookie.as_str())]
         };
         let response = self.fetch(&url, &params, &init_url, headers)?;
-        if response.body.trim_start().starts_with('<') {
-            return Err(Error::Api(
-                "12306 返回了网页而不是余票数据，查询路径可能已变化".to_owned(),
-            ));
+        if let Some(error) = html_error(&response) {
+            return Err(error);
         }
         parse_left_tickets(&response.body)
     }
@@ -324,10 +322,13 @@ impl Client {
         Ok(timetable)
     }
 
-    /// 带重试的 GET：`2xx` 才算成功，响应体原样返回。
+    /// 带重试的 GET：`2xx` 才算成功。
     fn get_text(&self, url: &str, params: &[(&str, &str)], referer: &str) -> Result<String> {
-        self.fetch(url, params, referer, &[])
-            .map(|fetched| fetched.body)
+        let fetched = self.fetch(url, params, referer, &[])?;
+        if let Some(error) = html_error(&fetched) {
+            return Err(error);
+        }
+        Ok(fetched.body)
     }
 
     /// 带重试的 GET：返回状态码、响应体与 `Set-Cookie`。
@@ -360,13 +361,45 @@ impl Client {
         let mut last_error = None;
         for _ in 0..=self.config.retries {
             match http::post_form(&self.agent, url, params, referer, origin) {
-                Ok(fetched) if (200..300).contains(&fetched.status) => return Ok(fetched.body),
+                Ok(fetched) if (200..300).contains(&fetched.status) => {
+                    if let Some(error) = html_error(&fetched) {
+                        return Err(error);
+                    }
+                    return Ok(fetched.body);
+                }
                 Ok(fetched) => last_error = Some(Error::Status(fetched.status)),
                 Err(error) => last_error = Some(error),
             }
         }
         Err(last_error.unwrap_or_else(|| Error::Http("请求未执行".to_owned())))
     }
+}
+
+/// 12306 在「不卖这一天」时跳到的页面。
+///
+/// 余票、时刻表这些接口碰到查询日期超出预售期（也可能只是请求被拦）不是返回空结果，
+/// 而是 302 到这个页面，正文是「网络可能存在问题，请您重试一下！」。
+const REJECTION_PAGE: &str = "mormhweb/logFiles/error.html";
+
+/// 响应体是网页时转换成错误：确实是 12306 那个拒绝页就报 [`Error::Rejected`]
+/// （重发也没用），其它网页仍按「查询路径可能已变化」报 [`Error::Api`]。
+///
+/// 先看**最终地址**：拒绝页带 UTF-8 BOM（`\u{feff}<!DOCTYPE html>`），只凭「首字符是不是
+/// `<`」会漏判，然后掉进 JSON parser 报一个莫名其妙的解析错。单看「是 HTML」也不够：
+/// 页面改了、被风控拦下也是 HTML，那两种得让用户看到「接口可能变了」而不是「这个日期不卖」。
+fn html_error(fetched: &http::Fetched) -> Option<Error> {
+    if fetched.uri.contains(REJECTION_PAGE) {
+        return Some(Error::Rejected(
+            "查询日期可能超出预售期，或请求被 12306 拦下".to_owned(),
+        ));
+    }
+    let body = fetched.body.trim_start_matches('\u{feff}').trim_start();
+    if !body.starts_with('<') {
+        return None;
+    }
+    Some(Error::Api(
+        "12306 返回了网页而不是余票数据，查询路径可能已变化".to_owned(),
+    ))
 }
 
 /// 把响应里的若干条 `Set-Cookie` 拼成一个 `Cookie` 请求头。
@@ -413,6 +446,44 @@ mod tests {
         );
         assert_eq!(config.purpose_codes, "ADULT");
         assert_eq!(config.retries, 1);
+    }
+
+    /// 12306 的拒绝页要单独报「重发也没用」，不能当成「接口变了」。
+    #[test]
+    fn rejection_page_is_reported_as_deterministic() {
+        let fetched = |uri: &str, body: &str| http::Fetched {
+            status: 200,
+            body: body.to_owned(),
+            set_cookies: Vec::new(),
+            uri: uri.to_owned(),
+        };
+        // 超出预售期：302 跟完重定向后落在这个页面上。它的正文带 UTF-8 BOM，
+        // 旧代码先看「首字符是不是 `<`」会漏判，然后掉进 JSON parser。
+        let error = html_error(&fetched(
+            "https://www.12306.cn/mormhweb/logFiles/error.html",
+            "\u{feff}<!DOCTYPE html><html>网络可能存在问题，请您重试一下！</html>",
+        ))
+        .expect("拒绝页就该给错误");
+        assert!(matches!(error, Error::Rejected(_)), "{error:?}");
+        assert!(error.deterministic(), "拒绝页重发也没用，不该自动重试");
+
+        // 别的网页（接口改了 / 被风控拦下）保留原来的说法，仍然可以重试。
+        let error = html_error(&fetched(
+            "https://kyfw.12306.cn/otn/leftTicket/queryG",
+            "<html>waf</html>",
+        ))
+        .expect("是网页就该给错误");
+        assert!(matches!(error, Error::Api(_)), "{error:?}");
+        assert!(!error.deterministic());
+
+        // JSON 不是网页：交给 parser，不算这一档错误。
+        assert!(
+            html_error(&fetched(
+                "https://kyfw.12306.cn/otn/queryG",
+                "{\"data\":{}}"
+            ))
+            .is_none()
+        );
     }
 
     #[test]
