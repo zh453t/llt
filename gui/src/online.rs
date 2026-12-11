@@ -8,7 +8,7 @@
 //! 普通失败按 `FAIL_TTL` 自动重试，12306 明确拒绝的那一天（超出预售期，
 //! `lltnet::Error::deterministic`）不重试，只留手动「重试」。
 //!
-//! 数据源统一为 `lltnet::Client::left_tickets`：它返回的 `yp_info_new` 是实时
+//! 数据源统一为 `lltnet::Client::tickets`：它返回的 `yp_info_new` 是实时
 //! 票价，`*_num` 是余票，票价不再走公布价接口。二者口径一致，悬停里直接显示价格。
 
 use std::collections::{HashMap, HashSet};
@@ -159,20 +159,20 @@ fn rows_from_board(board: TicketBoard) -> HashMap<String, OnlineRow> {
         .collect()
 }
 
-/// 本地数据里的 `B` 后缀是车次号标记，匹配在线车次时去掉。
+/// 本地数据里的 `B` 后缀是车次号标记，匹配在线车次时去掉（`lltnet::train::base_code`）。
 fn code_base(code: &str) -> &str {
-    let code = code.trim();
-    code.strip_suffix('B').unwrap_or(code)
+    lltnet::train::base_code(code)
 }
 
-/// 按车次号取一行；大小写不敏感，兼容本地 `G532B` / 在线 `G532`。
+/// 按车次号取一行；大小写不敏感，兼容本地 `G532B` / `G532` / `Z132\u{2f}Z133` 这些写法。
 fn find_row<'a>(rows: &'a HashMap<String, OnlineRow>, code: &str) -> Option<&'a OnlineRow> {
-    let wanted = code_base(code);
-    rows.get(code).or_else(|| rows.get(wanted)).or_else(|| {
-        rows.iter()
-            .find(|(key, _)| code_base(key).eq_ignore_ascii_case(wanted))
-            .map(|(_, row)| row)
-    })
+    rows.get(code)
+        .or_else(|| rows.get(code_base(code)))
+        .or_else(|| {
+            rows.iter()
+                .find(|(key, _)| lltnet::train::code_matches(code, key))
+                .map(|(_, row)| row)
+        })
 }
 
 /// 列车状态接口用的车次号：优先出发站显示车次，空时取全名第一段，
@@ -677,7 +677,7 @@ impl OnlineQueries {
                         // 空数组也算成功：该站对当天确实可能一趟车都没有（如南通→哈尔滨西），
                         // 后面的列车状态补查还要靠这份「查过了、没有」的结论；预售期外接口
                         // 返回 HTML 页面，`lltnet` 会把它们分类成 `Rejected`。
-                        let result = match client.left_tickets(&key.from, &key.to, key.date) {
+                        let result = match client.tickets(&key.from, &key.to, key.date) {
                             Ok(board) => Ok(rows_from_board(board)),
                             Err(error) => Err(Failure::new(error)),
                         };

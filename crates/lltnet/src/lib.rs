@@ -1,23 +1,48 @@
-//! 12306 公开接口查询：站站票价、余票、车次搜索与在线时刻表。
+//! 12306 公开接口查询：站站余票、单车次细分票价、车次搜索与在线时刻表。
 //!
-//! 本层只负责网络与 DTO，`lltdb` 保持只读离线。
-//! GUI / CLI 拿到 [`PriceBoard`] 后自行决定是否覆盖本地票价表；[`TicketBoard`]
-//! 是实时余票（每次查询先访问 `leftTicket/init` 拿查询路径与 Cookie）；车次搜索与
-//! 在线时刻表（[`Client::timetable`]）只在离线库里没有这趟车时才用，拿到后也不写库。
+//! 本层只负责网络与 DTO，`lltdb` 保持只读离线；调用方拿到结果后自行决定怎么展示、
+//! 要不要覆盖本地数据，这里既不写库也不缓存查询结果。
+//!
+//! 用到的接口（全部匿名只读，不需要登录态）：
+//!
+//! | 接口 | 用途 | 入口 |
+//! |---|---|---|
+//! | `otn/leftTicket/init` | 取余票查询路径（`CLeftTicketUrl`）与匿名 Cookie | [`Client::tickets_by_telecode`] |
+//! | `otn/leftTicket/query*` | 余票 + 各席别参考价（`yp_info_new`） | [`Client::tickets_by_telecode`] |
+//! | `otn/leftTicket/queryTicketPrice` | 单车次分段细分票价（带折扣） | [`Client::train_prices`] |
+//! | `otn/queryTrainInfo/query` | 在线时刻表（经停站） | [`Client::timetable_by_train_no`] |
+//! | `search/v1/train/search` | 车次号 → 内部 `train_no` | [`Client::search_train`] |
+//! | `index12306/queryTrainStatus` | 当天是否开行 | [`Client::train_status`] |
+//!
+//! 每组接口都有一对入口：按站名 / 车次号的那个自己查车站电报码，带 `*_by_*` 后缀的
+//! 那个把解析交给调用方。
 //!
 //! ```no_run
 //! use jiff::civil::Date;
-//! use lltnet::{Client, Config, StationCodes};
+//! use lltnet::{Client, Config, SeatClass, StationCodes};
 //!
 //! let mut stations = StationCodes::default();
 //! stations.insert("北京南", "VNP");
 //! stations.insert("上海虹桥", "AOH");
 //! let client = Client::new(Config::default(), stations);
-//! let board = client
-//!     .prices("北京南", "上海虹桥", Date::new(2026, 12, 3).unwrap())
-//!     .unwrap();
-//! for train in board.trains {
-//!     println!("{} {:?}", train.code, train.price_yuan(lltnet::SeatClass::Ze));
+//! let date = Date::new(2026, 12, 3).unwrap();
+//!
+//! let board = client.tickets("北京南", "上海虹桥", date).unwrap();
+//! for train in &board.trains {
+//!     println!(
+//!         "{} 二等座 {:?} {:?}",
+//!         train.code,
+//!         train.availability(SeatClass::Ze),
+//!         train.price_yuan(SeatClass::Ze),
+//!     );
+//! }
+//!
+//! // `yp_info_new` 没给价时，按车次再取一次细分票价（带折扣）。
+//! if let Some(train) = board.find("G1") {
+//!     if train.price_tenths(SeatClass::Ze).is_none() {
+//!         let prices = client.train_prices(train, date).unwrap();
+//!         println!("细分票价：{:?}", prices.price_yuan(SeatClass::Ze));
+//!     }
 //! }
 //! ```
 //!
@@ -25,22 +50,23 @@
 //!
 //! | 模块 | 作用 |
 //! |---|---|
-//! | [`fare`] | 公开票价接口的响应模型、纯解析函数 |
-//! | [`ticket`] | 余票接口的响应模型、`yp_info_new` 价格解析 |
+//! | [`ticket`] | 余票接口的响应模型、字段下标、`yp_info_new` 价格解析 |
+//! | [`price`] | 单车次细分票价、价格单位换算（角 ↔ 元） |
+//! | [`train`] | 车次搜索 / 在线时刻表，本地车次号与 12306 的对齐 |
 //! | [`status`] | 列车状态（正常开行 / 本日不开行）的响应模型 |
-//! | [`train`] | 车次搜索 / 在线时刻表的响应模型、纯解析函数 |
-//! | [`seat`] | 席别代码 → 站站表四列的映射 |
+//! | [`seat`] | 席别、席别代码、站站表四列的映射 |
 //! | [`station`] | 站名 → 电报码（内存表 / `station_name.js`） |
+//! | [`error`] | 错误分类（哪些重发也没用） |
 //! | [`cache`] | 带 TTL 的内存缓存 |
-//!)
-//! 暂未包含：详细票价 `leftTicket/queryTicketPrice`、登录态 / 下单。
+//!
+//! 暂未包含：中转换乘（`lcquery/queryG`）、登录态 / 候补 / 下单。
 
 #![warn(missing_docs)]
 
 pub mod cache;
 pub mod error;
-pub mod fare;
 mod http;
+pub mod price;
 pub mod seat;
 pub mod station;
 pub mod status;
@@ -53,13 +79,13 @@ use jiff::civil::Date;
 
 pub use cache::TtlCache;
 pub use error::{Error, Result};
-pub use fare::{OnlineTrain, PriceBoard, format_tenths, parse_public_prices, parse_tenths};
+pub use price::{TrainPrices, format_tenths, parse_tenths, parse_train_prices};
 pub use seat::{FareSlot, SeatClass};
 pub use station::{StationCodes, parse_station_js};
 pub use status::{TrainStatus, parse_train_status};
 pub use ticket::{
     OnlineTicket, TicketAvailability, TicketBoard, parse_left_ticket_path, parse_left_tickets,
-    parse_yp_info_new,
+    parse_rotated_ticket_path, parse_yp_info_new,
 };
 pub use train::{
     OnlineStop, TrainMatch, TrainTimetable, parse_train_search, parse_train_timetable,
@@ -137,58 +163,22 @@ impl Client {
         self.stations = stations;
     }
 
-    /// 查询两个站名之间的公开票价。
-    pub fn prices(&self, from: &str, to: &str, date: Date) -> Result<PriceBoard> {
-        let from_code = self.stations.resolve(from)?;
-        let to_code = self.stations.resolve(to)?;
-        self.public_prices(from_code, to_code, date)
-    }
-
-    /// 查询两个电报码之间的公开票价（站名解析交给调用方）。
-    pub fn public_prices(
-        &self,
-        from_telecode: &str,
-        to_telecode: &str,
-        date: Date,
-    ) -> Result<PriceBoard> {
-        if from_telecode.is_empty() || to_telecode.is_empty() {
-            return Err(Error::Config("车站电报码不能为空".to_owned()));
-        }
-        let date = date.to_string();
-        let base = self.config.base_url.trim_end_matches('/');
-        let url = format!("{base}/otn/leftTicketPrice/queryAllPublicPrice");
-        let referer = format!("{base}/otn/leftTicket/init");
-        let params = [
-            ("leftTicketDTO.train_date", date.as_str()),
-            ("leftTicketDTO.from_station", from_telecode),
-            ("leftTicketDTO.to_station", to_telecode),
-            ("purpose_codes", self.config.purpose_codes.as_str()),
-        ];
-
-        let mut last_error = None;
-        for _ in 0..=self.config.retries {
-            match http::get(&self.agent, &url, &params, &referer) {
-                Ok((200, body)) => return parse_public_prices(&body),
-                Ok((status, _)) => last_error = Some(Error::Status(status)),
-                Err(error) => last_error = Some(error),
-            }
-        }
-        Err(last_error.unwrap_or_else(|| Error::Http("请求未执行".to_owned())))
-    }
-
     /// 查询两个站名之间的实时余票。
-    pub fn left_tickets(&self, from: &str, to: &str, date: Date) -> Result<TicketBoard> {
+    pub fn tickets(&self, from: &str, to: &str, date: Date) -> Result<TicketBoard> {
         let from_code = self.stations.resolve(from)?;
         let to_code = self.stations.resolve(to)?;
-        self.left_tickets_by_telecode(from_code, to_code, date)
+        self.tickets_by_telecode(from_code, to_code, date)
     }
 
     /// 查询两个电报码之间的实时余票（站名解析交给调用方）。
     ///
     /// 余票接口的 URL 后缀（`queryG` / `queryZ` / …）会变，所以先访问
     /// `leftTicket/init`：从页面里取 [`parse_left_ticket_path`]，顺手把响应里的
-    /// Cookie 带给查询接口。一次查询固定两个请求，不缓存登录态。
-    pub fn left_tickets_by_telecode(
+    /// Cookie 带给查询接口。常规一次查询两个请求，不缓存登录态。
+    ///
+    /// 页面和接口不同步时（页面还是旧后缀、接口已经切到新的），响应里只有一条
+    /// `c_url` 提示；这种情况下按 [`parse_rotated_ticket_path`] 再跟一次，只跟一次。
+    pub fn tickets_by_telecode(
         &self,
         from_telecode: &str,
         to_telecode: &str,
@@ -215,6 +205,19 @@ impl Client {
         } else {
             &[("Cookie", cookie.as_str())]
         };
+        let response = self.fetch(&url, &params, &init_url, headers)?;
+        if let Some(error) = html_error(&response) {
+            return Err(error);
+        }
+        let first = parse_left_tickets(&response.body);
+        let Err(error) = first else {
+            return first;
+        };
+        // 只在「原路径解析不了 + 12306 指明了新路径」时跟一次，别白白多打一个请求。
+        let Some(rotated) = rotated_follow_up(&path, &response.body) else {
+            return Err(error);
+        };
+        let url = format!("{base}/otn/{rotated}");
         let response = self.fetch(&url, &params, &init_url, headers)?;
         if let Some(error) = html_error(&response) {
             return Err(error);
@@ -253,12 +256,7 @@ impl Client {
         if from_telecode.is_empty() || to_telecode.is_empty() {
             return Err(Error::Config("车站电报码不能为空".to_owned()));
         }
-        let day = format!(
-            "{:04}{:02}{:02}",
-            date.year(),
-            u8::try_from(date.month()).unwrap_or(1),
-            u8::try_from(date.day()).unwrap_or(1)
-        );
+        let day = compact_date(date);
         let url = self.config.train_status_url.clone();
         let referer = "https://www.12306.cn/index/view/infos/train-query-status.html";
         let body = self.post_text(
@@ -275,11 +273,73 @@ impl Client {
         parse_train_status(&body)
     }
 
-    /// 按车次号 + 日期查在线时刻表（搜索 + `queryTrainInfo` 两步）。    ///
+    /// 按车次号 + 日期查在线时刻表（搜索 + `queryTrainInfo` 两步）。
+    ///
     /// 车次号写错、当日不开行、网络失败都会返回错误——界面据此回落成「没有这趟车」。
     pub fn timetable(&self, code: &str, date: Date) -> Result<TrainTimetable> {
         let hit = self.search_train(code, date)?;
         self.timetable_by_train_no(&hit.train_no, date)
+    }
+
+    /// 单车次的分段细分票价（`leftTicket/queryTicketPrice`，带折扣）。
+    ///
+    /// 直接用余票结果里的一行当参数（`train_no` / 上下列车序号 / `seat_types` 都在
+    /// [`OnlineTicket`] 里）。它和 `yp_info_new` 是两份数据：这里按**查询区间**给价，
+    /// 也能拿到 `yp_info_new` 空着的车次；用 [`OnlineTicket::merge_prices`] 补缺不覆盖。
+    /// 当天不开行 / 区间不存在时接口回空表（[`TrainPrices::is_empty`]），不算错误。
+    pub fn train_prices(&self, ticket: &OnlineTicket, date: Date) -> Result<TrainPrices> {
+        self.train_prices_by(
+            &ticket.train_no,
+            &ticket.from_station_no,
+            &ticket.to_station_no,
+            &ticket.seat_types,
+            date,
+        )
+    }
+
+    /// 已经拿到内部车次号与上下车序号时的原始入口（参数取自余票接口的一行）。
+    pub fn train_prices_by(
+        &self,
+        train_no: &str,
+        from_station_no: &str,
+        to_station_no: &str,
+        seat_types: &str,
+        date: Date,
+    ) -> Result<TrainPrices> {
+        let train_no = train_no.trim();
+        if train_no.is_empty() {
+            return Err(Error::Config("内部车次号不能为空".to_owned()));
+        }
+        let from_station_no = from_station_no.trim();
+        let to_station_no = to_station_no.trim();
+        if from_station_no.is_empty() || to_station_no.is_empty() {
+            return Err(Error::Config("上 / 下车站序号不能为空".to_owned()));
+        }
+        // `seat_types` 是接口侧的「哪些席别需要报价」，缺了它就只回空表。
+        let seat_types = seat_types.trim();
+        if seat_types.is_empty() {
+            return Err(Error::Config("可售席别代码不能为空".to_owned()));
+        }
+        let base = self.config.base_url.trim_end_matches('/');
+        let url = format!("{base}/otn/leftTicket/queryTicketPrice");
+        let referer = format!("{base}/otn/leftTicket/init");
+        let day = date.to_string();
+        let body = self.get_text(
+            &url,
+            &[
+                ("train_no", train_no),
+                ("from_station_no", from_station_no),
+                ("to_station_no", to_station_no),
+                ("seat_types", seat_types),
+                ("train_date", day.as_str()),
+            ],
+            &referer,
+        )?;
+        let mut prices = parse_train_prices(&body)?;
+        if prices.train_no.is_empty() {
+            prices.train_no = train_no.to_owned();
+        }
+        Ok(prices)
     }
 
     /// 车次号 → 12306 内部车次号。
@@ -289,12 +349,7 @@ impl Client {
             "{}/otn/leftTicket/init",
             self.config.base_url.trim_end_matches('/')
         );
-        let day = format!(
-            "{:04}{:02}{:02}",
-            date.year(),
-            u8::try_from(date.month()).unwrap_or(1),
-            u8::try_from(date.day()).unwrap_or(1)
-        );
+        let day = compact_date(date);
         let body = self.get_text(&url, &[("keyword", code.trim()), ("date", &day)], &referer)?;
         parse_train_search(&body, code)
     }
@@ -375,6 +430,24 @@ impl Client {
     }
 }
 
+/// 余票响应里的 `c_url` 与当前用的路径不同，才算「接口换路径了」。
+///
+/// 只跟一次：换完之后不管有没有数据都交给调用方，避免新旧路径回环地把请求一直发下去。
+fn rotated_follow_up(current_path: &str, body: &str) -> Option<String> {
+    let rotated = parse_rotated_ticket_path(body)?;
+    (rotated != current_path).then_some(rotated)
+}
+
+/// 接口用的紧凑日期 `yyyymmdd`（车次搜索 / 列车状态这两个接口要这个形状）。
+fn compact_date(date: Date) -> String {
+    format!(
+        "{:04}{:02}{:02}",
+        date.year(),
+        u8::try_from(date.month()).unwrap_or(1),
+        u8::try_from(date.day()).unwrap_or(1)
+    )
+}
+
 /// 12306 在「不卖这一天」时跳到的页面。
 ///
 /// 余票、时刻表这些接口碰到查询日期超出预售期（也可能只是请求被拦）不是返回空结果，
@@ -398,7 +471,7 @@ fn html_error(fetched: &http::Fetched) -> Option<Error> {
         return None;
     }
     Some(Error::Api(
-        "12306 返回了网页而不是余票数据，查询路径可能已变化".to_owned(),
+        "12306 返回了网页而不是接口数据，查询路径可能已变化".to_owned(),
     ))
 }
 
@@ -487,26 +560,57 @@ mod tests {
     }
 
     #[test]
-    fn prices_requires_station_codes() {
-        let client = Client::with_config(Config::default());
-        let error = client
-            .prices("北京南", "上海虹桥", Date::new(2026, 12, 3).unwrap())
-            .unwrap_err();
-        assert!(matches!(error, Error::NoTelecode(_)));
-    }
-
-    #[test]
     fn dates_are_iso_strings() {
         assert_eq!(Date::new(2026, 12, 3).unwrap().to_string(), "2026-12-03");
+        // 车次搜索 / 列车状态要 `yyyymmdd`，月份天数要补零。
+        assert_eq!(compact_date(Date::new(2026, 1, 5).unwrap()), "20260105");
+        assert_eq!(compact_date(Date::new(2026, 12, 3).unwrap()), "20261203");
     }
 
     #[test]
-    fn left_tickets_requires_station_codes() {
+    fn tickets_requires_station_codes() {
         let client = Client::with_config(Config::default());
         let error = client
-            .left_tickets("北京南", "上海虹桥", Date::new(2026, 12, 3).unwrap())
+            .tickets("北京南", "上海虹桥", Date::new(2026, 12, 3).unwrap())
             .unwrap_err();
         assert!(matches!(error, Error::NoTelecode(_)));
+    }
+
+    /// 细分票价的四个参数缺一个都不发请求（缺 `seat_types` 时接口只回空表，白打一次）。
+    #[test]
+    fn train_prices_requires_query_parameters() {
+        let client = Client::with_config(Config::default());
+        let date = Date::new(2026, 12, 3).unwrap();
+        for (train_no, from_no, to_no, seat_types) in [
+            ("", "01", "07", "OM9"),
+            ("24000000G10L", "", "07", "OM9"),
+            ("24000000G10L", "01", "", "OM9"),
+            ("24000000G10L", "01", "07", ""),
+        ] {
+            let error = client
+                .train_prices_by(train_no, from_no, to_no, seat_types, date)
+                .unwrap_err();
+            assert!(matches!(error, Error::Config(_)), "{error}");
+        }
+    }
+
+    /// 换路径只跟一次：`c_url` 跟当前路径一样时不要重发，避免两条旧路径来回打。
+    #[test]
+    fn rotated_path_only_follows_a_different_route() {
+        let body = r#"{"c_url":"leftTicket/queryZ","status":false,"messages":[]}"#;
+        assert_eq!(
+            rotated_follow_up("leftTicket/queryG", body).as_deref(),
+            Some("leftTicket/queryZ")
+        );
+        assert_eq!(rotated_follow_up("leftTicket/queryZ", body), None);
+        // 正常响应里没 c_url，不该多打一个请求。
+        assert_eq!(
+            rotated_follow_up(
+                "leftTicket/queryG",
+                r#"{"httpstatus":200,"status":true,"data":{"result":[]}}"#
+            ),
+            None
+        );
     }
 
     #[test]
@@ -525,10 +629,10 @@ mod tests {
 
     #[test]
     #[ignore = "需要访问 12306，手动运行 cargo test -p lltnet -- --ignored"]
-    fn fetches_live_left_tickets() {
+    fn fetches_live_tickets() {
         let client = Client::with_config(Config::default());
         let board = client
-            .left_tickets_by_telecode("VNP", "AOH", Date::new(2026, 12, 12).unwrap())
+            .tickets_by_telecode("VNP", "AOH", Date::new(2026, 12, 12).unwrap())
             .unwrap();
         assert!(!board.trains.is_empty(), "北京南 → 上海虹桥 应该有车");
         let train = board.find("G1").expect("样本里应有 G1");
@@ -569,17 +673,27 @@ mod tests {
         );
     }
 
+    /// 细分票价要能直接从余票的一行拿到参数（`train_no` / 序号 / `seat_types`）。
     #[test]
     #[ignore = "需要访问 12306，手动运行 cargo test -p lltnet -- --ignored"]
-    fn fetches_live_public_prices() {
+    fn fetches_live_train_prices() {
         let client = Client::with_config(Config::default());
-        let board = client
-            .public_prices("VNP", "AOH", Date::new(2026, 12, 5).unwrap())
-            .unwrap();
-        assert!(!board.trains.is_empty(), "北京南 → 上海虹桥 应该有车");
+        let date = Date::new(2026, 12, 12).unwrap();
+        let board = client.tickets_by_telecode("VNP", "AOH", date).unwrap();
         let train = board.find("G1").expect("样本里应有 G1");
-        // 公开票价接口只保证价格；余票字段可能为空（余票走另一支接口）。
-        assert!(train.price_tenths(SeatClass::Ze).is_some());
+        let prices = client.train_prices(train, date).unwrap();
+        assert_eq!(prices.train_no, train.train_no);
+        assert!(!prices.is_empty(), "G1 应该能拿到二等座价");
+        let tenths = prices.price_tenths(SeatClass::Ze).expect("二等座应该有价");
+        // 区间相同，两份数据只差折扣口径，不应该差出量级。
+        if let Some(from_ticket) = train.price_tenths(SeatClass::Ze) {
+            assert!((tenths - from_ticket).abs() <= from_ticket / 5);
+        }
+        // 往余票行里补价：已经有的席别不覆盖。
+        let mut merged = train.clone();
+        let before = merged.price_tenths(SeatClass::Ze);
+        merged.merge_prices(&prices);
+        assert_eq!(merged.price_tenths(SeatClass::Ze), before);
     }
 
     #[test]

@@ -232,7 +232,8 @@ pub struct PriceArgs {
     #[arg(long, value_name = "N")]
     pub index: Option<i64>,
 
-    /// 查询 12306 公开票价接口（在线），失败直接报错、不回落本地表
+    /// 走 12306 在线接口取实时票价（余票接口的 `yp_info_new`，没价时补查细分票价），
+    /// 失败直接报错、不回落本地表
     #[arg(long)]
     pub online: bool,
 

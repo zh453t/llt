@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use serde_json::Value;
+
 /// 在线查询结果。
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -59,4 +61,39 @@ impl From<serde_json::Error> for Error {
     fn from(error: serde_json::Error) -> Self {
         Self::Parse(error.to_string())
     }
+}
+
+/// 接口用 `message` / `messages` / `validateMessages` / `errorMsg` 说明原因时取成一句话，
+/// 没有就返回 `fallback`。
+///
+/// 余票、时刻表、细分票价三个接口的说明字段名不一样（还有只出现在其中两个上的），
+/// 取法统一在这里，几个解析模块只负责传自己的兜底文案。
+pub(crate) fn api_message(value: &Value, fallback: &str) -> String {
+    api_message_opt(value).unwrap_or_else(|| fallback.to_owned())
+}
+
+/// 同 [`api_message`]，但没有说明时返回 `None`，由调用方决定兜底文案。
+pub(crate) fn api_message_opt(value: &Value) -> Option<String> {
+    for key in ["message", "messages", "validateMessages", "errorMsg"] {
+        let Some(message) = value.get(key) else {
+            continue;
+        };
+        match message {
+            Value::String(text) if !text.trim().is_empty() => {
+                return Some(text.trim().to_owned());
+            }
+            Value::Array(items) => {
+                let joined = items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .concat();
+                if !joined.trim().is_empty() {
+                    return Some(joined.trim().to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }

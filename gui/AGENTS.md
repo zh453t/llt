@@ -173,7 +173,7 @@
   拿前一天的停站去画今天的车是错的。没有详情可画时详情栏也得在（`detail_open()`），
   否则「正在查询」和失败页都没地方画。
 - **在线查询**是站站页唯一的在线开关（`OdSettings.online`，旧键 `online_fares` 仍可读，默认关）：
-  `gui/src/online.rs` 用单 worker + `mpsc`，只调 `lltnet::Client::left_tickets`，按
+  `gui/src/online.rs` 用单 worker + `mpsc`，只调 `lltnet::Client::tickets`，按
   `(from, to, date)` 去重、缓存 60 秒，普通失败 30 秒后再自动重试。**确定性的失败（如 12306
   不卖这一天）不自动重试**：`lltnet::Error::deterministic()` 为真的那种（`Rejected` / `Config` /
   `NoTelecode`）在 `Entry` 里记成「确定性」、`entry_due` 直接返回 false，只留手动「重试」；

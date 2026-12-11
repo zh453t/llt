@@ -74,7 +74,7 @@ impl SeatClass {
         Self::Wz,
     ];
 
-    /// 12306 的席别代码（与 `SeatPrice` / `TicketPriceQueryDTO` 一致）。
+    /// 12306 的席别代码（`yp_info_new` 的分段与细分票价接口的裸键都用它）。
     pub fn code(self) -> &'static str {
         match self {
             Self::Yz => "1",
@@ -131,26 +131,29 @@ impl SeatClass {
         }
     }
 
-    /// 公开票价接口里的价格字段名；无座没有价格。
-    pub fn price_key(self) -> Option<&'static str> {
-        Some(match self {
-            Self::Yz => "yz_price",
-            Self::Rz => "rz_price",
-            Self::Yw => "yw_price",
-            Self::Rw => "rw_price",
-            Self::Gr => "gr_price",
-            Self::Zy => "zy_price",
-            Self::Ze => "ze_price",
-            Self::Tz => "tz_price",
-            Self::Gg => "gg_price",
-            Self::Yb => "yb_price",
-            Self::Swz => "swz_price",
-            Self::Srrb => "srrb_price",
-            Self::Wz => return None,
+    /// 12306 的席别代码 → 席别；未收录的码（其他 / 包厢等）返回 `None`。
+    ///
+    /// 细分票价接口会把同一个席别写成两个键：裸码（`9`）和带 `A` 前缀的整元键（`A9`）。
+    /// 后者的前缀由调用方先去掉再查这里（见 [`crate::price::parse_train_prices`]）。
+    pub fn from_code(code: &str) -> Option<Self> {
+        Some(match code {
+            "1" => Self::Yz,
+            "2" => Self::Rz,
+            "3" | "J" => Self::Yw,
+            "4" | "I" => Self::Rw,
+            "6" | "A" => Self::Gr,
+            "9" => Self::Swz,
+            "P" => Self::Tz,
+            "M" => Self::Zy,
+            "O" | "S" => Self::Ze,
+            "D" => Self::Gg,
+            "F" => Self::Srrb,
+            "W" | "WZ" => Self::Wz,
+            _ => return None,
         })
     }
 
-    /// 公开票价接口里的余票字段名。
+    /// 余票接口里的余票字段名。
     pub fn count_key(self) -> &'static str {
         match self {
             Self::Yz => "yz_num",
@@ -191,10 +194,50 @@ mod tests {
         assert_eq!(SeatClass::Ze.label(), "二等座");
         assert_eq!(SeatClass::Ze.short_label(), "二等");
         assert_eq!(SeatClass::Gr.short_label(), "高软");
-        assert_eq!(SeatClass::Yz.price_key(), Some("yz_price"));
-        assert_eq!(SeatClass::Wz.price_key(), None);
         assert_eq!(SeatClass::Wz.count_key(), "wz_num");
         assert_eq!(SeatClass::Yw.slot(), Some(FareSlot::HardSleeper));
         assert_eq!(SeatClass::Swz.slot(), None);
+    }
+
+    /// `yp_info_new`、细分票价接口、候补单都靠这把「代码 ↔ 席别」的映射，必须双向一致。
+    #[test]
+    fn seat_codes_round_trip() {
+        for seat in SeatClass::ALL {
+            let code = seat.code();
+            if code.is_empty() {
+                // 包座（优一等）没有可以往返的代码。
+                assert_eq!(SeatClass::from_code(code), None);
+                continue;
+            }
+            assert_eq!(
+                SeatClass::from_code(code),
+                Some(*seat),
+                "{} 的代码 {code} 应能反查回来",
+                seat.label()
+            );
+        }
+        // 细分票价接口的 `A` 前缀键要先剥前缀，这里不该认得。
+        assert_eq!(SeatClass::from_code("A9"), None);
+        assert_eq!(SeatClass::from_code("X"), None);
+    }
+
+    /// 代码与席别要能互相推出来：解析侧（`from_code`）和拼接口参数侧（`code`）
+    /// 一旦不一致，价格 / 余票会静默落到错误的席别上。
+    #[test]
+    fn code_round_trips() {
+        for seat in SeatClass::ALL {
+            let code = seat.code();
+            if code.is_empty() {
+                continue;
+            }
+            assert_eq!(SeatClass::from_code(code), Some(*seat), "{code}");
+        }
+        // 别名与未收录的码。
+        assert_eq!(SeatClass::from_code("J"), Some(SeatClass::Yw));
+        assert_eq!(SeatClass::from_code("WZ"), Some(SeatClass::Wz));
+        assert_eq!(SeatClass::from_code("A"), Some(SeatClass::Gr));
+        assert_eq!(SeatClass::from_code("A9"), None);
+        assert_eq!(SeatClass::from_code("H"), None);
+        assert_eq!(SeatClass::from_code(""), None);
     }
 }

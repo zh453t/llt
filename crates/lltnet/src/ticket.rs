@@ -13,7 +13,8 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, api_message, api_message_opt};
+use crate::price::{TrainPrices, format_tenths, parse_tenths};
 use crate::seat::{FareSlot, SeatClass};
 
 /// 余票接口 `result` 数组的字段顺序（位置敏感，但只按名字取）。
@@ -91,11 +92,19 @@ pub struct TicketBoard {
 }
 
 impl TicketBoard {
-    /// 按车次号（含字母前缀，如 `G1`）找一条。
+    /// 按车次号（含字母前缀，如 `G1`）找一条，大小写不敏感。
     pub fn find(&self, code: &str) -> Option<&OnlineTicket> {
         self.trains
             .iter()
             .find(|train| train.code.eq_ignore_ascii_case(code))
+    }
+
+    /// 按**本地**车次号找一条：兼容本地数据的 `B` 后缀（`G532B`）与方向写法
+    /// （`Z132/Z133`），见 [`crate::train::code_matches`]。
+    pub fn find_matching(&self, local_code: &str) -> Option<&OnlineTicket> {
+        self.trains
+            .iter()
+            .find(|train| crate::train::code_matches(local_code, &train.code))
     }
 }
 
@@ -255,7 +264,23 @@ impl OnlineTicket {
 
     /// 某席别的参考价，格式化为元（如 `177.5`）。
     pub fn price_yuan(&self, seat: SeatClass) -> Option<String> {
-        self.price_tenths(seat).map(crate::fare::format_tenths)
+        self.price_tenths(seat).map(format_tenths)
+    }
+
+    /// 用细分票价接口的结果补上 `yp_info_new` 里缺的席别价，返回补了几个。
+    ///
+    /// 只补缺、不覆盖：`yp_info_new` 是同一份查询里的实时价，两边不一致时以它为准。
+    /// 该车次当天不开行 / 区间不对时细分票价接口会回空表，这时什么也不改。
+    pub fn merge_prices(&mut self, prices: &TrainPrices) -> usize {
+        let mut added = 0;
+        for (seat, tenths) in &prices.prices {
+            if self.prices.contains_key(seat) {
+                continue;
+            }
+            self.prices.insert(*seat, *tenths);
+            added += 1;
+        }
+        added
     }
 
     /// 按站站四列取一个席别的余票原文。
@@ -292,13 +317,13 @@ pub fn parse_left_tickets(body: &str) -> Result<TicketBoard> {
         .and_then(Value::as_i64)
         .unwrap_or_default() as i32;
     if http_status != 0 && http_status != 200 {
-        return Err(Error::Api(api_message(&root)));
+        return Err(Error::Api(api_message(&root, NO_TICKETS)));
     }
     if root.get("status").and_then(Value::as_bool) == Some(false) {
-        return Err(Error::Api(api_message(&root)));
+        return Err(Error::Api(api_message(&root, NO_TICKETS)));
     }
     let Some(data_value) = root.get("data") else {
-        return Err(Error::Api(api_message(&root)));
+        return Err(Error::Api(api_message(&root, NO_TICKETS)));
     };
     let Some(data) = data_value.as_object() else {
         let text = data_value
@@ -307,7 +332,7 @@ pub fn parse_left_tickets(body: &str) -> Result<TicketBoard> {
             .filter(|text| !text.is_empty());
         return Err(match text {
             Some(text) => Error::Api(text.to_owned()),
-            None => Error::Api(api_message(&root)),
+            None => Error::Api(api_message(&root, NO_TICKETS)),
         });
     };
     let mut station_names = BTreeMap::new();
@@ -319,10 +344,8 @@ pub fn parse_left_tickets(body: &str) -> Result<TicketBoard> {
         }
     }
     let Some(rows) = data.get("result").and_then(Value::as_array) else {
-        let mut message = api_message(&root);
-        if message == "接口未返回余票数据" {
-            message = api_message(data_value);
-        }
+        // 说明有时挂在 `data` 上（`data` 是对象但没 `result`），两处都看一眼。
+        let message = api_message_opt(data_value).unwrap_or_else(|| api_message(&root, NO_TICKETS));
         return Err(Error::Api(message));
     };
     let mut trains = Vec::with_capacity(rows.len());
@@ -373,6 +396,28 @@ pub fn parse_left_ticket_path(html: &str) -> Result<String> {
     Ok(path.to_owned())
 }
 
+/// 从余票响应里取 12306 的「换路径」提示（`c_url`）。
+///
+/// 12306 换查询后缀时，`leftTicket/query*` 不返回余票，而是先回
+/// `{"c_url":"leftTicket/queryZ","status":false}`；同一时刻 init 页面上的
+/// `CLeftTicketUrl` 往往还是旧的，所以光靠 [`parse_left_ticket_path`] 兜不住，
+/// 得按这条提示再发一次。
+///
+/// 只认 `leftTicket/query` + 至多 3 个大写字母后缀。这个值要拿去拼 URL，不能顺着
+/// 响应把请求发到任意路径上：换域、`..`、带查询串、带 `/otn/` 之外前缀的一律丢弃，
+/// 返回 `None` 让调用方按原来的解析错误上报。
+pub fn parse_rotated_ticket_path(body: &str) -> Option<String> {
+    let root: Value = serde_json::from_str(body).ok()?;
+    let raw = root.get("c_url")?.as_str()?.trim();
+    let path = raw.trim_start_matches('/');
+    let path = path.strip_prefix("otn/").unwrap_or(path);
+    let suffix = path.strip_prefix("leftTicket/query")?;
+    if suffix.len() > 3 || !suffix.chars().all(|c| c.is_ascii_uppercase()) {
+        return None;
+    }
+    Some(path.to_owned())
+}
+
 /// 解析 `yp_info_new`：每 10 个字符一段，格式是「席别码 + 5 位价格 + 4 位张数」。
 ///
 /// 价格单位「角」，与 [`crate::parse_tenths`] 一致；张数 ≥ 3000 是 12306 前端的
@@ -401,7 +446,7 @@ pub fn parse_yp_info_new(raw: &str) -> BTreeMap<SeatClass, i64> {
             };
             seat
         };
-        let Some(price) = crate::fare::parse_tenths(price) else {
+        let Some(price) = parse_tenths(price) else {
             continue;
         };
         prices.entry(seat).or_insert(price);
@@ -409,23 +454,9 @@ pub fn parse_yp_info_new(raw: &str) -> BTreeMap<SeatClass, i64> {
     prices
 }
 
-/// `yp_info_new` 的席别码 → [`SeatClass`]。未收录的码（其他 / 包厢等）返回 `None`。
+/// `yp_info_new` 的席别码 → [`SeatClass`]，与细分票价接口共用 [`SeatClass::from_code`]。
 fn seat_from_code(code: &str) -> Option<SeatClass> {
-    Some(match code {
-        "1" => SeatClass::Yz,
-        "2" => SeatClass::Rz,
-        "3" | "J" => SeatClass::Yw,
-        "4" | "I" => SeatClass::Rw,
-        "6" | "A" => SeatClass::Gr,
-        "9" => SeatClass::Swz,
-        "P" => SeatClass::Tz,
-        "M" => SeatClass::Zy,
-        "O" | "S" => SeatClass::Ze,
-        "D" => SeatClass::Gg,
-        "F" => SeatClass::Srrb,
-        "W" | "WZ" => SeatClass::Wz,
-        _ => return None,
-    })
+    SeatClass::from_code(code)
 }
 
 /// 按字段名取一条竖线串里的值；字段不存在时返回空串。
@@ -449,29 +480,8 @@ fn counts_from(fields: &[&str]) -> BTreeMap<SeatClass, String> {
     counts
 }
 
-/// 接口的 `message` / `messages` / `validateMessages` / `errorMsg` 统一取成一句话。
-fn api_message(value: &Value) -> String {
-    for key in ["message", "messages", "validateMessages", "errorMsg"] {
-        let Some(message) = value.get(key) else {
-            continue;
-        };
-        match message {
-            Value::String(text) if !text.trim().is_empty() => return text.clone(),
-            Value::Array(items) => {
-                let joined = items
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .collect::<Vec<_>>()
-                    .join("");
-                if !joined.trim().is_empty() {
-                    return joined;
-                }
-            }
-            _ => {}
-        }
-    }
-    "接口未返回余票数据".to_owned()
-}
+/// 余票接口什么也没说时的兜底文案。
+const NO_TICKETS: &str = "接口未返回余票数据";
 
 #[cfg(test)]
 mod tests {
@@ -655,5 +665,37 @@ mod tests {
             "leftTicket/queryA"
         );
         assert!(parse_left_ticket_path("<html>没有路径</html>").is_err());
+    }
+
+    #[test]
+    fn parses_rotated_path() {
+        // 换后缀时的真实形状：没有 data，只有 c_url 和 status=false。
+        let body = r#"{"c_url":"leftTicket/queryZ","status":false,"messages":[]}"#;
+        assert_eq!(
+            parse_rotated_ticket_path(body).as_deref(),
+            Some("leftTicket/queryZ")
+        );
+        assert_eq!(
+            parse_rotated_ticket_path(r#"{"c_url":"/otn/leftTicket/queryX"}"#).as_deref(),
+            Some("leftTicket/queryX")
+        );
+
+        // c_url 会拿去拼 URL：只认 leftTicket/query + 大写后缀，别的一律不要。
+        for hostile in [
+            r#"{"c_url":"https://example.com/leftTicket/queryZ"}"#,
+            r#"{"c_url":"leftTicket/query/../../cdm/query"}"#,
+            r#"{"c_url":"leftTicket/queryZ?x=1"}"#,
+            r#"{"c_url":"leftTicket/queryZZZZ"}"#,
+            r#"{"c_url":"leftTicket/queryz"}"#,
+            r#"{"c_url":"lcquery/queryG"}"#,
+            r#"{"c_url":""}"#,
+            r#"{"c_url":42}"#,
+        ] {
+            assert_eq!(parse_rotated_ticket_path(hostile), None, "{hostile}");
+        }
+
+        // 正常余票响应、非 JSON 都不算换路径。
+        assert_eq!(parse_rotated_ticket_path(&sample_body()), None);
+        assert_eq!(parse_rotated_ticket_path("<html></html>"), None);
     }
 }

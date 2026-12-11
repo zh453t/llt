@@ -27,17 +27,6 @@ pub(crate) fn agent(config: &Config) -> ureq::Agent {
     ureq::Agent::new_with_config(agent_config)
 }
 
-/// 发一个 GET，返回 `(HTTP 状态码, UTF-8 响应体)`。
-pub(crate) fn get(
-    agent: &ureq::Agent,
-    url: &str,
-    params: &[(&str, &str)],
-    referer: &str,
-) -> Result<(u16, String)> {
-    let fetched = get_with(agent, url, params, referer, &[])?;
-    Ok((fetched.status, fetched.body))
-}
-
 /// 发一个 GET，额外带 `headers`，并保留响应里的 `Set-Cookie`。
 pub(crate) fn get_with(
     agent: &ureq::Agent,

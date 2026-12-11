@@ -8132,25 +8132,13 @@ fn od_display_code(hit: &OdResult) -> &str {
     }
 }
 
-/// 本地数据里的 `B` 后缀是车次号标记，比较时去掉。
-fn normalize_od_code(code: &str) -> &str {
-    let code = code.trim();
-    code.strip_suffix('B').unwrap_or(code)
-}
-
-/// 本地车次是否就是 12306 返回的这个车次号（兼容 `Z132/Z133` 这种方向写法）。
+/// 本地车次是否就是 12306 返回的这个车次号（兼容 `Z132/Z133` 这种方向写法与 `B` 后缀）。
 ///
 /// 本地数据会给部分车次加 `B` 后缀（`G532B`、`C5225/C5228B`），12306 用
-/// 基础号（`G532` / `C5228`）；比较时统一去掉末尾的 `B`。
+/// 基础号（`G532` / `C5228`）；口径在 `lltnet::train::code_matches`，这里只是逐个候选试一遍。
 fn od_matches_code(hit: &OdResult, online_code: &str) -> bool {
-    let online = normalize_od_code(online_code);
-    hit.display_train
-        .split('/')
-        .any(|part| normalize_od_code(part).eq_ignore_ascii_case(online))
-        || hit
-            .code
-            .split('/')
-            .any(|part| normalize_od_code(part).eq_ignore_ascii_case(online))
+    lltnet::train::code_matches(&hit.display_train, online_code)
+        || lltnet::train::code_matches(&hit.code, online_code)
 }
 
 /// `HH:MM` 历时 → 分钟；在线接口也可能给 `24:xx` 这类跨零点时刻。

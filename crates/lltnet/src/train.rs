@@ -8,7 +8,7 @@
 
 use serde_json::Value;
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, api_message_opt};
 
 /// `search/v1/train/search` 里与车次号完全一致的那一条。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -104,7 +104,7 @@ pub fn parse_train_search(body: &str, code: &str) -> Result<TrainMatch> {
 /// 空表和失败对界面是同一件事，都会回落成「没有这趟车」。
 pub fn parse_train_timetable(body: &str) -> Result<TrainTimetable> {
     let root: Value = serde_json::from_str(body)?;
-    if let Some(message) = api_message(&root) {
+    if let Some(message) = api_message_opt(&root) {
         return Err(Error::Api(message));
     }
     let rows = root
@@ -134,6 +134,31 @@ pub fn parse_train_timetable(body: &str) -> Result<TrainTimetable> {
         });
     }
     Ok(timetable)
+}
+
+/// 本地车次号里的 `B` 后缀（`G532B`）是本地数据的标记，12306 只认基础号。
+pub fn base_code(code: &str) -> &str {
+    let code = code.trim();
+    code.strip_suffix('B').unwrap_or(code)
+}
+
+/// 本地车次号与 12306 返回的车次号是不是同一趟。
+///
+/// 本地库有几种与 12306 不同的写法：
+/// - `B` 后缀：`G532B` 对应 12306 的 `G532`；
+/// - 方向写法：`Z132/Z133` 是同一趟车两个方向，12306 只返回其中一条；
+/// - 大小写：统一按不敏感比较。
+///
+/// `local` 与 `online` 两侧的 `B` 后缀都会去掉（本地同时写了 `C5225/C5228B` 这种）。
+pub fn code_matches(local: &str, online: &str) -> bool {
+    let online = base_code(online);
+    if online.is_empty() {
+        return false;
+    }
+    local
+        .split('/')
+        .map(base_code)
+        .any(|part| !part.is_empty() && part.eq_ignore_ascii_case(online))
 }
 
 /// 停留分钟数：两个时刻都有、且发车不早于到达（早于就是跨零点，加一天）。
@@ -170,28 +195,6 @@ fn text(row: &Value, key: &str) -> String {
         .unwrap_or_default()
         .trim()
         .to_owned()
-}
-
-/// 接口的 `message` / `messages`；没有就返回 `None`。
-fn api_message(root: &Value) -> Option<String> {
-    for key in ["message", "messages"] {
-        let Some(value) = root.get(key) else { continue };
-        match value {
-            Value::String(text) if !text.trim().is_empty() => return Some(text.clone()),
-            Value::Array(items) => {
-                let joined = items
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .collect::<Vec<_>>()
-                    .join("");
-                if !joined.trim().is_empty() {
-                    return Some(joined);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
 }
 
 #[cfg(test)]
@@ -289,5 +292,21 @@ mod tests {
         assert!(error.to_string().contains("时刻表"));
         let error = parse_train_timetable(r#"{"status":false,"messages":["系统忙"]}"#).unwrap_err();
         assert!(error.to_string().contains("系统忙"));
+    }
+
+    /// 本地车次号的三种写法（`B` 后缀 / 方向 / 大小写）都要能对上 12306 的车次号。
+    #[test]
+    fn code_matching_handles_local_conventions() {
+        assert!(code_matches("Z132/Z133", "Z133"));
+        assert!(code_matches("Z132/Z133", "z132"));
+        assert!(code_matches("G532B", "G532"));
+        assert!(code_matches("C5225/C5228B", "C5228"));
+        // 在线号带 B 后缀时同样去掉再比。
+        assert!(code_matches("G532", "G532B"));
+        assert!(!code_matches("G1", "G2"));
+        assert!(!code_matches("", "G1"));
+        assert!(!code_matches("G1", ""));
+        assert_eq!(base_code(" G532B "), "G532");
+        assert_eq!(base_code("G1"), "G1");
     }
 }

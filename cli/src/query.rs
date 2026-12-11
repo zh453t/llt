@@ -396,13 +396,9 @@ fn online_price(
     }
     let client = lltnet::Client::new(config, stations);
     let board = client
-        .left_tickets(&from.station, &to.station, date)
+        .tickets(&from.station, &to.station, date)
         .map_err(|err| anyhow!("在线票价查询失败：{err}"))?;
-    let Some(train) = board
-        .trains
-        .iter()
-        .find(|train| code_matches(&summary.code, &train.code))
-    else {
+    let Some(mut train) = board.find_matching(&summary.code).cloned() else {
         bail!(
             "在线接口没有找到 {}（{} → {}）",
             summary.code,
@@ -410,6 +406,15 @@ fn online_price(
             to.station
         );
     };
+    // `yp_info_new` 没给价（部分管内 / 折扣车次）时，再取一次单车次细分票价。
+    let mut detail = false;
+    if train.prices.is_empty() {
+        match client.train_prices(&train, date) {
+            Ok(prices) => detail = train.merge_prices(&prices) > 0,
+            Err(error) => eprintln!("（细分票价查询失败，忽略：{error}）"),
+        }
+    }
+    let train = &train;
     let seats: Vec<lltnet::SeatClass> = lltnet::SeatClass::ALL
         .iter()
         .copied()
@@ -448,6 +453,7 @@ fn online_price(
                 "start_time": train.start_time,
                 "arrive_time": train.arrive_time,
                 "lishi": train.lishi,
+                "price_source": if detail { "detail" } else { "ticket" },
                 "prices": prices,
             },
         }));
@@ -461,7 +467,17 @@ fn online_price(
     ];
     eprintln!("{}", banner(&summary.code, &notes));
     let mut fields = Fields::new(0);
-    fields.push("来源", format!("12306 实时票价（{}）", train.code));
+    fields.push(
+        "来源",
+        format!(
+            "12306 实时票价（{}）",
+            if detail {
+                "细分票价接口"
+            } else {
+                "余票接口"
+            }
+        ),
+    );
     fields.push("车次", format!("{} · {}", train.code, train.train_no));
     fields.push(
         "时刻",
@@ -477,13 +493,6 @@ fn online_price(
     }
     fields.print();
     Ok(())
-}
-
-/// 本地车次号可能带 `/`（`Z132/Z133`），在线接口只给一个方向。
-fn code_matches(local: &str, online: &str) -> bool {
-    local
-        .split('/')
-        .any(|part| part.eq_ignore_ascii_case(online))
 }
 
 /// 某站对在各票价表里的原始记录（对应 `tools/decode_price.py --pair`）。
@@ -1618,9 +1627,10 @@ mod tests {
 
     #[test]
     fn online_codes_match_direction_variants() {
-        assert!(code_matches("Z132/Z133", "Z133"));
-        assert!(code_matches("G1", "g1"));
-        assert!(!code_matches("G1", "G2"));
+        // 口径在 `lltnet::train`（那边有自己的完整用例），这里只确认 CLI 走的是同一套。
+        assert!(lltnet::train::code_matches("Z132/Z133", "Z133"));
+        assert!(lltnet::train::code_matches("G1", "g1"));
+        assert!(!lltnet::train::code_matches("G1", "G2"));
     }
 
     #[test]
