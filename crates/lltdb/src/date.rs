@@ -11,6 +11,18 @@ pub fn ymd(date: Date) -> i64 {
     i64::from(date.year()) * 10_000 + i64::from(date.month()) * 100 + i64::from(date.day())
 }
 
+/// `YYYYMMDD` -> `Date`；位数或月日不合法时返回 `None`。
+///
+/// [`ymd`] 的反向。在线结果（`TrainSummary.date_from`、列车状态查询日）里只剩
+/// 整数，要换回 [`Date`] 才能做日历运算与比较。
+#[must_use]
+pub fn from_ymd(value: i64) -> Option<Date> {
+    let year = i16::try_from(value / 10_000).ok()?;
+    let month = i8::try_from((value / 100) % 100).ok()?;
+    let day = i8::try_from(value % 100).ok()?;
+    Date::new(year, month, day).ok()
+}
+
 /// 把查询日期按停站的「第几天」倒推该车次的始发日期（`YYYYMMDD`）。
 ///
 /// 夜间车在次日到达本站时，`day = 2`，始发日期应是查询日的前一天。
@@ -197,6 +209,16 @@ mod tests {
         assert_eq!(date_ymd(20261028), "2026-10-28");
         assert_eq!(date_ymd(0), "");
         assert_eq!(weekday_cn(date), "周三");
+    }
+
+    #[test]
+    fn from_ymd_is_the_inverse_of_ymd() {
+        let date = Date::new(2026, 10, 28).unwrap();
+        assert_eq!(from_ymd(ymd(date)), Some(date));
+        // 老数据 / 占位值不能变成「某年某月某日」。
+        assert_eq!(from_ymd(0), None);
+        assert_eq!(from_ymd(20261301), None);
+        assert_eq!(from_ymd(-1), None);
     }
 
     #[test]

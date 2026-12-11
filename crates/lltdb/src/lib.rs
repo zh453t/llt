@@ -139,6 +139,10 @@ pub struct StationStop {
     pub dwell_min: i64,
     /// 这是始发后的第几天（1 起）。
     pub day: i64,
+    /// 到达时刻换算成分钟数（从始发当天 0 点起，跨天已累加）。
+    pub arrive_min: i64,
+    /// 发车时刻换算成分钟数（同上）。
+    pub depart_min: i64,
     /// 本站的累计里程。
     pub km: i64,
     /// 开行区间首日（`YYYYMMDD`）。
@@ -418,7 +422,7 @@ impl Db {
         let sql = format!(
             "SELECT s.station, t.train_index, t.train, t.type, t.first_station, t.last_station,
                     s.arrive, s.depart, s.dwell_min, s.day, s.km, t.date_from, t.date_to,
-                    t.rule_index, s.display_train
+                    t.rule_index, s.display_train, s.arrive_min, s.depart_min
              FROM stops s
              JOIN trains t ON t.train_index = s.train_index
              WHERE s.station_index IN ({placeholders})
@@ -438,6 +442,8 @@ impl Db {
                 depart: text(row, 7)?,
                 dwell_min: int(row, 8)?,
                 day: int(row, 9)?,
+                arrive_min: int(row, 15)?,
+                depart_min: int(row, 16)?,
                 km: int(row, 10)?,
                 date_from: int(row, 11)?,
                 date_to: int(row, 12)?,
@@ -1017,6 +1023,11 @@ mod tests {
         assert!(board.iter().any(|row| row.station == "上海虹桥"));
         let g1 = board.iter().find(|row| row.code == "G1").unwrap();
         assert_eq!(g1.station, "北京南");
+        // 发车分钟数是「始发当天起算」的累计值：平掉整天的部分要对上 `HH:MM` 原文。
+        let expected =
+            g1.depart[..2].parse::<i64>().unwrap() * 60 + g1.depart[3..5].parse::<i64>().unwrap();
+        assert_eq!(g1.depart_min % (24 * 60), expected);
+        assert_eq!(g1.arrive_min, expected);
     }
 
     #[test]

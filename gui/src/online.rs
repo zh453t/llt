@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use jiff::civil::Date;
 use lltdb::OdResult;
-use lltdb::date::origin_ymd;
+use lltdb::date::{from_ymd, origin_ymd};
 use lltnet::{FareSlot, OnlineTicket, SeatClass, StationCodes, TicketBoard, TrainStatus};
 
 /// 在线查询的缓存时间。
@@ -159,15 +159,10 @@ fn rows_from_board(board: TicketBoard) -> HashMap<String, OnlineRow> {
         .collect()
 }
 
-/// 本地数据里的 `B` 后缀是车次号标记，匹配在线车次时去掉（`lltnet::train::base_code`）。
-fn code_base(code: &str) -> &str {
-    lltnet::train::base_code(code)
-}
-
-/// 按车次号取一行；大小写不敏感，兼容本地 `G532B` / `G532` / `Z132\u{2f}Z133` 这些写法。
+/// 按车次号取一行；大小写不敏感，兼容本地 `G532B` / `G532` / `Z132/Z133` 这些写法。
 fn find_row<'a>(rows: &'a HashMap<String, OnlineRow>, code: &str) -> Option<&'a OnlineRow> {
     rows.get(code)
-        .or_else(|| rows.get(code_base(code)))
+        .or_else(|| rows.get(lltnet::train::base_code(code)))
         .or_else(|| {
             rows.iter()
                 .find(|(key, _)| lltnet::train::code_matches(code, key))
@@ -175,26 +170,20 @@ fn find_row<'a>(rows: &'a HashMap<String, OnlineRow>, code: &str) -> Option<&'a 
         })
 }
 
-/// 列车状态接口用的车次号：优先出发站显示车次，空时取全名第一段，
-/// 再去掉本地数据里的 `B` 后缀（12306 只认 `G532`，查 `G532B` 会说未查到）。
+/// 列车状态接口只能问一个车次号：取出发站显示的那个、空时退回全名，
+/// 去掉本地数据的 `B` 后缀与 `/` 后的另一方向（12306 只认 `G532`，查 `G532B` 会说未查到）。
 fn status_code(hit: &OdResult) -> &str {
     let code = if hit.display_train.is_empty() {
-        hit.code.split('/').next().unwrap_or("").trim()
+        &hit.code
     } else {
         &hit.display_train
     };
-    code_base(code)
+    lltnet::train::query_code(code)
 }
 
 /// 列车状态接口按「乘车日期」查：跨天车用实际出发日期，而不是站站页的查询日期。
 fn status_date(date: Date, hit: &OdResult) -> Date {
-    let value = origin_ymd(date, hit.depart_day);
-    Date::new(
-        (value / 10_000) as i16,
-        ((value / 100) % 100) as i8,
-        (value % 100) as i8,
-    )
-    .unwrap_or(date)
+    from_ymd(origin_ymd(date, hit.depart_day)).unwrap_or(date)
 }
 
 struct Entry {
@@ -744,13 +733,6 @@ pub(crate) fn local_only_rows<'a>(
 mod tests {
     use super::*;
     use lltnet::TicketAvailability;
-
-    #[test]
-    fn strips_b_suffix_for_matching() {
-        assert_eq!(code_base("G532B"), "G532");
-        assert_eq!(code_base("C5228B"), "C5228");
-        assert_eq!(code_base("G1"), "G1");
-    }
 
     fn od_hit(code: &str, display_train: &str) -> OdResult {
         OdResult {

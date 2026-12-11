@@ -16,6 +16,7 @@ use serde_json::Value;
 use crate::error::{Error, Result, api_message, api_message_opt};
 use crate::price::{TrainPrices, format_tenths, parse_tenths};
 use crate::seat::{FareSlot, SeatClass};
+use crate::train::{parse_clock, parse_duration};
 
 /// 余票接口 `result` 数组的字段顺序（位置敏感，但只按名字取）。
 ///
@@ -265,6 +266,44 @@ impl OnlineTicket {
     /// 某席别的参考价，格式化为元（如 `177.5`）。
     pub fn price_yuan(&self, seat: SeatClass) -> Option<String> {
         self.price_tenths(seat).map(format_tenths)
+    }
+
+    /// 发车钟点（当天分钟数），接口原文没法解析时 `None`。
+    pub fn depart_minutes(&self) -> Option<i64> {
+        parse_clock(&self.start_time)
+    }
+
+    /// 到达钟点（当天分钟数）；跨了几天看 [`OnlineTicket::arrive_day`]。
+    pub fn arrive_minutes(&self) -> Option<i64> {
+        parse_clock(&self.arrive_time)
+    }
+
+    /// 查询区间的历时（分钟）。
+    ///
+    /// 优先用接口给的 `lishi`（长交路可能超过 24 小时）；它缺了才用发 / 到钟点推，
+    /// 到达早于发车就是跨零点、补一天。
+    pub fn duration_minutes(&self) -> Option<i64> {
+        if let Some(minutes) = parse_duration(&self.lishi) {
+            return Some(minutes);
+        }
+        let depart = self.depart_minutes()?;
+        let arrive = self.arrive_minutes()?;
+        Some(if arrive >= depart {
+            arrive - depart
+        } else {
+            arrive + 24 * 60 - depart
+        })
+    }
+
+    /// 到达是发车后第几天（1 起，与本地数据的 `arrive_day` 同口径）。
+    ///
+    /// 历时推不出来时算 1：毫不犹豫地把一趟车标成「次日到达」比不标更糟。
+    pub fn arrive_day(&self) -> i64 {
+        let depart = self.depart_minutes().unwrap_or(0);
+        let Some(duration) = self.duration_minutes() else {
+            return 1;
+        };
+        1 + (depart + duration).div_euclid(24 * 60)
     }
 
     /// 用细分票价接口的结果补上 `yp_info_new` 里缺的席别价，返回补了几个。
@@ -607,6 +646,55 @@ mod tests {
             train.availability(SeatClass::Yz),
             TicketAvailability::Unknown
         );
+    }
+
+    /// 历时与跨天：接口给了 `lishi` 就用它；只给钟点时按「到达早于发车 = 跨零点」推。
+    ///
+    /// 这两个口径以前在界面里各写一份，跨天算错过一次，所以钉在这里。
+    #[test]
+    fn duration_and_arrive_day_follow_lishi_then_clock() {
+        let train = |start: &str, arrive: &str, lishi: &str| {
+            let mut fields = vec![""; 59];
+            fields[3] = "T1";
+            fields[6] = "VNP";
+            fields[8] = start;
+            fields[9] = arrive;
+            fields[10] = lishi;
+            let row = fields.join("|");
+            parse_left_tickets(&format!(
+                r#"{{"httpstatus":200,"status":true,"data":{{"result":["{row}"]}}}}"#
+            ))
+            .unwrap()
+            .trains
+            .remove(0)
+        };
+
+        // 同日：06:30 → 11:24。
+        let day = train("06:30", "11:24", "04:54");
+        assert_eq!(day.depart_minutes(), Some(390));
+        assert_eq!(day.arrive_minutes(), Some(684));
+        assert_eq!(day.duration_minutes(), Some(294));
+        assert_eq!(day.arrive_day(), 1);
+
+        // 跨零点：20:00 → 次日 02:30，`lishi` 是 06:30。
+        let night = train("20:00", "02:30", "06:30");
+        assert_eq!(night.duration_minutes(), Some(390));
+        assert_eq!(night.arrive_day(), 2);
+
+        // 没有 `lishi`：用钟点推，到达早于发车就是跨天。
+        let inferred = train("20:00", "02:30", "");
+        assert_eq!(inferred.duration_minutes(), Some(390));
+        assert_eq!(inferred.arrive_day(), 2);
+
+        // 历时超过一天（长交路）按 `lishi` 走，不从钟点硬推。
+        let long = train("10:00", "12:10", "26:10");
+        assert_eq!(long.duration_minutes(), Some(1570));
+        assert_eq!(long.arrive_day(), 2);
+
+        // 时刻全都解析不了：不猜，算当天到达。
+        let blank = train("", "", "");
+        assert_eq!(blank.duration_minutes(), None);
+        assert_eq!(blank.arrive_day(), 1);
     }
 
     #[test]

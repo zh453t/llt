@@ -88,7 +88,8 @@ pub use ticket::{
     parse_rotated_ticket_path, parse_yp_info_new,
 };
 pub use train::{
-    OnlineStop, TrainMatch, TrainTimetable, parse_train_search, parse_train_timetable,
+    OnlineStop, TrainMatch, TrainTimetable, parse_clock, parse_duration, parse_train_search,
+    parse_train_timetable, query_code,
 };
 
 /// 在线查询配置。

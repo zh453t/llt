@@ -14,7 +14,7 @@ use crate::config::Tab;
 use crate::online::{OnlineFare, OnlineQueries, OnlineRow};
 use crate::train_online::{State as OnlineTrainState, TrainLookup};
 use crate::{columns, config, fonts, theme};
-use lltdb::date::{date_window, date_ymd, origin_ymd, today, weekday_cn, ymd};
+use lltdb::date::{date_window, date_ymd, from_ymd, origin_ymd, today, weekday_cn, ymd};
 use lltdb::extras::{DiningCar, Duty, DutySegment, ViaPoint};
 use lltdb::fare::{Fare, FareQuery, yuan};
 use lltdb::{Db, OdResult, StationStop, Stop, TrainDetail, TrainSummary};
@@ -1174,8 +1174,8 @@ impl LltApp {
         else {
             return;
         };
-        // `date_from` 是 `YYYYMMDD`，换回 `Date` 好去比查询条件。
-        let Some(date) = ymd_to_date(date) else {
+        // `date_from` 是 `YYYYMMDD`，换回 `Date` 才能和 `TrainLookup` 的查询条件对上。
+        let Some(date) = from_ymd(date) else {
             return;
         };
         self.open_online_train(&code, date);
@@ -5586,14 +5586,6 @@ fn dwell_text(dwell_min: i64) -> String {
     }
 }
 
-/// `HH:MM` → 当天分钟数；解析不了就 `None`。
-fn clock_minutes_opt(text: &str) -> Option<i64> {
-    let (hour, minute) = text.trim().split_once(':')?;
-    let hour: i64 = hour.parse().ok()?;
-    let minute: i64 = minute.parse().ok()?;
-    (0..24).contains(&hour).then_some(hour * 60 + minute)
-}
-
 /// 在线结果的摘要行：日期 · 站数 · 车型，后面跟一个「在线」标记。
 fn online_query_line(ui: &mut Ui, code: &str, date: Date, timetable: &TrainTimetable) {
     let mut summary = format!(
@@ -5636,19 +5628,6 @@ fn online_train_failed_ui(ui: &mut Ui, error: &str, retry: impl FnOnce()) {
             retry();
         }
     });
-}
-
-/// `YYYYMMDD` → 日期；位数 / 月日不合法时 `None`。
-///
-/// 在线详情缓存里只有 `TrainSummary.date_from`（`YYYYMMDD`），回到这趟车时要换回
-/// `Date` 才能和 `TrainLookup` 的查询条件对上。
-fn ymd_to_date(value: i64) -> Option<Date> {
-    Date::new(
-        (value / 10_000) as i16,
-        ((value / 100) % 100) as i8,
-        (value % 100) as i8,
-    )
-    .ok()
 }
 
 /// 手上有没有这趟车、这一天的在线时刻表（详情用的那份）。
@@ -5724,16 +5703,23 @@ fn online_detail(code: &str, date: Date, timetable: &TrainTimetable) -> TrainDet
         .enumerate()
         .map(|(index, stop)| {
             let day = stop.day.max(1);
-            let arrive = stop.arrive.clone().or_else(|| stop.depart.clone());
-            let depart = stop.depart.clone().or_else(|| stop.arrive.clone());
-            let arrive_min = arrive
-                .as_deref()
-                .and_then(clock_minutes_opt)
-                .map_or(0, |minute| (day - 1) * 1440 + minute);
-            let depart_min = depart
-                .as_deref()
-                .and_then(clock_minutes_opt)
-                .map_or(arrive_min, |minute| (day - 1) * 1440 + minute);
+            // 首站没有到达、终到站没有发车：缺的那一头按「到达 = 发车 / 发车 = 到达」补
+            // （本地数据的口径），「用时」那类按 `depart_min - arrive_min` 算才对得上。
+            let arrive_min = stop
+                .arrive_minutes()
+                .or_else(|| stop.depart_minutes())
+                .unwrap_or(0);
+            let depart_min = stop.depart_minutes().unwrap_or(arrive_min);
+            let arrive = stop
+                .arrive
+                .clone()
+                .or_else(|| stop.depart.clone())
+                .unwrap_or_default();
+            let depart = stop
+                .depart
+                .clone()
+                .or_else(|| stop.arrive.clone())
+                .unwrap_or_default();
             Stop {
                 seq: index as i64 + 1,
                 station: stop.station.clone(),
@@ -5746,8 +5732,8 @@ fn online_detail(code: &str, date: Date, timetable: &TrainTimetable) -> TrainDet
                 },
                 platform: String::new(),
                 is_turn: false,
-                arrive: arrive.unwrap_or_default(),
-                depart: depart.unwrap_or_default(),
+                arrive,
+                depart,
                 dwell_min: stop.dwell_min.unwrap_or(0),
                 km: 0,
                 day,
@@ -8069,14 +8055,6 @@ impl Default for SortState {
     }
 }
 
-/// `HH:MM` → 分钟。跨天信息在 `day` 里，排序按表上看到的钟点走。
-fn clock_minutes(text: &str) -> i64 {
-    let mut parts = text.split(':');
-    let hour: i64 = parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
-    let minute: i64 = parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
-    hour * 60 + minute
-}
-
 /// 站站结果排序：开行 / 不开行两组各自排，组间顺序不变。
 ///
 /// 票价排序只看在线实时价；缺价的行排在最后（升序 / 降序都一样），这样切换方向时
@@ -8115,8 +8093,10 @@ fn od_sort_key(hit: &OdResult, sort: SortState, fare: Option<i64>) -> (bool, i64
             Some(price) => (false, price),
             None => (true, 0),
         },
-        SortKey::Depart => (false, clock_minutes(&hit.depart)),
-        SortKey::Arrive => (false, clock_minutes(&hit.arrive)),
+        // 用库里的累计分钟（跨天已累加），别拿 `HH:MM` 原文去比：
+        // 次日 00:30 的到达按钟点会排到当晚 23:00 前面。
+        SortKey::Depart => (false, hit.depart_min),
+        SortKey::Arrive => (false, hit.arrive_min),
         SortKey::Duration => (false, hit.duration_min()),
         SortKey::Km => (false, hit.km()),
     };
@@ -8139,14 +8119,6 @@ fn od_display_code(hit: &OdResult) -> &str {
 fn od_matches_code(hit: &OdResult, online_code: &str) -> bool {
     lltnet::train::code_matches(&hit.display_train, online_code)
         || lltnet::train::code_matches(&hit.code, online_code)
-}
-
-/// `HH:MM` 历时 → 分钟；在线接口也可能给 `24:xx` 这类跨零点时刻。
-fn lishi_minutes(text: &str) -> Option<i64> {
-    let (hour, minute) = text.trim().split_once(':')?;
-    let hour: i64 = hour.parse().ok()?;
-    let minute: i64 = minute.parse().ok()?;
-    (0..60).contains(&minute).then_some(hour * 60 + minute)
 }
 
 /// 在线行是否落在查询的同城组内。
@@ -8179,13 +8151,10 @@ fn online_od_result(ticket: &OnlineTicket, date: Date) -> Option<OdResult> {
     }
     let depart = ticket.start_time.trim().to_owned();
     let arrive = ticket.arrive_time.trim().to_owned();
-    let depart_min = clock_minutes(&depart);
-    let duration = lishi_minutes(&ticket.lishi).unwrap_or_else(|| {
-        let clock = clock_minutes(&arrive) - depart_min;
-        if clock >= 0 { clock } else { clock + 24 * 60 }
-    });
-    let arrive_min = depart_min + duration;
-    let arrive_day = 1 + arrive_min.div_euclid(24 * 60);
+    // 分钟与跨天口径都在 `lltnet`（`OnlineTicket`）里，这里只做字段搬运。
+    let depart_min = ticket.depart_minutes().unwrap_or(0);
+    let arrive_min = depart_min + ticket.duration_minutes().unwrap_or(0);
+    let arrive_day = ticket.arrive_day();
     // 在线结果已经是按查询日期筛过的；跨天车也按查询日算开行，不能拿
     // `start_train_date`（可能是前一天）去和查询日比。
     let travel_date = ymd(date);
@@ -8262,9 +8231,9 @@ fn online_lowest_fare(online: &OnlineQueries, date: Date, hit: &OdResult) -> Opt
 fn sort_station(rows: &mut [&StationStop], sort: SortState) {
     rows.sort_by_key(|stop| {
         let value = match sort.key {
-            SortKey::Arrive => clock_minutes(&stop.arrive),
+            SortKey::Arrive => stop.arrive_min,
             SortKey::Km => stop.km,
-            SortKey::Depart | SortKey::Duration | SortKey::Fare => clock_minutes(&stop.depart),
+            SortKey::Depart | SortKey::Duration | SortKey::Fare => stop.depart_min,
         };
         if sort.desc { -value } else { value }
     });
@@ -10361,17 +10330,67 @@ mod tests {
     }
 
     #[test]
-    fn clock_minutes_parses_clock_time() {
-        assert_eq!(clock_minutes("00:05"), 5);
-        assert_eq!(clock_minutes("07:40"), 460);
-        assert_eq!(clock_minutes("23:59"), 1439);
-        // 坏数据不 panic，按 0 点处理。
-        assert_eq!(clock_minutes(""), 0);
-    }
-
-    #[test]
     fn unknown_ticket_defaults_to_dash() {
         assert_eq!(ticket_text(TicketAvailability::Unknown), "—");
+    }
+
+    /// 在线时刻表 → 详情：首站没到达、终到站没发车要补成同一刻，跨天要用累计分钟。
+    ///
+    /// 详情列的「用时」按 `depart_min - arrive_min` 算，漏补一头就会多出负一个小时。
+    #[test]
+    fn online_detail_fills_missing_clocks_and_accumulates_days() {
+        let timetable = lltnet::TrainTimetable {
+            train_no: "24000000G10L".to_owned(),
+            class_name: "高速动车".to_owned(),
+            stops: vec![
+                lltnet::OnlineStop {
+                    station: "北京南".to_owned(),
+                    code: String::new(),
+                    arrive: None,
+                    depart: Some("20:00".to_owned()),
+                    dwell_min: None,
+                    day: 1,
+                    day_text: "当日到达".to_owned(),
+                },
+                lltnet::OnlineStop {
+                    station: "天津南".to_owned(),
+                    code: "G1".to_owned(),
+                    arrive: Some("02:30".to_owned()),
+                    depart: Some("02:40".to_owned()),
+                    dwell_min: Some(10),
+                    day: 2,
+                    day_text: "次日到达".to_owned(),
+                },
+                lltnet::OnlineStop {
+                    station: "上海虹桥".to_owned(),
+                    code: "G1".to_owned(),
+                    arrive: Some("05:10".to_owned()),
+                    depart: None,
+                    dwell_min: None,
+                    day: 2,
+                    day_text: "次日到达".to_owned(),
+                },
+            ],
+        };
+        let date = Date::new(2026, 12, 12).unwrap();
+        let detail = online_detail("G1", date, &timetable);
+
+        // 首站：到达按发车补。
+        assert_eq!(detail.stops[0].arrive, "20:00");
+        assert_eq!(detail.stops[0].arrive_min, 20 * 60);
+        assert_eq!(detail.stops[0].depart_min, 20 * 60);
+        // 次日：累计分钟 = 1440 + 钟点（排序与「用时」靠它）。
+        assert_eq!(detail.stops[1].arrive_min, 24 * 60 + 150);
+        assert_eq!(detail.stops[1].depart_min, 24 * 60 + 160);
+        assert_eq!(detail.stops[1].dwell_min, 10);
+        // 终到站：发车按到达补。
+        assert_eq!(detail.stops[2].depart, "05:10");
+        assert_eq!(detail.stops[2].depart_min, detail.stops[2].arrive_min);
+        // 在线数据没有里程与车站下标，开行区间就写查询那一天。
+        assert_eq!(detail.stops[1].km, 0);
+        assert_eq!(detail.summary.days, 2);
+        assert_eq!(detail.summary.date_from, 20261212);
+        assert_eq!(detail.summary.date_to, 20261212);
     }
 
     /// 站站表里点在线补录行：认得出是哪一趟，且不会误开本地详情。

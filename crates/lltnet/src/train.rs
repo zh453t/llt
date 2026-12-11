@@ -44,6 +44,20 @@ pub struct OnlineStop {
     pub day_text: String,
 }
 
+impl OnlineStop {
+    /// 到达时刻换算成「始发当天 0 点起」的分钟数（跨天已累加）；缺时刻时 `None`。
+    ///
+    /// 按本地数据的口径：累计分钟 = `(day - 1) * 1440 + 钟点`。
+    pub fn arrive_minutes(&self) -> Option<i64> {
+        cumulative_minutes(self.arrive.as_deref()?, self.day)
+    }
+
+    /// 发车时刻的累计分钟数（同上）。
+    pub fn depart_minutes(&self) -> Option<i64> {
+        cumulative_minutes(self.depart.as_deref()?, self.day)
+    }
+}
+
 /// 一趟车的在线时刻表。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TrainTimetable {
@@ -161,10 +175,18 @@ pub fn code_matches(local: &str, online: &str) -> bool {
         .any(|part| !part.is_empty() && part.eq_ignore_ascii_case(online))
 }
 
+/// 本地记录 → 12306 接口能认的**单个**车次号。
+///
+/// 本地可能写 `Z132/Z133`（方向）或 `G532B`（带 `B` 后缀），这两种 12306 都不认：
+/// 取 `/` 前第一段、去掉 `B`。列车状态这类只能问一个车次号的接口用它。
+pub fn query_code(code: &str) -> &str {
+    base_code(code.split('/').next().unwrap_or_default())
+}
+
 /// 停留分钟数：两个时刻都有、且发车不早于到达（早于就是跨零点，加一天）。
 fn dwell_minutes(stop: &OnlineStop) -> Option<i64> {
-    let arrive = minutes(stop.arrive.as_deref()?)?;
-    let depart = minutes(stop.depart.as_deref()?)?;
+    let arrive = parse_clock(stop.arrive.as_deref()?)?;
+    let depart = parse_clock(stop.depart.as_deref()?)?;
     let span = if depart >= arrive {
         depart - arrive
     } else {
@@ -174,12 +196,36 @@ fn dwell_minutes(stop: &OnlineStop) -> Option<i64> {
     (span > 0).then_some(span)
 }
 
-/// `HH:MM` → 当天分钟数。
-fn minutes(text: &str) -> Option<i64> {
+/// `HH:MM` → 当天分钟数；`----` / `--` / 空串与越界的钟点都算「没有」。
+///
+/// 12306 的时刻字段有两种空值写法，余票行与时刻表都会碰到，所以放在这里共用。
+pub fn parse_clock(text: &str) -> Option<i64> {
+    let text = text.trim();
+    if text.is_empty() || text.starts_with("--") {
+        return None;
+    }
     let (hour, minute) = text.split_once(':')?;
     let hour: i64 = hour.trim().parse().ok()?;
     let minute: i64 = minute.trim().parse().ok()?;
-    (0..24).contains(&hour).then_some(hour * 60 + minute)
+    (0..24).contains(&hour).then(|| hour * 60 + minute)
+}
+
+/// 历时原文 → 分钟。
+///
+/// 接口里是 `HH:MM` 形状，但**小时可以 ≥ 24**（长交路会出现 `26:10`），所以不能只收
+/// 两位数小时；空值 / 非数字返回 `None`。
+pub fn parse_duration(text: &str) -> Option<i64> {
+    let text = text.trim();
+    let (hour, minute) = text.split_once(':')?;
+    let hour: i64 = hour.trim().parse().ok()?;
+    let minute: i64 = minute.trim().parse().ok()?;
+    (hour >= 0 && (0..60).contains(&minute)).then_some(hour * 60 + minute)
+}
+
+/// `(day - 1) * 1440 + 钟点`：本地数据与界面都用这个累计口径。
+fn cumulative_minutes(clock: &str, day: i64) -> Option<i64> {
+    let minute = parse_clock(clock)?;
+    Some((day.max(1) - 1) * 24 * 60 + minute)
 }
 
 /// 时刻字段：`----` / 空串都算「没有」。
@@ -294,7 +340,8 @@ mod tests {
         assert!(error.to_string().contains("系统忙"));
     }
 
-    /// 本地车次号的三种写法（`B` 后缀 / 方向 / 大小写）都要能对上 12306 的车次号。
+    /// 本地车次号的三种写法（`B` 后缀 / 方向 / 大小写）都要能对上 12306 的车次号，
+    /// 反过来要给接口只留一个车次号时用 [`query_code`]。
     #[test]
     fn code_matching_handles_local_conventions() {
         assert!(code_matches("Z132/Z133", "Z133"));
@@ -308,5 +355,42 @@ mod tests {
         assert!(!code_matches("G1", ""));
         assert_eq!(base_code(" G532B "), "G532");
         assert_eq!(base_code("G1"), "G1");
+        // 给接口只留一个号：先取方向写法的一段，再去 `B`。
+        assert_eq!(query_code("Z132/Z133"), "Z132");
+        assert_eq!(query_code(" C5225/C5228B "), "C5225");
+        assert_eq!(query_code("G532B"), "G532");
+        assert_eq!(query_code(""), "");
+    }
+
+    /// 时刻 / 历时的两种空值与「小时可以 ≥ 24」都要认。
+    #[test]
+    fn clock_and_duration_parsing() {
+        assert_eq!(parse_clock("06:30"), Some(390));
+        assert_eq!(parse_clock(" 23:59 "), Some(1439));
+        assert_eq!(parse_clock("----"), None);
+        assert_eq!(parse_clock("--"), None);
+        assert_eq!(parse_clock(""), None);
+        assert_eq!(parse_clock("24:00"), None);
+        assert_eq!(parse_duration("04:54"), Some(294));
+        // 长交路的历时会超过一天，别按钟点卡 24 小时。
+        assert_eq!(parse_duration("26:10"), Some(1570));
+        assert_eq!(parse_duration("04:60"), None);
+        assert_eq!(parse_duration(""), None);
+    }
+
+    /// 累计分钟 = `(day - 1) * 1440 + 钟点`，跟本地数据同一口径。
+    #[test]
+    fn stop_minutes_accumulate_across_days() {
+        let stops = parse_train_timetable(
+            r#"{"status":true,"data":{"data":[
+            {"station_name":"A","arrive_time":"----","start_time":"20:00","arrive_day_diff":"0"},
+            {"station_name":"B","arrive_time":"02:30","start_time":"02:40","arrive_day_diff":"1"}
+        ]}}"#,
+        )
+        .unwrap();
+        assert_eq!(stops.stops[0].depart_minutes(), Some(1200));
+        assert_eq!(stops.stops[0].arrive_minutes(), None);
+        assert_eq!(stops.stops[1].arrive_minutes(), Some(1440 + 150));
+        assert_eq!(stops.stops[1].depart_minutes(), Some(1440 + 160));
     }
 }
