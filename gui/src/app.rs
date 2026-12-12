@@ -6154,28 +6154,87 @@ fn via_row_height(line: &str, row_height: f32, line_height: f32) -> f32 {
     row_height + (segments as f32 - 1.0) * line_height
 }
 
-/// 经由的图例：圆点颜色和表格一一对应，文字保持常规颜色。
-fn via_legend_ui(ui: &mut Ui) {
-    let accent = ui.visuals().hyperlink_color;
-    let warn = ui.visuals().warn_fg_color;
-    let weak = ui.visuals().weak_text_color();
-    legend_item(ui, accent, "停站", "车次在该站办理客运，站名用蓝色");
-    legend_item(ui, warn, "换线", "由此进入另一条线路，线路名用橙色");
-    // 不只线路所：数据里没有收录、或不办理客运的车站都会落到这一类，
-    // 所以图例用「非办客」而不是具体的「线路所」。
-    legend_item(
-        ui,
-        weak,
+/// 经由图例三项的文案与悬停说明，颜色按顺序取「停站（蓝）/ 换线（橙）/ 非办客（灰）」。
+///
+/// 不只线路所：数据里没有收录、或不办理客运的车站都会落到第三类，
+/// 所以图例用「非办客」而不是具体的「线路所」。
+///
+/// 文案放这里而不是直接写在 [`via_legend_ui`] 里，是因为 [`via_legend_width`] 要按
+/// 同一份文案量宽度——抬头把图例并进同一行时靠它定宽，两处写成两份就会对不上。
+const VIA_LEGEND: [(&str, &str); 3] = [
+    ("停站", "车次在该站办理客运，站名用蓝色"),
+    ("换线", "由此进入另一条线路，线路名用橙色"),
+    (
         "非办客",
         "不办理客运的站点：线路所、信号所、未收录的货运站等，可被「只看车站」隐藏",
-    );
+    ),
+];
+
+/// 图例项里圆点与文字之间的间距（[`via_legend_width`] 要和它一致）。
+const LEGEND_DOT_GAP: f32 = 3.0;
+
+/// 经由的图例：圆点颜色和表格一一对应，文字保持常规颜色。
+fn via_legend_ui(ui: &mut Ui) {
+    let colors = [
+        ui.visuals().hyperlink_color,
+        ui.visuals().warn_fg_color,
+        ui.visuals().weak_text_color(),
+    ];
+    for (color, &(label, tip)) in colors.into_iter().zip(&VIA_LEGEND) {
+        legend_item(ui, color, label, tip);
+    }
+}
+
+/// 图例的自然宽度，给拿它并进抬头的布局定宽用。
+///
+/// 与 [`legend_item`] 一一对应：圆点、点后间距、文字，加上每项行尾的
+/// [`theme::GAP_XS`]；项与项之间也按 [`theme::GAP_XS`] 算，再多留一份当取整余量
+/// ——宽度只能多不能少，少了最后一项「非办客」会挤出定宽、压到旁边的「只看车站」。
+/// `legend_width_matches_rendered_legend` 拿着实际排出来的宽度守这一点。
+fn via_legend_width(ui: &Ui) -> f32 {
+    let dot = theme::dot_diameter(theme::FONT_META);
+    let font = egui::FontId::proportional(theme::FONT_META);
+    let items: f32 = VIA_LEGEND
+        .iter()
+        .map(|(label, _)| {
+            dot + LEGEND_DOT_GAP + text_width(ui, label, font.clone()) + theme::GAP_XS
+        })
+        .sum();
+    items + theme::GAP_XS * VIA_LEGEND.len() as f32
+}
+
+/// 经由抬头左块（「返回 / 关闭」按钮 + 经由 + 车次 + 路由）的自然宽度。
+///
+/// 左块的 `item_spacing.x` 被置 0、间距全由显式的 `add_space` 给，所以这里把同一串
+/// 间距照抄一遍：它和 [`via_legend_width`] 相加，决定图例能不能并进抬头这一行。
+fn via_head_width(ui: &Ui, detail: &TrainDetail, compact: bool, touch: bool) -> f32 {
+    let button = text_width(
+        ui,
+        if compact { "返回" } else { "关闭" },
+        egui::FontId::proportional(theme::FONT_BODY),
+    ) + 2.0 * ui.spacing().button_padding.x;
+    let code = egui::FontId::new(theme::FONT_BODY, fonts::bold_family());
+    let mut width = button.max(56.0) + theme::GAP_S;
+    if touch {
+        width += text_width(ui, &detail.summary.code, code);
+    } else {
+        width += text_width(
+            ui,
+            "经由",
+            egui::FontId::new(theme::FONT_SECTION, fonts::bold_family()),
+        ) + theme::GAP_S;
+        width += text_width(ui, &detail.summary.code, code) + theme::GAP_XS;
+        let route = format!("{} → {}", detail.summary.first, detail.summary.last);
+        width += text_width(ui, &route, theme::meta_font());
+    }
+    width
 }
 
 fn legend_item(ui: &mut Ui, color: Color32, label: &str, tip: &str) {
     // 包一层 horizontal：放进 `horizontal_wrapped` 时整项作为一组换行，
     // 不会把「非办客」拆成「非办」+「客」。
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 3.0;
+        ui.spacing_mut().item_spacing.x = LEGEND_DOT_GAP;
         status_dot(ui, true, color);
         ui.label(meta(label)).on_hover_text(tip);
     });
@@ -6883,6 +6942,10 @@ fn via_page_trigger(ui: &mut Ui, via: &[ViaPoint], open: &mut bool) {
 /// 窄屏时覆盖整个内容区，给经由表足够高度；宽屏时封顶 760×82% 居中显示。
 /// 页面用 `Modal` 绘制：背景变暗并拦截下层输入，点返回/关闭、点遮罩或按 Esc 关闭。
 /// 窗口尺寸变化时由调用方关闭，避免模态停在旧位置。
+///
+/// 抬头只占一行：「返回 / 关闭 + 经由 + 车次 + 路由」在左，「图例 + 只看车站」在右
+/// （`via_head_width` 量出左块、`via_legend_width` 量出图例，放不下才让图例另起一行）。
+/// 图例以前固定单占一行，32 点的控件行高加行距白白吃掉表格将近一行的高度。
 fn via_page_ui(
     ui: &mut Ui,
     detail: &TrainDetail,
@@ -6922,19 +6985,37 @@ fn via_page_ui(
             // 只给下限，别再压上限：`set_max_width` 会把内容钉在「屏宽 - 48」
             // 上，正好比经由表「显示里程列」的阈值（300 点）少半格，里程列就没了。
             ui.set_min_size(inner);
-            // 抬头压成两行：`返回 经由 车次 路由` 一行，`点数 · 里程 · 只看车站 · 图例` 一行。
-            // 这几行原本各占一整行（44 点），表格因此少了将近两行的显示高度。
+            // 抬头只有一行：左边 `返回 经由 车次 路由`，右边 `图例 + 只看车站`。
+            // 图例三项加起来一百多点宽，抬头右半本来就空着，单独占一行只是把表格
+            // 往下压一行（32 点行高 + 7 点行距）；宽度不够（手机竖屏）时它才另起一行，
+            // 那一行也按「一行小字」取高，不再按控件高兜底。
             let route = format!("{} → {}", detail.summary.first, detail.summary.last);
+            let legend_width = via_legend_width(ui);
+            // 「只看车站」固定在右端：先把它的宽度留出来，左边标题区才不会
+            // 被截断的站名盖住（`with_layout(right_to_left)` 是叠加，不会挤）。
+            let reserve = 104.0;
+            let available = ui.available_width();
+            let inline_legend =
+                via_head_width(ui, detail, compact, touch) + theme::GAP_S + legend_width + reserve
+                    <= available;
+            let title_width = (available
+                - reserve
+                - if inline_legend {
+                    legend_width + theme::GAP_S
+                } else {
+                    0.0
+                })
+            .max(120.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().interact_size.y = theme::header_height();
-                // 「只看车站」固定在右端：先把它的宽度留出来，左边标题区才不会
-                // 被截断的站名盖住（`with_layout(right_to_left)` 是叠加，不会挤）。
-                let reserve = 104.0;
-                let title_width = (ui.available_width() - reserve).max(120.0);
                 ui.allocate_ui_with_layout(
                     egui::vec2(title_width, theme::header_height()),
                     Layout::left_to_right(Align::Center),
                     |ui| {
+                        // 间距全由下面的 `add_space` 给：左块和右边的图例 / 勾选框
+                        // 都要按 `via_head_width` 算出来的宽度摆，自动的
+                        // `item_spacing` 会让量出来的宽度对不上。
+                        ui.spacing_mut().item_spacing.x = 0.0;
                         if ui
                             .add(
                                 egui::Button::new(
@@ -6965,15 +7046,34 @@ fn via_page_ui(
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().interact_size.y = theme::chip_height();
                     ui.checkbox(stations_only, meta("只看车站"));
+                    if inline_legend {
+                        ui.add_space(theme::GAP_S);
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(legend_width, theme::chip_height()),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+                                via_legend_ui(ui);
+                            },
+                        );
+                    }
                 });
             });
-            ui.add_space(2.0);
             // 只留图例：第二行原来还写「61点 · 1463km · 车站 38」，可这三个数
             // 表里数得出来，抬头上也已经只有车次，留着只是把表格往下压一行。
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = theme::GAP_XS;
-                via_legend_ui(ui);
-            });
+            if !inline_legend {
+                ui.add_space(theme::GAP_XS);
+                let line = ui
+                    .ctx()
+                    .fonts_mut(|fonts| fonts.row_height(&theme::meta_font()));
+                ui.scope(|ui| {
+                    ui.spacing_mut().interact_size.y = line;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+                        via_legend_ui(ui);
+                    });
+                });
+            }
             ui.add_space(theme::GAP_XS);
             // 整页也按整行取整，避免首屏最下面出现半截行。
             let height = ui.available_height();
@@ -10210,6 +10310,43 @@ mod via_table_tests {
                 via_row_height("京包张包段/ /包西线", row, line),
                 wrapped,
                 "{pointer:?}: 空段被算成了一行"
+            );
+        }
+    }
+
+    /// 图例的定宽（`via_legend_width`）不能比实际排出来的窄。
+    ///
+    /// 宽弹窗把图例并进抬头那一行，带宽就是按这个函数分配的：量窄了最后一项
+    /// 「非办客」会挤出定宽、压到旁边的「只看车站」上，量宽了只是白留几个点。
+    #[test]
+    fn legend_width_matches_rendered_legend() {
+        for pointer in [theme::Pointer::Mouse, theme::Pointer::Touch] {
+            let ctx = egui::Context::default();
+            theme::install(&ctx, pointer);
+            let mut measured = 0.0;
+            let mut rendered = 0.0;
+            let mut output = ctx.run_ui(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    measured = via_legend_width(ui);
+                    let response = ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+                        via_legend_ui(ui);
+                    });
+                    rendered = response.response.rect.width();
+                });
+            });
+            // 字体纹理增量必须被消费掉，否则 TexturesDelta 在 drop 时 panic。
+            output.textures_delta.clear();
+
+            // 差一点点是字体取整（`text_width` 量的是排版宽度，实际摆放还带亚像素）
+            // 所以留半点的容差，但不能再多。
+            assert!(
+                measured + 0.5 >= rendered,
+                "{pointer:?}: 量出来 {measured} 比实际排出来的 {rendered} 窄"
+            );
+            assert!(
+                measured - rendered <= theme::GAP_XS * 2.0,
+                "{pointer:?}: 量出来 {measured} 比实际排出来的 {rendered} 多留了不止两格"
             );
         }
     }
