@@ -1,0 +1,783 @@
+//! 站站页的「路线」视图：把查询结果摊成一条条行程。
+//!
+//! 排版照 `out/notes/todo.html` 的骨架（本机笔记，不进版本库）：
+//!
+//! ```text
+//! 06:12 → 09:48  3小时36分
+//! 北京南 06:12
+//! │ C2201  1小时12分                          [展开]
+//! 天津 07:24
+//! 换乘 36分
+//! 天津 08:00
+//! │ G1234  40分                               [展开]
+//! 唐山 08:40
+//! ```
+//!
+//! 一条路线是「一段直达」或「两段含中转」：段与段之间画一行「换乘 x 分」（[`Leg::wait_min`]）。
+//! 视图按 `Route::legs` 的长度画，不写死 1 段还是 2 段；数据侧目前只有
+//! [`Route::direct`]，`lltdb` 的一次中转查询落地后用 [`Route::transfer`] 拼两段即可，
+//! 这里不用再动。
+//!
+//! 列表顶上那行是这一页自己的条件：**「出发晚于」时间窗口**（默认取当前时刻，见
+//! [`RouteState::reset_window`]），排序在桌面跟着这一行、在触摸屏落在底栏（见 [`sort_ui`]）。
+//! 只列当天真能走的：当日不开行的一律不列，出发早于窗口的也排出去——列出来却走不了的
+//! 路线比空列表更糟。
+//!
+//! 时间窗口用**小时 / 分钟两个 `DragValue`**，不用「288 项的下拉列表」：`DragValue` 既能
+//! 拖也能点开直接敲数字（键盘输入），也是 egui 作者在 Q&A 里给的做法（emilk/egui#4379）。
+//! 现成的第三方时间选择器都比这贵：`egui_timepicker` 钉在 egui 0.33 + `chrono`，
+//! `alumina-datetime` 虽然正好是 egui 0.38 + `jiff`（鼓轮 + 输入框），但为了一个控件
+//! 多引一个只有几百次下载的新 crate（还要跟着它升级），不值得。
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use eframe::egui::epaint::MarginF32;
+use eframe::egui::{self, Ui};
+use lltdb::date::RunState;
+use lltdb::{Db, OdResult, Stop};
+
+use crate::app::{
+    SortKey, SortState, bold, empty_state, fmt_duration, link_cell, meta, now_minute,
+    od_display_code, sort_chips,
+};
+use crate::theme;
+
+/// 一段行程：一趟车从哪个站上、到哪个站下。
+#[derive(Clone, Debug)]
+pub(crate) struct Leg {
+    /// 车次下标（展开经停站用）。
+    pub train_index: i64,
+    /// 车次号（`stops.display_train`，可能带 `/`）。
+    pub train: String,
+    /// 上车站。
+    pub from_station: String,
+    /// 上车站的 `station_index`（在这一趟车的停站表里定位这一段）。
+    pub from_index: i64,
+    /// 下车站。
+    pub to_station: String,
+    /// 下车站的 `station_index`。
+    pub to_index: i64,
+    /// 上车站的发车时刻（`HH:MM`）。
+    pub depart: String,
+    /// 下车站的到达时刻（`HH:MM`）。
+    pub arrive: String,
+    /// 上车站的发车钟点：**查询日 00:00** 起的分钟（`lltdb` 的
+    /// `minutes_on_departure_date`，跨天车已经减掉始发日之前的整天）。
+    pub depart_min: i64,
+    /// 下车站的到达钟点，口径同上；跨天到达会大于 1440。
+    pub arrive_min: i64,
+    /// 这一段的历时（分钟）。
+    pub duration_min: i64,
+    /// 这一段按查询日开不开行（开行判定在 `lltdb`，这里只是搬运结果）。
+    pub running: bool,
+    /// 与上一段之间的换乘等待（分钟）：第一段是 `None`。
+    pub wait_min: Option<i64>,
+}
+
+impl Leg {
+    /// 站站结果的一行就是一段（直达）。
+    fn from_od(hit: &OdResult) -> Self {
+        let (depart_min, arrive_min) = hit.minutes_on_departure_date();
+        Self {
+            train_index: hit.train_index,
+            train: od_display_code(hit).to_owned(),
+            from_station: hit.from_station.clone(),
+            from_index: hit.from_station_index,
+            to_station: hit.to_station.clone(),
+            to_index: hit.to_station_index,
+            depart: hit.depart.clone(),
+            arrive: hit.arrive.clone(),
+            depart_min,
+            arrive_min,
+            duration_min: hit.duration_min(),
+            running: hit.state == RunState::Running,
+            wait_min: None,
+        }
+    }
+
+    /// 一段的身份。同一趟车在一次查询里可能出现多次（上 / 下车站不同），
+    /// 所以键要带上站对，不能只用车次。
+    fn key(&self) -> LegKey {
+        LegKey {
+            train_index: self.train_index,
+            from_index: self.from_index,
+            to_index: self.to_index,
+        }
+    }
+}
+
+/// 一条路线：直达 1 段，含中转 2 段。
+#[derive(Clone, Debug)]
+pub(crate) struct Route {
+    /// 依次乘坐的段，至少一段。
+    pub legs: Vec<Leg>,
+}
+
+impl Route {
+    /// 直达：一趟车直达。
+    fn direct(hit: &OdResult) -> Self {
+        Self {
+            legs: vec![Leg::from_od(hit)],
+        }
+    }
+
+    /// 含中转的路线：`first` 下车站就是 `second` 上车站，中间等 `wait_min` 分钟。
+    ///
+    /// 现在没有产生它的数据源（`lltdb` 的一次中转查询还没做，计划见 `out/notes`），
+    /// 先把拼装的口子留在这里：接上以后在 [`from_od_results`] 里把两段 `Leg` 交给它，
+    /// 视图照着 `legs` 画，一行都不用改。
+    #[allow(dead_code)]
+    pub(crate) fn transfer(first: Leg, second: Leg, wait_min: i64) -> Self {
+        let second = Leg {
+            wait_min: Some(wait_min.max(0)),
+            ..second
+        };
+        Self {
+            legs: vec![first, second],
+        }
+    }
+
+    /// 整条路线的出发钟点：第一段的发车（查询日 00:00 起算）。
+    fn depart_min(&self) -> i64 {
+        self.legs.first().map_or(0, |leg| leg.depart_min)
+    }
+
+    /// 整条路线的到达钟点：出发钟点 + 整条历时（跨天会大于 1440）。
+    fn arrive_min(&self) -> i64 {
+        self.depart_min() + self.total_min()
+    }
+
+    /// 整条路线的历时：各段历时之和 + 各次换乘等待。
+    fn total_min(&self) -> i64 {
+        let legs: i64 = self.legs.iter().map(|leg| leg.duration_min).sum();
+        let waits: i64 = self.legs.iter().filter_map(|leg| leg.wait_min).sum();
+        legs + waits
+    }
+
+    /// 每一段都开行才算这条路线开行。
+    fn running(&self) -> bool {
+        self.legs.iter().all(|leg| leg.running)
+    }
+}
+
+/// 把站站结果摊成路线清单（一趟直达车一条路线，顺序不动）。
+///
+/// 筛掉已开走 / 当日不开行的、以及排序，都在 `cards_ui` 里按 [`RouteState`] 现做：
+/// 摆到界面上再筛，"看着像能走其实走不了"的车次就不会混进来。
+pub(crate) fn from_od_results(hits: &[OdResult]) -> Vec<Route> {
+    hits.iter().map(Route::direct).collect()
+}
+
+/// 一段的身份，用来记住「这一段展开了没有」。
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
+struct LegKey {
+    train_index: i64,
+    from_index: i64,
+    to_index: i64,
+}
+
+/// 路线视图的界面状态：哪几段展开了、展开的段要画的经停站。
+///
+/// 会话内有效、不落盘（和列宽、展开的筛选一样）。换查询时不清理：同一个
+/// 「车次 + 上下车站」再出现时还是展开的，看着不跳。
+#[derive(Default)]
+pub(crate) struct RouteState {
+    expanded: BTreeSet<LegKey>,
+    /// 展开过的那一段的经停站：点开时查一次库，之后从这里取。
+    stop_cache: BTreeMap<LegKey, Vec<Stop>>,
+    /// 「出发晚于」窗口：查询日当天的第几分钟（`0..=1439`）。
+    ///
+    /// 只比钟点，不比绝对时刻：查今天时它默认是现在，查别的日期时是 `0`（白天夜里都算）。
+    /// 换查询就重开，见 [`RouteState::reset_window`]。
+    after: i64,
+    /// 这次查询查的是不是今天：「现在」那颗按钮只有查今天才有意义。
+    today: bool,
+    /// 这一页自己的排序，默认出发时间升序；和表格的 `od_sort` 互不影响。
+    sort: SortState,
+}
+
+impl RouteState {
+    /// 重开「出发晚于」窗口：查的是今天就取现在，别的日期整天都算。
+    ///
+    /// 换查询（出发 / 到达 / 日期 / 模糊）时调一次。窗口按**钟点**理解，所以查明天
+    /// 时不会因为「现在是 21:00」把明天的早班车全滤掉。
+    pub(crate) fn reset_window(&mut self, date_is_today: bool, now_min: i64) {
+        self.today = date_is_today;
+        self.after = if date_is_today {
+            next_minute(now_min)
+        } else {
+            0
+        };
+    }
+}
+
+/// 严格晚于「现在」的第一分钟：19:47 → 19:48。
+///
+/// 窗口只精确到分钟，取下一分钟才能保证「列出来的车发车时间真的还在将来」——
+/// 取 `19:47` 会把 19:47 开的那趟也列出来。末尾停在 23:59（再往后今天就没车了）。
+fn next_minute(now_min: i64) -> i64 {
+    (now_min + 1).clamp(0, 24 * 60 - 1)
+}
+
+/// 这条路线要不要列出来：当日开行、且出发不早于窗口。
+///
+/// 不开行的车直接不列：它们当天根本走不了，混进行程卡片里只会让人点开才发现。
+fn keeps(route: &Route, state: &RouteState) -> bool {
+    route.running() && route.depart_min() >= state.after
+}
+
+/// 路线自己的排序键（都是查询日 00:00 起算的分钟数）。
+fn route_sort_key(route: &Route, key: SortKey) -> i64 {
+    match key {
+        SortKey::Depart => route.depart_min(),
+        SortKey::Arrive => route.arrive_min(),
+        SortKey::Duration => route.total_min(),
+        // 路线视图不提供里程 / 票价排序（见 `ROUTE_SORT_OPTIONS`），真问到就按出发时间。
+        SortKey::Km | SortKey::Fare => route.depart_min(),
+    }
+}
+
+/// 路线视图的排序选项：没有票价（列表里不显示票价），里程也没多大意义。
+const ROUTE_SORT_OPTIONS: &[(SortKey, &str)] = &[
+    (SortKey::Depart, "出发"),
+    (SortKey::Arrive, "到达"),
+    (SortKey::Duration, "历时"),
+];
+
+/// 按 `sort` 排一遍（升 / 降序只翻符号，缺值不存在）。
+fn sorted(routes: Vec<&Route>, sort: SortState) -> Vec<&Route> {
+    let mut routes = routes;
+    routes.sort_by_cached_key(|route| {
+        let value = route_sort_key(route, sort.key);
+        if sort.desc { -value } else { value }
+    });
+    routes
+}
+
+/// 路线清单：顶上一行条件，下面一条一条的行程卡片，整块竖向滚动。
+///
+/// 返回这一段里点开的车次（`train_index`）：卡片上的车次是链接，点它开车次详情；
+/// 「展开 / 收起」是另一回事，只在本页里翻经停站。
+pub(crate) fn cards_ui(
+    ui: &mut Ui,
+    routes: &[Route],
+    state: &mut RouteState,
+    db: Option<&Db>,
+    sort_here: bool,
+) -> Option<i64> {
+    controls_ui(ui, state, sort_here);
+    let mut opened = None;
+    let listed = sorted(
+        routes
+            .iter()
+            .filter(|route| keeps(route, state))
+            .collect::<Vec<_>>(),
+        state.sort,
+    );
+    if listed.is_empty() {
+        empty_state(
+            ui,
+            "路线",
+            "这个时间之后没有当天开行的车了，把「出发晚于」调早一点看看。",
+        );
+        return opened;
+    }
+    egui::ScrollArea::vertical()
+        .id_salt("od_routes")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for (index, route) in listed.iter().enumerate() {
+                if index > 0 {
+                    // 卡片之间一条细线（HTML 里的 `<hr>`），上下各留一档间距。
+                    ui.add_space(theme::GAP_S);
+                    ui.separator();
+                    ui.add_space(theme::GAP_S);
+                }
+                card_ui(ui, route, state, db, &mut opened);
+            }
+        });
+    opened
+}
+
+/// 时 / 分两个 `DragValue`：拖动改数，点一下（或双击）直接敲数字。
+///
+/// 分开两格而不是一个「21:20」的输入框：`hours * 60 + minutes` 拼回去没有歧义，
+/// 也让两格各自带上 0..=23 / 0..=59 的范围夹取，敲错数字不会跳成乱七八糟的时刻。
+fn time_ui(ui: &mut Ui, after: &mut i64) {
+    let (mut hour, mut minute) = (*after / 60, *after % 60);
+    let mut changed = false;
+    changed |= ui
+        .add(
+            egui::DragValue::new(&mut hour)
+                .range(0..=23)
+                .speed(0.25)
+                .custom_formatter(|value, _| format!("{:02}", value as i64)),
+        )
+        .on_hover_text("出发钟点的小时：拖着改，或点开直接敲")
+        .changed();
+    ui.label(meta("时").weak());
+    changed |= ui
+        .add(
+            egui::DragValue::new(&mut minute)
+                .range(0..=59)
+                .speed(0.5)
+                .custom_formatter(|value, _| format!("{:02}", value as i64)),
+        )
+        .on_hover_text("出发钟点的分钟：拖着改，或点开直接敲")
+        .changed();
+    ui.label(meta("分").weak());
+    if changed {
+        *after = (hour * 60 + minute).clamp(0, 24 * 60 - 1);
+    }
+}
+
+/// 列表顶上那一行条件：只有「出发晚于」时间窗口（+ 查今天时的「现在」）。
+///
+/// `sort_here` 决定排序 chips 画在哪：桌面画在这一行下面，触摸屏画在底栏
+/// （`LltApp::action_bar` 调 [`sort_ui`]），列表上方就只剩输入框与时间窗口。
+fn controls_ui(ui: &mut Ui, state: &mut RouteState, sort_here: bool) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(meta("出发晚于").weak());
+        time_ui(ui, &mut state.after);
+        if state.today {
+            // 和日期行的「今天」同一手感：一键回到现在。
+            if ui
+                .add(egui::Button::new(meta("现在")))
+                .on_hover_text("把「出发晚于」调回当前时刻")
+                .clicked()
+            {
+                state.after = next_minute(now_minute());
+            }
+        }
+    });
+    if sort_here {
+        sort_ui(ui, state);
+    }
+}
+
+/// 排序 chips（出发 / 到达 / 历时，点当前键翻升降序）。
+///
+/// 与表格共用 `sort_chips`，所以两边手感一致；换的是路线自己的 `state.sort`，
+/// 不动表格的 `od_sort`。触摸屏上由底栏调用。
+pub(crate) fn sort_ui(ui: &mut Ui, state: &mut RouteState) {
+    sort_chips(ui, &mut state.sort, ROUTE_SORT_OPTIONS);
+}
+
+/// 一条路线：抬头「出发 → 到达 + 总历时」，下面按段画。
+fn card_ui(
+    ui: &mut Ui,
+    route: &Route,
+    state: &mut RouteState,
+    db: Option<&Db>,
+    opened: &mut Option<i64>,
+) {
+    let (Some(first), Some(last)) = (route.legs.first(), route.legs.last()) else {
+        return;
+    };
+    let total = route.total_min();
+    ui.horizontal_wrapped(|ui| {
+        ui.label(bold(format!("{} → {}", first.depart, last.arrive)));
+        ui.label(meta(fmt_duration(total)).weak());
+        if !route.running() {
+            ui.label(meta("当日不开行").weak());
+        }
+    });
+    ui.add_space(theme::GAP_XS);
+    for leg in &route.legs {
+        if let Some(wait) = leg.wait_min {
+            ui.add_space(theme::GAP_XS);
+            ui.label(meta(format!("换乘 {}", fmt_duration(wait))).weak());
+            ui.add_space(theme::GAP_XS);
+        }
+        station_ui(ui, &leg.from_station, &leg.depart, leg.depart_min);
+        leg_ui(ui, leg, state, db, opened);
+        station_ui(ui, &leg.to_station, &leg.arrive, leg.arrive_min);
+    }
+}
+
+/// 上车站 / 下车站那一行：站名（粗体）+ 时刻（等宽）+ 跨天的 `+N天`。
+///
+/// `minute` 是查询日 00:00 起的分钟，跨天（≥1440）才补一句，免得每条都挂个「+0天」。
+fn station_ui(ui: &mut Ui, station: &str, time: &str, minute: i64) {
+    ui.horizontal(|ui| {
+        ui.label(bold(station));
+        ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+        ui.label(theme::mono(time));
+        if minute >= 24 * 60 {
+            ui.label(meta(format!("+{}天", minute / (24 * 60))).weak());
+        }
+    });
+}
+
+/// 段内那一块：左侧一条竖线 + 车次 + 段历时 + 「展开」。
+///
+/// HTML 里是 `border-left: 5px solid gray` 加内边距；egui 的 `Frame` 只画整圈边框，
+/// 所以底色用 `faint_bg_color`，竖线画完内容后按矩形补一条。
+fn leg_ui(
+    ui: &mut Ui,
+    leg: &Leg,
+    state: &mut RouteState,
+    db: Option<&Db>,
+    opened: &mut Option<i64>,
+) {
+    let key = leg.key();
+    let open = state.expanded.contains(&key);
+    let rail = theme::GAP_XS;
+    let frame = egui::Frame::new()
+        .inner_margin(MarginF32::symmetric(rail + theme::GAP_M, theme::GAP_S))
+        .fill(ui.visuals().faint_bg_color);
+    let built = frame.show(ui, |ui| {
+        // 块要铺满整行：竖线跟着这一块到底，几条路线叠起来才对得齐。
+        ui.set_min_width(ui.available_width());
+        ui.horizontal(|ui| {
+            // 车次是链接：点开就是这一趟车的详情（和结果表点行同一个落点）。
+            // `link_cell` 借「下一个自动 id」放宽命中区，得单独起一层 `ui` 用它——
+            // 否则它会跟紧跟着的「段历时」抢同一个 id（表格里一个格子一个 ui，没这问题）。
+            ui.scope(|ui| {
+                if link_cell(
+                    ui,
+                    bold(&leg.train),
+                    format!("打开 {} 的车次详情", leg.train),
+                ) {
+                    *opened = Some(leg.train_index);
+                }
+            });
+            ui.label(meta(fmt_duration(leg.duration_min)).weak());
+            // 按钮紧跟车次信息，不靠右边：一行的重点就是「这趟车、多久、能不能看停站」。
+            let text = if open { "收起" } else { "展开" };
+            if ui.add(egui::Button::new(meta(text))).clicked() {
+                if open {
+                    state.expanded.remove(&key);
+                } else {
+                    state.expanded.insert(key.clone());
+                }
+            }
+        });
+        if open {
+            stops_ui(ui, leg, state, db);
+        }
+    });
+    let rect = built.response.rect;
+    ui.painter().rect_filled(
+        egui::Rect::from_min_size(rect.left_top(), egui::vec2(rail, rect.height())),
+        0.0,
+        ui.visuals().weak_text_color(),
+    );
+}
+
+/// 展开后的经停站：这一段上车站与下车站之间的那几站。
+///
+/// 点开才查库（`Db::train_detail`），查到的停站缓存在 [`RouteState`] 里，
+/// 展开期间每帧只是照着画，不再碰数据库。
+fn stops_ui(ui: &mut Ui, leg: &Leg, state: &mut RouteState, db: Option<&Db>) {
+    let key = leg.key();
+    if !state.stop_cache.contains_key(&key) {
+        // 查不到也记一条空表，免得每帧重试同一个查不到的车次。
+        let stops = db.map(|db| leg_stops(db, leg)).unwrap_or_default();
+        state.stop_cache.insert(key.clone(), stops);
+    }
+    let Some(stops) = state.stop_cache.get(&key) else {
+        return;
+    };
+    ui.add_space(theme::GAP_XS);
+    if stops.is_empty() {
+        ui.label(meta("这一段中间没有经停站").weak());
+        return;
+    }
+    // 行高按「一行小字 + 一档间距」算：`Grid` 默认拿 `interact_size.y` 当行高下限，
+    // 触摸屏上那就是 44 点，一排经停站能吃掉半屏。经停站是只读小字，用小字的行高再加
+    // 一点余量，行与行之间才不糊成一片。
+    let text_height = ui
+        .ctx()
+        .fonts_mut(|fonts| fonts.row_height(&egui::FontId::proportional(theme::FONT_META)));
+    let row_height = text_height + theme::GAP_XS;
+    egui::Grid::new(("od_route_stops", &key))
+        .num_columns(3)
+        .spacing([theme::GAP_M, theme::GAP_XS / 2.0])
+        .min_row_height(row_height)
+        .show(ui, |ui| {
+            // 两列时刻不写标题就分不清哪列是到、哪列是发。
+            for head in ["站名", "到达", "出发"] {
+                ui.label(
+                    bold(head)
+                        .size(theme::FONT_META)
+                        .color(theme::meta_color(ui)),
+                );
+            }
+            ui.end_row();
+            for stop in stops {
+                ui.label(meta(&stop.station));
+                ui.label(meta(if stop.arrive.is_empty() {
+                    "—".to_owned()
+                } else {
+                    stop.arrive.clone()
+                }));
+                ui.label(meta(if stop.depart.is_empty() {
+                    "—".to_owned()
+                } else {
+                    stop.depart.clone()
+                }));
+                ui.end_row();
+            }
+        });
+}
+
+/// 从库里取这一段之间的经停站。
+fn leg_stops(db: &Db, leg: &Leg) -> Vec<Stop> {
+    match db.train_detail(leg.train_index) {
+        Ok(detail) => between(&detail.stops, leg),
+        // 车次被删了 / 库读失败：这一段就没有经停站可画，不弹错。
+        Err(_) => Vec::new(),
+    }
+}
+
+/// 停站表里上车站与下车站之间的那几站。
+///
+/// 两头不算：它们已经画在块的上下两行了。站序找不到（数据对不上）时给空表。
+fn between(stops: &[Stop], leg: &Leg) -> Vec<Stop> {
+    let from = stops
+        .iter()
+        .position(|stop| stop.station_index == leg.from_index);
+    let to = stops
+        .iter()
+        .rposition(|stop| stop.station_index == leg.to_index);
+    match (from, to) {
+        (Some(from), Some(to)) if from < to => stops[from + 1..to].to_vec(),
+        _ => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn leg(train_index: i64, from_index: i64, to_index: i64, depart: &str, arrive: &str) -> Leg {
+        Leg {
+            train_index,
+            train: format!("G{train_index}"),
+            from_station: format!("站{from_index}"),
+            from_index,
+            to_station: format!("站{to_index}"),
+            to_index,
+            depart: depart.to_owned(),
+            arrive: arrive.to_owned(),
+            depart_min: clock_min(depart),
+            arrive_min: clock_min(arrive),
+            duration_min: 90,
+            running: true,
+            wait_min: None,
+        }
+    }
+
+    /// `06:35` → 395（测试里手写钟点用）。
+    fn clock_min(text: &str) -> i64 {
+        let (hour, minute) = text.split_once(':').expect("测试时刻写 HH:MM");
+        hour.parse::<i64>().expect("小时") * 60 + minute.parse::<i64>().expect("分钟")
+    }
+
+    /// 一条直达路线（一段）：出发钟点 + 历时，到达钟点现算。
+    fn direct(depart: &str, duration_min: i64) -> Route {
+        let depart_min = clock_min(depart);
+        Route {
+            legs: vec![Leg {
+                train_index: 1,
+                train: "G1".to_owned(),
+                from_station: "甲".to_owned(),
+                from_index: 10,
+                to_station: "乙".to_owned(),
+                to_index: 20,
+                depart: depart.to_owned(),
+                arrive: String::new(),
+                depart_min,
+                arrive_min: depart_min + duration_min,
+                duration_min,
+                running: true,
+                wait_min: None,
+            }],
+        }
+    }
+
+    fn state(after: &str) -> RouteState {
+        RouteState {
+            after: clock_min(after),
+            ..RouteState::default()
+        }
+    }
+
+    fn stop(index: i64, station: &str, arrive: &str, depart: &str) -> Stop {
+        Stop {
+            seq: index,
+            station: station.to_owned(),
+            station_index: index,
+            display_train: String::new(),
+            platform: String::new(),
+            is_turn: false,
+            arrive: arrive.to_owned(),
+            depart: depart.to_owned(),
+            dwell_min: 0,
+            km: 0,
+            day: 1,
+            arrive_min: 0,
+            depart_min: 0,
+        }
+    }
+
+    #[test]
+    fn transfer_route_adds_the_wait_to_the_total() {
+        let route = Route::transfer(
+            leg(1, 10, 20, "06:00", "07:30"),
+            leg(2, 20, 30, "08:05", "09:35"),
+            35,
+        );
+        // 两段各 90 分 + 换乘 35 分；换乘只挂在后一段上，前一段不带。
+        assert_eq!(route.total_min(), 215, "总历时要把换乘等待算进去");
+        assert_eq!(route.legs[0].wait_min, None, "第一段前面没有换乘");
+        assert_eq!(
+            route.legs[1].wait_min,
+            Some(35),
+            "第二段记与上一段之间的等待"
+        );
+        assert!(route.running(), "两段都开行时整条路线开行");
+    }
+
+    #[test]
+    fn any_leg_not_running_makes_the_route_not_running() {
+        let mut second = leg(2, 20, 30, "08:05", "09:35");
+        second.running = false;
+        let route = Route::transfer(leg(1, 10, 20, "06:00", "07:30"), second, 35);
+        assert!(!route.running(), "有一段不开行，整条路线就不算开行");
+    }
+
+    #[test]
+    fn leg_key_tells_apart_the_same_train_on_different_station_pairs() {
+        let first = leg(7, 1, 2, "06:00", "07:00");
+        let second = leg(7, 2, 3, "07:10", "08:00");
+        assert_ne!(first.key(), second.key(), "同一趟车的不同站对是不同的段");
+    }
+
+    #[test]
+    fn between_keeps_only_the_stops_inside_the_leg() {
+        let stops = vec![
+            stop(10, "甲", "", "06:00"),
+            stop(11, "乙", "06:30", "06:32"),
+            stop(12, "丙", "07:00", "07:02"),
+            stop(20, "丁", "07:30", ""),
+        ];
+        let leg = leg(1, 10, 20, "06:00", "07:30");
+        let inside = between(&stops, &leg);
+        let names: Vec<&str> = inside.iter().map(|stop| stop.station.as_str()).collect();
+        assert_eq!(names, ["乙", "丙"], "上下车站本身不重复列在经停站里");
+    }
+
+    #[test]
+    fn the_window_starts_strictly_after_now() {
+        // 19:47 → 19:48：窗口只精确到分钟，取「现在」会把 19:47 正开的那趟也列出来。
+        assert_eq!(
+            next_minute(19 * 60 + 47),
+            19 * 60 + 48,
+            "默认窗口是下一分钟"
+        );
+        assert_eq!(next_minute(0), 1, "零点过后第一分钟");
+        assert_eq!(
+            next_minute(24 * 60 - 1),
+            24 * 60 - 1,
+            "末尾停在 23:59，不跨到不存在的 24:00"
+        );
+    }
+
+    #[test]
+    fn reset_window_only_uses_the_clock_when_the_date_is_today() {
+        let mut state = RouteState::default();
+        state.reset_window(true, 6 * 60 + 2);
+        assert_eq!(state.after, 6 * 60 + 3, "查今天：默认从现在之后开始");
+        assert!(state.today, "「现在」按钮只在查今天时画");
+        state.reset_window(false, 21 * 60);
+        assert_eq!(state.after, 0, "查别的日期：整天都算，别把明天的早班滤掉");
+        assert!(!state.today, "查别的日期不画「现在」");
+    }
+
+    #[test]
+    fn the_list_skips_departed_and_not_running_routes() {
+        let early = direct("06:00", 30);
+        let later = direct("09:10", 30);
+        let mut holiday = direct("10:00", 30);
+        holiday.legs[0].running = false;
+
+        let listed: Vec<i64> = [&early, &later, &holiday]
+            .into_iter()
+            .filter(|route| keeps(route, &state("09:00")))
+            .map(|route| route.depart_min())
+            .collect();
+        assert_eq!(
+            listed,
+            [clock_min("09:10")],
+            "开走的、当日不开行的都不列（后者没有开关，一律排掉）"
+        );
+    }
+
+    #[test]
+    fn the_window_boundary_keeps_the_route_departing_exactly_then() {
+        let on_window = direct("09:00", 30);
+        assert!(
+            keeps(&on_window, &state("09:00")),
+            "正好在窗口上（不早于窗口）要留下"
+        );
+        assert!(!keeps(&on_window, &state("09:05")), "过了窗口就滤掉");
+    }
+
+    #[test]
+    fn routes_sort_by_departure_by_default() {
+        let morning = direct("06:00", 200);
+        let noon = direct("12:00", 10);
+        let night = direct("21:00", 60);
+
+        let listed = sorted(vec![&noon, &night, &morning], SortState::default());
+        let order: Vec<i64> = listed.iter().map(|route| route.depart_min()).collect();
+        assert_eq!(
+            order,
+            vec![clock_min("06:00"), clock_min("12:00"), clock_min("21:00")],
+            "默认按出发时间升序"
+        );
+    }
+
+    #[test]
+    fn sorting_by_duration_puts_the_fastest_first() {
+        let slow = direct("06:00", 200);
+        let fast = direct("12:00", 10);
+        let listed = sorted(
+            vec![&slow, &fast],
+            SortState {
+                key: SortKey::Duration,
+                desc: false,
+            },
+        );
+        assert_eq!(listed[0].total_min(), 10, "按历时升序时最快的在前");
+    }
+
+    #[test]
+    fn sorting_by_arrival_uses_the_journey_day_not_the_clock() {
+        // 23:50 出发、次日 01:10 到（历时 80 分）不该排到当天 02:00 到前面。
+        let overnight = direct("23:50", 80);
+        let same_day = direct("00:30", 90);
+        let listed = sorted(
+            vec![&overnight, &same_day],
+            SortState {
+                key: SortKey::Arrive,
+                desc: false,
+            },
+        );
+        assert_eq!(
+            listed[0].depart_min(),
+            clock_min("00:30"),
+            "到达钟点要带上跨天，不能只比 HH:MM"
+        );
+    }
+
+    #[test]
+    fn between_is_empty_when_the_stops_do_not_cover_the_leg() {
+        let stops = vec![stop(10, "甲", "", "06:00"), stop(11, "乙", "06:30", "")];
+        // 下车站不在这趟车的停站表里：宁可不画经停站，也不要画错。
+        let leg = leg(1, 10, 99, "06:00", "07:30");
+        assert!(between(&stops, &leg).is_empty(), "站对不上时返回空");
+    }
+}

@@ -248,6 +248,41 @@
   指到别的车次、每帧再错一次，看起来像选中行在列表里跳。排序变化后用 `TableCursor.reveal`
   把选中行滚回可视区（已可见时不滚，减少滚动动画）；如果新增可排序的表，把键加进
   `SortKey` 和对应的 `sort_*` 函数即可。
+- **站站页有两个视图：表格 / 路线**：`OdView`（会话状态、不落盘）记在 `LltApp.od_view`，
+  顶栏那颗「路线 / 表格」按钮（`od_view_switch`）只翻它，下半部分由 `od_view_ui` 分发。
+  按钮写的是**点它会去的那一视图**（同深浅色按钮），三处入口：桌面顶栏（深浅色按钮左侧）、
+  触摸屏顶栏（「列设置」左侧，预留宽度要一起算）、触摸屏横屏没有顶栏时落在 `od_bar`
+  （跟「列设置」同一行）。
+- **路线视图在 `gui/src/route.rs`**：结果摊成行程卡片（抬头出发 → 到达 + 总历时，
+  下面一段一块：上车站 → 车次（段历时 + 「展开」经停站）→ 下车站，段间画「换乘 x 分」）。
+  `Route.legs` 是 `Vec<Leg>`，视图按长度画、不写死一段，所以**含中转的路线接上就是两段**：
+  数据侧只有 `Route::direct`（一个 `OdResult` 一段），中转查询落地后在 `LltApp::od_routes`
+  里用 `Route::transfer` 拼两段，`route.rs` 一行不用改。
+- **路线的「筛 / 排」在 `cards_ui` 里现做，不在 `od_routes`**：`RouteState` 存
+  「出发晚于」窗口（`after`，查询日的第几分钟）和自己的 `sort`（默认出发升序）。
+  `keeps` 只放**当日开行**且出发不早于窗口的——当日不开行的车没有开关，一律不列
+  （别再加「含不开行」这种勾选框：点开才发现走不了，比空列表更糟）。
+  `sorted` 用 `SortKey` 但只提供出发 / 到达 / 历时（不显示票价，别给它票价排序）。
+  **排序 chips 画在哪由调用方决定**：桌面在卡片上方（`cards_ui(..., sort_here)`），
+  触摸屏在底栏（`action_bar` 里 `route::sort_ui`，`sort_here` 传 `false`）——
+  底栏那排是拇指够得到的位置，卡片上方只留「出发晚于」。
+  `after` 由 `RouteState::reset_window` 在每次 `refresh_od` 里重开：查今天取现在
+  的下一分钟（`next_minute`，窗口只精确到分钟），别的日期取 `0`——窗口是钟点不是绝对
+  时刻，查明天时不能因为「现在是晚上」把早班车全滤掉；同时把 `today` 记下来，
+  「现在」那颗按钮只在查今天时画。
+  **时间控件是小时 / 分钟两个 `DragValue`**（`time_ui`），不是下拉列表：能拖也能点开敲
+  数字（键盘输入），两格各自带 `0..=23` / `0..=59` 夹取，`{:02}` 格式化免得「9 时」。
+  别改回一长串候选的 `ComboBox`——288 项的下拉在手机上没法用，而且 egui 的 `ComboBox`
+  不会滚到选中项。第三方时间选择器也不用（`egui_timepicker` 钉在 egui 0.33 + chrono；
+  `alumina-datetime` 虽是 egui 0.38 + jiff，但为一个控件多引一个新 crate 不划算）。
+  展开的经停站是点开时查一次 `Db::train_detail` 存进 `RouteState`，不要每帧查库；
+  那张 `Grid` 要显式 `min_row_height(小字行高 + GAP_XS)`——`Grid` 行高下限默认取
+  `interact_size.y`，触摸屏上是 44 点，一排经停站能吃半屏；
+  空状态与「出发 / 到达」筛选 chips 也只属于表格那一半，别让路线跟着判 `od_results`。
+- **卡片上的车次是链接**（`link_cell` + `cards_ui` 返回 `train_index`，`od_route_ui` 交给
+  `select_train`，与点结果表同一落点）。`link_cell` 借「下一个自动 id」放宽命中区，调用点
+  必须像表格单元格那样独占一个 `ui`——路线卡片里要包一层 `ui.scope`，否则它会跟紧跟的
+  段历时抢同一个 id（egui 会画「Second use of widget ID」）。
 - **「状态」列默认不显示、不开行整行灰字**：三张结果表的 `auto()` 都不再带 `Status`
   （设置里还能勾回来）；`result_table` 按 `index >= rows.running` 统一给整行文字设
   `theme::meta_color`，各表不要自己判断颜色。灰字是两组之间唯一的分界，别再把它去掉。

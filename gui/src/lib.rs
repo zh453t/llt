@@ -11,6 +11,7 @@ pub mod data;
 pub mod files;
 pub mod fonts;
 mod online;
+pub mod route;
 pub mod theme;
 mod train_online;
 

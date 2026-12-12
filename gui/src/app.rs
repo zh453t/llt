@@ -12,6 +12,7 @@ use jiff::civil::Date;
 use crate::columns::ColumnGroup;
 use crate::config::Tab;
 use crate::online::{OnlineFare, OnlineQueries, OnlineRow};
+use crate::route;
 use crate::train_online::{State as OnlineTrainState, TrainLookup};
 use crate::{columns, config, fonts, theme};
 use lltdb::date::{date_window, date_ymd, from_ymd, today, weekday_cn, ymd};
@@ -164,6 +165,37 @@ enum OdField {
     To,
 }
 
+/// 站站页的两个视图：直达车次表格（默认）与「路线」。
+///
+/// 两者的查询条件完全相同（`od_from` / `od_to` / `dates.od`），区别只在结果区画什么：
+/// 表格画 `OdResult` 直达车次，路线将来画按经由 / 换乘排出来的走法。
+/// 会话状态，不落盘（和 `od_sort` / `od_filter_open` 一样）。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OdView {
+    /// 直达车次表格（原有行为）。
+    Table,
+    /// 路线视图：还没实现，见 [`LltApp::od_route_ui`]。
+    Route,
+}
+
+impl OdView {
+    /// 点一下会切到的视图。
+    fn switched(self) -> Self {
+        match self {
+            OdView::Table => OdView::Route,
+            OdView::Route => OdView::Table,
+        }
+    }
+
+    /// 顶栏按钮上的文案：写的是「点它去哪个视图」，和深浅色按钮同一习惯。
+    fn next_label(self) -> &'static str {
+        match self {
+            OdView::Table => "路线",
+            OdView::Route => "表格",
+        }
+    }
+}
+
 /// 同城查询/车站筛选里的一个车站。
 #[derive(Clone)]
 struct StationOption {
@@ -283,10 +315,14 @@ pub struct LltApp {
     /// 触摸屏上「出发 / 到达」两组筛选是否展开：默认收成一行摘要（见 `od_ui`）。
     /// 只在本次查询里有效，换查询 / 换日期 / 清除筛选都收起。
     od_filter_open: bool,
+    /// 站站页下半部分画哪个视图（表格 / 路线），由顶栏那颗按钮切换。
+    od_view: OdView,
     od_last: OdField,
     od_missing: Option<OdField>,
     od_suggestions: Vec<String>,
     od_results: Vec<OdResult>,
+    /// 路线视图的界面状态（哪几段展开了、展开的段的经停站）。
+    route_state: route::RouteState,
     /// 当前查询选中的实际出发站 / 到达站名；本地一条直达都没有时，用它们
     /// 直接向 12306 查在线车次。
     od_from_stations: Vec<String>,
@@ -475,10 +511,12 @@ impl LltApp {
             od_filter_from: None,
             od_filter_to: None,
             od_filter_open: false,
+            od_view: OdView::Table,
             od_last: OdField::From,
             od_missing: None,
             od_suggestions: Vec::new(),
             od_results: Vec::new(),
+            route_state: route::RouteState::default(),
             od_from_stations: Vec::new(),
             od_to_stations: Vec::new(),
             od_truncated: false,
@@ -992,6 +1030,10 @@ impl LltApp {
         self.od_filter_from = None;
         self.od_filter_to = None;
         self.od_filter_open = false;
+        // 路线视图的「出发晚于」跟着查询重开：查今天就从现在（向上取整到步长）开始，
+        // 查别的日期整天都算——列出来却已经开走的车比空列表更糟。
+        self.route_state
+            .reset_window(self.dates.od == lltdb::date::today(), now_minute());
 
         let from = normalize_station(&self.od_from);
         let to = normalize_station(&self.od_to);
@@ -1346,11 +1388,20 @@ impl LltApp {
                     version.as_deref().map(|text| (text, theme::mono_font())),
                 );
                 // 右上角是「列设置」（原来浅色按钮的位置）：触屏没有右键表头，
-                // 「先配好列再查」全靠这颗常驻按钮。先把它的宽度留出来，
-                // 抬头才不会被挤出界。
-                let button = text_width(ui, "列设置", egui::FontId::proportional(theme::FONT_META))
-                    + 2.0 * ui.spacing().button_padding.x
-                    + theme::GAP_S;
+                // 「先配好列再查」全靠这颗常驻按钮。先把它的宽度留出来，抬头
+                // 才不会被挤出界；站站页旁边还有一颗「路线 / 表格」，一起算进预留。
+                let mut button =
+                    text_width(ui, "列设置", egui::FontId::proportional(theme::FONT_META))
+                        + 2.0 * ui.spacing().button_padding.x
+                        + theme::GAP_S;
+                if self.tab == Tab::Od {
+                    button += text_width(
+                        ui,
+                        self.od_view.next_label(),
+                        egui::FontId::proportional(theme::FONT_META),
+                    ) + 2.0 * ui.spacing().button_padding.x
+                        + ui.spacing().item_spacing.x;
+                }
                 ui.scope(|ui| {
                     ui.set_max_width((ui.available_width() - button).max(0.0));
                     ui.add(egui::Label::new(job).truncate());
@@ -1358,6 +1409,7 @@ impl LltApp {
                 let screen = self.safe_screen(ui.ctx());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     self.header_columns(ui, screen);
+                    self.od_view_switch(ui);
                 });
             });
             return;
@@ -1384,6 +1436,9 @@ impl LltApp {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 self.theme_button(ui);
+                // 站站页的「路线 / 表格」切换：换的是这一页下半部分画什么，
+                // 不是另一个标签页；跟在深浅色按钮旁边，不另占一行高度。
+                self.od_view_switch(ui);
                 if width > 980.0 {
                     let file_name = self
                         .db_path
@@ -1479,6 +1534,32 @@ impl LltApp {
             self.go_back();
         }
         true
+    }
+
+    /// 站站页的「路线 / 表格」切换（顶栏，其它页不画）。
+    ///
+    /// 按钮上写的是点它会去的那一视图，和顶栏的深浅色按钮同一习惯。两个视图共用
+    /// 同一组「出发 / 到达 / 日期」条件，按下去只换结果区（见 [`Self::od_view_ui`]），
+    /// 不重查、不动输入框，也不收详情。
+    ///
+    /// 三处入口共用：桌面顶栏（深浅色按钮旁）、触摸屏顶栏（「列设置」旁）、
+    /// 触摸屏横屏没有顶栏时落在底栏动作行（`od_bar`）。
+    fn od_view_switch(&mut self, ui: &mut Ui) {
+        if self.tab != Tab::Od {
+            return;
+        }
+        let next = self.od_view.switched();
+        let tip = match next {
+            OdView::Route => "路线视图：按同一个出发站 / 到达站给出走法",
+            OdView::Table => "回到直达车次表格",
+        };
+        if ui
+            .add(egui::Button::new(meta(self.od_view.next_label())))
+            .on_hover_text(tip)
+            .clicked()
+        {
+            self.od_view = next;
+        }
     }
 
     /// 标签页那一行。触摸窄屏与宽屏共用，只有日期控件的位置不同。
@@ -2288,7 +2369,7 @@ impl LltApp {
 
     fn od_ui(&mut self, ui: &mut Ui, part: TabPart) {
         if part == TabPart::Results {
-            self.od_results_ui(ui);
+            self.od_view_ui(ui);
             return;
         }
         let bar = self.bottom_bar();
@@ -2469,6 +2550,15 @@ impl LltApp {
             self.enter_or_open(ui.ctx(), Tab::Od);
         }
 
+        // 「路线」视图和表格互斥：空状态、「出发 / 到达」筛选 chips 都是给表格的，
+        // 路线自己管那一半（它有直达也可能有换乘，不能按 `od_results` 判）。
+        if self.od_view == OdView::Route {
+            if part == TabPart::Stacked {
+                self.od_route_ui(ui);
+            }
+            return;
+        }
+
         if self.od_results.is_empty() {
             // 横屏的控件列不重复写空状态：右边结果区已经写着同一句话（那个区域
             // 折叠后就是整块结果区，所以它必须自己说清楚）。
@@ -2590,6 +2680,66 @@ impl LltApp {
         if part == TabPart::Stacked {
             self.od_results_ui(ui);
         }
+    }
+
+    /// 站站页下半部分：按当前视图画直达车次表格或路线。
+    ///
+    /// 表格与路线共用上半部分的查询条件，这里只换下面那一块；详情栏、顶栏、
+    /// 底栏都不受影响。
+    fn od_view_ui(&mut self, ui: &mut Ui) {
+        match self.od_view {
+            OdView::Table => self.od_results_ui(ui),
+            OdView::Route => self.od_route_ui(ui),
+        }
+    }
+
+    /// 站站页的「路线」视图。
+    ///
+    /// 一趟直达就是一段，含中转是两段；卡片排版、展开经停站在 [`route`] 里，
+    /// 这里只管两件事：没结果时的空状态（与表格那一半同一套口径），
+    /// 以及把站站结果摊成路线清单。
+    ///
+    /// 数据只有本地库：12306 补录的行没有 `train_index`，摊不成段，不画在这里。
+    fn od_route_ui(&mut self, ui: &mut Ui) {
+        if self.od_results.is_empty() {
+            ui.add_space(theme::GAP_XS);
+            match self.od_message.as_deref() {
+                Some(message) => empty_state(ui, "站站", message),
+                None => empty_state(ui, "路线", "输入出发站和到达站，查出可以走的行程。"),
+            }
+            return;
+        }
+        let routes = self.od_routes();
+        if self.od_truncated {
+            // 与表格上方那句同一口径：截断发生在 `lltdb` 里，开场就交代一声。
+            ui.label(
+                meta(format!(
+                    "候选超过 {OD_RESULT_LIMIT} 趟，只显示前 {OD_RESULT_LIMIT} 趟"
+                ))
+                .weak(),
+            );
+            ui.add_space(theme::GAP_XS);
+        }
+        // 触摸屏的排序在底栏（`action_bar`），卡片上方不再画一份；桌面留在卡片顶上。
+        let sort_here = !self.bottom_bar();
+        if let Some(index) = route::cards_ui(
+            ui,
+            &routes,
+            &mut self.route_state,
+            self.db.as_ref(),
+            sort_here,
+        ) {
+            self.select_train(index);
+        }
+    }
+
+    /// 路线视图的数据：站站结果 → 路线清单。
+    ///
+    /// 顺序与表格一致（开行的在前，两组各自按当前排序），所以表格 ↔ 路线切来切去
+    /// 不会洗牌。含中转的接口在这里：`lltdb` 的一次中转查询落地后，把两段拼成
+    /// [`route::Route::transfer`] 加进这个 `Vec` 即可，视图那边不用改。
+    fn od_routes(&self) -> Vec<route::Route> {
+        route::from_od_results(&self.od_results)
     }
 
     /// 站站自动列：在线查询关着时不摆余票列，避免空列占地方。
@@ -4008,7 +4158,13 @@ impl LltApp {
     /// 数据页不需要动作行。
     fn action_bar(&mut self, ui: &mut Ui) {
         // 触摸屏的排序 chips 放这里：表格上方少一行，排序又落在拇指够得到的位置。
+        // 路线视图也有自己的一套（出发 / 到达 / 历时），同样落在这里，卡片上方就只剩
+        // 输入框与「出发晚于」。
         let sort_changed = match self.tab {
+            Tab::Od if self.od_view == OdView::Route => {
+                route::sort_ui(ui, &mut self.route_state);
+                false
+            }
             Tab::Od if self.od_results.len() > 1 => {
                 self.normalize_od_sort();
                 sort_chips(ui, &mut self.od_sort, od_sort_options(self.online_enabled))
@@ -4063,6 +4219,8 @@ impl LltApp {
                 columns::OdColumn::spec,
                 screen,
             );
+            // 横屏没有顶栏：「路线 / 表格」跟着「列设置」落在这一行。
+            self.od_view_switch(ui);
         }
         online_toggle(ui, &mut self.online_enabled, &mut self.online);
         // 失败时只给一个「重试」，原文（「失败，在线数据不可用：…」）进悬停：
@@ -4888,7 +5046,7 @@ fn time_cell(ui: &mut Ui, time: &str, offset_days: i64) {
     }
 }
 
-fn fmt_duration(minutes: i64) -> String {
+pub(crate) fn fmt_duration(minutes: i64) -> String {
     let minutes = minutes.max(0);
     let days = minutes / 1440;
     let hours = (minutes % 1440) / 60;
@@ -4915,7 +5073,7 @@ fn enter_key() -> egui::Event {
     }
 }
 
-fn meta(text: impl Into<String>) -> RichText {
+pub(crate) fn meta(text: impl Into<String>) -> RichText {
     RichText::new(text).size(theme::FONT_META)
 }
 
@@ -5018,7 +5176,7 @@ fn percent_setting_row(
 }
 
 /// 真粗体：`RichText::strong()` 只改颜色，真正加粗要指定字体族。
-fn bold(text: impl Into<String>) -> RichText {
+pub(crate) fn bold(text: impl Into<String>) -> RichText {
     RichText::new(text).family(fonts::bold_family())
 }
 
@@ -7103,7 +7261,7 @@ fn via_page_ui(
 }
 
 /// 两级空状态：标题 + 支持说明，纵向放在内容区偏上位置，避免大面积空白。
-fn empty_state(ui: &mut Ui, title: &str, hint: &str) {
+pub(crate) fn empty_state(ui: &mut Ui, title: &str, hint: &str) {
     let top = ((ui.available_height() - 80.0) * 0.34).clamp(32.0, 180.0);
     ui.add_space(top);
     ui.vertical_centered(|ui| {
@@ -7122,7 +7280,7 @@ fn empty_state(ui: &mut Ui, title: &str, hint: &str) {
 ///
 /// 用 `Label` 而不是 `egui::Link`，是为了保留 `.truncate()`——
 /// 窄列里的长站名要截断，链接不能把列撑破。
-fn link_cell(ui: &mut Ui, text: RichText, tip: impl Into<egui::WidgetText>) -> bool {
+pub(crate) fn link_cell(ui: &mut Ui, text: RichText, tip: impl Into<egui::WidgetText>) -> bool {
     let color = ui.visuals().hyperlink_color;
     let label = ui.add(
         egui::Label::new(text.color(color))
@@ -8138,7 +8296,7 @@ fn od_sort_options(online: bool) -> &'static [(SortKey, &'static str)] {
 
 /// 结果表可用的排序键。
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum SortKey {
+pub(crate) enum SortKey {
     Depart,
     Arrive,
     Duration,
@@ -8149,9 +8307,9 @@ enum SortKey {
 
 /// 排序键 + 升/降序。
 #[derive(Clone, Copy)]
-struct SortState {
-    key: SortKey,
-    desc: bool,
+pub(crate) struct SortState {
+    pub(crate) key: SortKey,
+    pub(crate) desc: bool,
 }
 
 impl Default for SortState {
@@ -8213,7 +8371,7 @@ fn od_sort_key(hit: &OdResult, sort: SortState, fare: Option<i64>) -> (bool, i64
 }
 
 /// 结果行的车次号：优先「出发站的车次」，为空时退回全程车次。
-fn od_display_code(hit: &OdResult) -> &str {
+pub(crate) fn od_display_code(hit: &OdResult) -> &str {
     if hit.display_train.is_empty() {
         &hit.code
     } else {
@@ -8354,8 +8512,16 @@ fn sort_station(rows: &mut [&StationStop], sort: SortState) {
     });
 }
 
+/// 现在是一天里的第几分钟（本地时区）。
+///
+/// 路线视图的「出发晚于」默认值用它：只有「今天」才按时钟卡，别的日期整天都算。
+pub(crate) fn now_minute() -> i64 {
+    let time = jiff::ZonedDateTime::now().time();
+    i64::from(time.hour()) * 60 + i64::from(time.minute())
+}
+
 /// 排序 chips：点当前键切换升降序，点别的键切过去（升序）。
-fn sort_chips(ui: &mut Ui, state: &mut SortState, options: &[(SortKey, &str)]) -> bool {
+pub(crate) fn sort_chips(ui: &mut Ui, state: &mut SortState, options: &[(SortKey, &str)]) -> bool {
     let mut changed = false;
     ui.scope(|ui| {
         ui.spacing_mut().interact_size.y = theme::chip_height();
