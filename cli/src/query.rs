@@ -868,7 +868,7 @@ fn od(args: &OdArgs) -> Result<()> {
     if ctx.filter_by_date {
         rows.retain(|hit| {
             ctx.running(
-                origin_ymd(ctx.date, hit.depart_day),
+                origin_ymd(ctx.date, hit.depart_day()),
                 hit.date_from,
                 hit.date_to,
                 hit.rule_index,
@@ -923,8 +923,8 @@ fn od(args: &OdArgs) -> Result<()> {
         table.push(vec![
             hit.display_train.clone(),
             hit.kind.clone(),
-            time_with_day(&hit.depart, hit.depart_day),
-            time_with_day(&hit.arrive, hit.arrive_day),
+            hit.depart.clone(),
+            time_with_day(&hit.arrive, hit.arrive_day_diff()),
             duration_cn(hit.duration_min()),
             hit.km().to_string(),
             format!("{} → {}", hit.first, hit.last),
@@ -1523,9 +1523,12 @@ fn print_json(value: &Value) -> Result<()> {
     Ok(())
 }
 
-fn time_with_day(time: &str, day: i64) -> String {
-    if day > 1 {
-        format!("{time}+{}天", day - 1)
+/// 到达时刻带上「比出发晚几天」：`00:08+1天`。
+///
+/// 站站页的查询日是离站日，出发不必标天（都一样）；到达跨零点才补一个后缀。
+fn time_with_day(time: &str, days_after: i64) -> String {
+    if days_after > 0 {
+        format!("{time}+{days_after}天")
     } else {
         time.to_owned()
     }
@@ -1595,10 +1598,11 @@ fn od_json(hit: &OdResult) -> Value {
         "to_station": hit.to_station,
         "depart": hit.depart,
         "depart_min": hit.depart_min,
-        "depart_day": hit.depart_day,
+        "depart_day": hit.depart_day(),
         "arrive": hit.arrive,
         "arrive_min": hit.arrive_min,
-        "arrive_day": hit.arrive_day,
+        "arrive_day": hit.arrive_day(),
+        "arrive_day_diff": hit.arrive_day_diff(),
         "duration_min": hit.duration_min(),
         "from_km": hit.from_km,
         "to_km": hit.to_km,

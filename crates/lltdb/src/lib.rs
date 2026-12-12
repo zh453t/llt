@@ -172,20 +172,12 @@ pub struct OdResult {
     pub depart: String,
     /// 出发站发车时刻换算成分钟数（从列车始发日 0 点起算，跨天已累加）。
     pub depart_min: i64,
-    /// 出发站的发车日是列车始发后的第几天（1 起）。
-    ///
-    /// 从 [`OdResult::depart_min`] 反推，不直接抄 `stops.day`：后者记的是**到站**日，
-    /// 停站跨零点（23:57 到、00:08 发）时发车已经是第二天。这个值要拿去
-    /// `date::origin_ymd` 倒推始发日期做开行判定，差一天就会算错。
-    pub depart_day: i64,
     /// 出发站的累计里程。
     pub from_km: i64,
     /// 到达站的到达时刻（`HH:MM`）。
     pub arrive: String,
     /// 到达站到达时刻换算成分钟数（从列车始发日 0 点起算，跨天已累加）。
     pub arrive_min: i64,
-    /// 到达站的到达日是列车始发后的第几天（1 起，同样从 [`OdResult::arrive_min`] 反推）。
-    pub arrive_day: i64,
     /// 到达站的累计里程。
     pub to_km: i64,
     /// 实际出发站（同城查询时是集合中的具体车站）。
@@ -220,6 +212,16 @@ impl StationStop {
     pub fn runs_on(&self, origin_date: i64) -> bool {
         self.date_from <= origin_date && origin_date <= self.date_to
     }
+
+    /// 到达 / 发车相对「到站日 00:00」的分钟（车站结果排序用）。
+    ///
+    /// 车站页的查询日期是**到站日期**（开行判定按 [`date::origin_ymd`] 倒推），
+    /// 所以锚点取本行的到站日。跨零点的停站（23:57 到、00:08 发）发车会落到
+    /// 1440 之后，不能与当天早上 06:00 的发车并列比钟点。
+    pub fn minutes_on_arrival_date(&self) -> (i64, i64) {
+        let base = date::day_start(self.arrive_min);
+        (self.arrive_min - base, self.depart_min - base)
+    }
 }
 
 impl OdResult {
@@ -236,6 +238,36 @@ impl OdResult {
     /// 两站之间的里程。
     pub fn km(&self) -> i64 {
         (self.to_km - self.from_km).max(0)
+    }
+
+    /// 出发站的发车日是列车始发后的第几天（1 起）。
+    ///
+    /// 现算不存字段：`stops.day` 记的是**到站**日，停站跨零点（23:57 到、
+    /// 00:08 发）时发车已经进了下一天，抄它会把这个值算少一天。它要拿去
+    /// [`date::origin_ymd`] 倒推始发日期做开行判定。
+    pub fn depart_day(&self) -> i64 {
+        date::day_index(self.depart_min)
+    }
+
+    /// 到达站的到达日是列车始发后的第几天（1 起）。
+    pub fn arrive_day(&self) -> i64 {
+        date::day_index(self.arrive_min)
+    }
+
+    /// 到达比出发晚了几天（到达列显示「+N 天」用；同一趟车里永远 ≥ 0）。
+    pub fn arrive_day_diff(&self) -> i64 {
+        (self.arrive_day() - self.depart_day()).max(0)
+    }
+
+    /// 出发 / 到达相对「离站日 00:00」的分钟（站站结果排序用）。
+    ///
+    /// 站站页的查询日期是**离站日期**：表里每一行都在这一天离站。而
+    /// `depart_min` / `arrive_min` 是始发日锚点的累计值，直接拿来比会把跨天车
+    /// 排错——Z175 南京 00:08 离站的累计值是 2888，会被排到当晚 23:00 之后。
+    /// 所以减掉本行出发日之前的整天：出发取钟点，到达再加上跨了几天。
+    pub fn minutes_on_departure_date(&self) -> (i64, i64) {
+        let base = date::day_start(self.depart_min);
+        (self.depart_min - base, self.arrive_min - base)
     }
 }
 
@@ -529,14 +561,9 @@ impl Db {
                 last: text(row, 4)?,
                 depart: text(row, 5)?,
                 depart_min: int(row, 6)?,
-                // 两个 day 都从累计分钟反推，不抄 `stops.day`：那一列是停站的**到达**日，
-                // 停站跨零点（23:57 到、00:08 发）时发车已经是第二天（`depart_min` 会
-                // 跨过去，`day` 不会），而 `depart_day` 还要给 `origin_ymd` 折算始发日期。
-                depart_day: day_of_minutes(int(row, 6)?),
                 from_km: int(row, 7)?,
                 arrive: text(row, 8)?,
                 arrive_min: int(row, 9)?,
-                arrive_day: day_of_minutes(int(row, 9)?),
                 to_km: int(row, 10)?,
                 from_station: text(row, 11)?,
                 from_station_index: int(row, 17)?,
@@ -672,16 +699,6 @@ fn map_train(row: &Row<'_>) -> rusqlite::Result<TrainSummary> {
         rule_index: row.get::<_, Option<i64>>(9)?,
         type_id: row.get::<_, Option<i64>>(10)?,
     })
-}
-
-/// 累计分钟 → 「始发后第几天」（1 起）。
-///
-/// `stops` 里已有 `day` 列，但它记的是**到达**日：停站跨零点时（23:57 到、
-/// 00:08 发）发车实际已经是第二天，累计分钟也会跨过去。站站结果的 `depart_day`
-/// 要给 `origin_ymd` 折算始发日期用，差一天就会把开行判定算错，所以一律从
-/// 累计分钟反推。
-fn day_of_minutes(minutes: i64) -> i64 {
-    minutes.div_euclid(24 * 60) + 1
 }
 
 fn text(row: &Row<'_>, index: usize) -> rusqlite::Result<String> {
@@ -1074,12 +1091,11 @@ mod tests {
         );
     }
 
-    /// 站站结果的两个「第几天」必须与累计分钟对得上。
+    /// 「第几天」都是从累计分钟现算的（`stops.day` 记的是到站日，不坃用）。
     ///
     /// `stops.day` 记的是**到站日**：停站跨零点（23:57 到、00:08 发）时发车已经是
-    /// 第二天，`depart_min` 会跨过去但 `day` 不会。直接抄 `day` 会让 `depart_day`
-    /// 少一天，而它要拿去 `origin_ymd` 倒推始发日做开行判定，差一天就是「该开行的
-    /// 车没出来」或反过来。
+    /// 第二天，`depart_min` 会跨过去但 `day` 不会。`depart_day()` 要拿去
+    /// `origin_ymd` 倒推始发日做开行判定，差一天就是「该开行的车没出来」或反过来。
     #[test]
     fn od_days_follow_the_clock_across_midnight() {
         let db = open_fixture();
@@ -1089,17 +1105,21 @@ mod tests {
         assert!(!rows.is_empty());
         for hit in &rows {
             assert_eq!(
-                hit.depart_day,
+                hit.depart_day(),
                 hit.depart_min.div_euclid(24 * 60) + 1,
                 "{} 的出发日与累计分钟对不上",
                 hit.code
             );
             assert_eq!(
-                hit.arrive_day,
+                hit.arrive_day(),
                 hit.arrive_min.div_euclid(24 * 60) + 1,
                 "{} 的到达日与累计分钟对不上",
                 hit.code
             );
+            // 站站页按离站日对齐：出发取钟点，到达再加上跨了几天。
+            let (depart, arrive) = hit.minutes_on_departure_date();
+            assert_eq!(depart, hit.depart_min.rem_euclid(24 * 60));
+            assert_eq!(arrive, hit.duration_min() + depart);
         }
 
         // 这组站对里至少有一趟跨零点的停站（如 Z175/Z178 南京 23:57 到、00:08 发），
@@ -1118,7 +1138,7 @@ mod tests {
             )
             .expect("应当能从库里取到出发站的 day");
         assert_eq!(
-            crossing.depart_day,
+            crossing.depart_day(),
             stored_day + 1,
             "{} 在 {} 的发车跨了零点：`stops.day` 是 {}, 结果里的出发日应当是 {}",
             crossing.code,
@@ -1126,6 +1146,21 @@ mod tests {
             stored_day,
             stored_day + 1
         );
+    }
+
+    /// 车站页按到站日对齐：跨零点的发车落到 1440 之后，当天到达仍是钟点。
+    #[test]
+    fn station_minutes_follow_the_arrival_date() {
+        let db = open_fixture();
+        let board = db.station_board("南京").unwrap();
+        let crossing = board
+            .iter()
+            .find(|stop| stop.depart_min.rem_euclid(24 * 60) < stop.arrive_min.rem_euclid(24 * 60))
+            .expect("南京站应有一处跨零点的停站");
+        let (arrive, depart) = crossing.minutes_on_arrival_date();
+        assert_eq!(arrive, crossing.arrive_min.rem_euclid(24 * 60));
+        assert!(depart >= 24 * 60, "{} 的发车跨了零点", crossing.code);
+        assert_eq!(depart - arrive, crossing.dwell_min);
     }
 
     #[test]

@@ -183,7 +183,7 @@ fn status_code(hit: &OdResult) -> &str {
 
 /// 列车状态接口按「乘车日期」查：跨天车用实际出发日期，而不是站站页的查询日期。
 fn status_date(date: Date, hit: &OdResult) -> Date {
-    from_ymd(origin_ymd(date, hit.depart_day)).unwrap_or(date)
+    from_ymd(origin_ymd(date, hit.depart_day())).unwrap_or(date)
 }
 
 struct Entry {
@@ -744,11 +744,9 @@ mod tests {
             last: String::new(),
             depart: String::new(),
             depart_min: 0,
-            depart_day: 1,
             from_km: 0,
             arrive: String::new(),
             arrive_min: 0,
-            arrive_day: 1,
             to_km: 0,
             from_station: "北京丰台".to_owned(),
             from_station_index: 1,
@@ -777,7 +775,7 @@ mod tests {
         let mut hit = od_hit("G1", "G1");
         assert_eq!(status_date(date, &hit), date);
         // 站站页查 12-10、车次实际 12-09 从始发站开出：状态接口要查 12-09。
-        hit.depart_day = 2;
+        hit.depart_min += 24 * 60;
         assert_eq!(status_date(date, &hit), Date::new(2026, 12, 9).unwrap());
     }
 

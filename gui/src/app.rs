@@ -2272,13 +2272,16 @@ impl LltApp {
                 let stop = rows[index];
                 let running = index < running_count;
                 let route = format!("{} → {} · 全程车次 {}", stop.first, stop.last, stop.code);
-                let day_offset = stop.day - 1;
+                // 车站页的查询日是**到站日**（按「当日在本站有车」归类）：到达不再标
+                // 「+N 天」，只有跨零点的发车（23:57 到、00:08 发）才是第二天。
+                // 行程第几天仍看 `第 N 天` 那一列。
+                let (_, depart_on) = stop.minutes_on_arrival_date();
                 match column {
                     Col::Status => status_cell(ui, running),
                     Col::Code => train_code_cell(ui, &stop.display_train, Some(route.as_str())),
                     Col::Station => station_name_cell(ui, &stop.station),
-                    Col::Arrive => time_cell(ui, &stop.arrive, day_offset),
-                    Col::Depart => time_cell(ui, &stop.depart, day_offset),
+                    Col::Arrive => time_cell(ui, &stop.arrive, 0),
+                    Col::Depart => time_cell(ui, &stop.depart, depart_on / (24 * 60)),
                     Col::Dwell => right_label(ui, format!("{} 分", stop.dwell_min)),
                     Col::Day => right_label(ui, format!("第 {} 天", stop.day)),
                     Col::Km => right_label(ui, format!("{} km", stop.km)),
@@ -2721,11 +2724,11 @@ impl LltApp {
                 0
             };
             for hit in &filtered {
-                if today_query && hit.depart_day <= 1 && hit.depart_min < now_minutes {
+                if today_query && hit.depart_day() <= 1 && hit.depart_min < now_minutes {
                     continue;
                 }
                 if !self.running(
-                    origin_ymd(date, hit.depart_day),
+                    origin_ymd(date, hit.depart_day()),
                     hit.date_from,
                     hit.date_to,
                     hit.rule_index,
@@ -2780,7 +2783,7 @@ impl LltApp {
         let (mut running, mut not_running): (Vec<&OdResult>, Vec<&OdResult>) =
             all_rows.into_iter().partition(|hit| {
                 self.running(
-                    origin_ymd(date, hit.depart_day),
+                    origin_ymd(date, hit.depart_day()),
                     hit.date_from,
                     hit.date_to,
                     hit.rule_index,
@@ -4208,7 +4211,7 @@ impl LltApp {
                 .iter()
                 .filter(|hit| self.od_filtered(hit))
                 .fold((0, 0), |(on, off), hit| {
-                    let day = origin_ymd(self.dates.get(self.tab), hit.depart_day);
+                    let day = origin_ymd(self.dates.get(self.tab), hit.depart_day());
                     if self.running(day, hit.date_from, hit.date_to, hit.rule_index) {
                         (on + 1, off)
                     } else {
@@ -8196,25 +8199,15 @@ fn od_sort_key(hit: &OdResult, sort: SortState, fare: Option<i64>) -> (bool, i64
             Some(price) => (false, price),
             None => (true, 0),
         },
-        SortKey::Depart => (false, od_minutes(hit).0),
-        SortKey::Arrive => (false, od_minutes(hit).1),
+        // 站站页按「离站日」对齐（`OdResult::minutes_on_departure_date`）：
+        // 累计分钟是始发日锚点，直接比会把跨天车排到当晚 23:00 后面。
+        SortKey::Depart => (false, hit.minutes_on_departure_date().0),
+        SortKey::Arrive => (false, hit.minutes_on_departure_date().1),
         // 历时、里程与始发日无关，直接用累计值相减。
         SortKey::Duration => (false, hit.duration_min()),
         SortKey::Km => (false, hit.km()),
     };
     (missing, if sort.desc { -value } else { value })
-}
-
-/// 站站结果里「查询日 00:00 起算」的 `(出发, 到达)` 分钟。
-///
-/// 站站页的查询日期是**离站日期**：表里每一行都在这一天离站（开行判定按
-/// `origin_ymd(date, depart_day)` 倒推始发日就能看出来）。而 `OdResult` 里的
-/// `depart_min` / `arrive_min` 是从**列车始发日午夜**算的累计值，直接拿来比会把
-/// 跨天车排错：次日 00:08 离站的车累计值是 2888，被排到当晚 23:00 后面。
-/// 所以要减掉本行出发日之前的整天数：出发取钟点，到达再加上跨了几天。
-fn od_minutes(hit: &OdResult) -> (i64, i64) {
-    let base = hit.depart_min - hit.depart_min.rem_euclid(24 * 60);
-    (hit.depart_min - base, hit.arrive_min - base)
 }
 
 /// 结果行的车次号：优先「出发站的车次」，为空时退回全程车次。
@@ -8268,7 +8261,6 @@ fn online_od_result(ticket: &OnlineTicket, date: Date) -> Option<OdResult> {
     // 分钟与跨天口径都在 `lltnet`（`OnlineTicket`）里，这里只做字段搬运。
     let depart_min = ticket.depart_minutes().unwrap_or(0);
     let arrive_min = depart_min + ticket.duration_minutes().unwrap_or(0);
-    let arrive_day = ticket.arrive_day();
     // 在线结果已经是按查询日期筛过的；跨天车也按查询日算开行，不能拿
     // `start_train_date`（可能是前一天）去和查询日比。
     let travel_date = ymd(date);
@@ -8291,11 +8283,9 @@ fn online_od_result(ticket: &OnlineTicket, date: Date) -> Option<OdResult> {
         last,
         depart,
         depart_min,
-        depart_day: 1,
         from_km: 0,
         arrive,
         arrive_min,
-        arrive_day,
         to_km: 0,
         from_station: from.to_owned(),
         from_station_index: -1,
@@ -8348,10 +8338,12 @@ fn online_lowest_fare(online: &OnlineQueries, date: Date, hit: &OdResult) -> Opt
 /// 已经是第二天，不能与当天早上 06:00 的发车并列按钟点比。
 fn sort_station(rows: &mut [&StationStop], sort: SortState) {
     rows.sort_by_key(|stop| {
-        let base = stop.arrive_min - stop.arrive_min.rem_euclid(24 * 60);
+        // 车站页按「到站日」对齐（`StationStop::minutes_on_arrival_date`），
+        // 锚点算术在 lltdb，这里只挑用哪一头。
+        let (arrive, depart) = stop.minutes_on_arrival_date();
         let value = match sort.key {
-            SortKey::Arrive => stop.arrive_min - base,
-            SortKey::Depart | SortKey::Duration | SortKey::Fare => stop.depart_min - base,
+            SortKey::Arrive => arrive,
+            SortKey::Depart | SortKey::Duration | SortKey::Fare => depart,
             SortKey::Km => stop.km,
         };
         if sort.desc { -value } else { value }
@@ -9549,7 +9541,7 @@ fn od_cell(
         // 出发日期就是查询日期，标「+N 天」只会让人以为上车不是当天。
         Col::Depart => time_cell(ui, &hit.depart, 0),
         Col::To => station_name_cell(ui, &hit.to_station),
-        Col::Arrive => time_cell(ui, &hit.arrive, hit.arrive_day - hit.depart_day),
+        Col::Arrive => time_cell(ui, &hit.arrive, hit.arrive_day_diff()),
         Col::Duration => {
             let text = fmt_duration(hit.duration_min());
             ui.add(egui::Label::new(text.as_str()).truncate())
@@ -10382,11 +10374,9 @@ mod tests {
             last: String::new(),
             depart: "06:30".to_owned(),
             depart_min: 390,
-            depart_day: 1,
             from_km: 0,
             arrive: "11:24".to_owned(),
             arrive_min: 684,
-            arrive_day: 1,
             to_km: 1318,
             from_station: "北京南".to_owned(),
             from_station_index: 1,
@@ -10481,10 +10471,8 @@ mod tests {
             display_train: code.to_owned(),
             depart: depart.to_owned(),
             depart_min,
-            depart_day: depart_min.div_euclid(24 * 60) + 1,
             arrive: arrive.to_owned(),
             arrive_min,
-            arrive_day: arrive_min.div_euclid(24 * 60) + 1,
             ..online_test_hit()
         }
     }
@@ -10509,6 +10497,19 @@ mod tests {
             date_to: 0,
             rule_index: None,
         }
+    }
+
+    /// 站站表的「到达 +N 天」按出发日算：22:21 发、次日 00:49 到就是 +1。
+    /// 分钟是现算的（`OdResult::arrive_day_diff`），不再存一份 day。
+    #[test]
+    fn od_arrival_day_diff_counts_from_the_departure_day() {
+        let hit = od_row("G1", "22:21", 1341, "00:49", 1489);
+        assert_eq!(hit.arrive_day_diff(), 1);
+        assert_eq!(hit.arrive_day(), 2);
+        assert_eq!(hit.depart_day(), 1);
+        // 同一天到达就不标天。
+        let same_day = od_row("G2", "06:30", 390, "11:24", 684);
+        assert_eq!(same_day.arrive_day_diff(), 0);
     }
 
     #[test]
@@ -10719,7 +10720,7 @@ mod tests {
         assert_eq!(hit.to_station, "上海虹桥");
         assert_eq!(hit.depart_min, 23 * 60 + 30);
         assert_eq!(hit.duration_min(), 120);
-        assert_eq!(hit.arrive_day, 2);
+        assert_eq!(hit.arrive_day(), 2);
         assert_eq!(hit.date_from, 20261212);
         assert_eq!(hit.from_station_index, -1);
         assert_eq!(hit.km(), 0);
@@ -10788,11 +10789,9 @@ mod tests {
             last: String::new(),
             depart: "06:30".to_owned(),
             depart_min: 390,
-            depart_day: 1,
             from_km: 0,
             arrive: "11:24".to_owned(),
             arrive_min: 684,
-            arrive_day: 1,
             to_km: 1318,
             from_station: "北京南".to_owned(),
             from_station_index: 1,

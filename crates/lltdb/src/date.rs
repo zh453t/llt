@@ -23,6 +23,24 @@ pub fn from_ymd(value: i64) -> Option<Date> {
     Date::new(year, month, day).ok()
 }
 
+/// 累计分钟落在列车始发后的第几天（1 起）。
+///
+/// 站站 / 车站结果里的 `depart_min` / `arrive_min` 都是从**始发日 0 点**起算的
+/// 累计值（`(第几天 - 1) * 1440 + 钟点`，跨天已进位）。要拿「列车始发后的第几天」
+/// 时就往这里取，别抄 `stops.day`：那一列记的是**到站**日，停站跨零点
+/// （23:57 到、00:08 发）时发车已经进了下一天。
+pub fn day_index(minutes: i64) -> i64 {
+    minutes.div_euclid(24 * 60) + 1
+}
+
+/// 累计分钟所在那一天的 0 点（同一个累计口径：`(第几天 - 1) * 1440`）。
+///
+/// 拿来把始发日锚点的累计分钟换成「相对某一页查询日」的分钟，见
+/// [`crate::OdResult::minutes_on_departure_date`]。
+pub fn day_start(minutes: i64) -> i64 {
+    minutes.div_euclid(24 * 60) * 24 * 60
+}
+
 /// 把查询日期按停站的「第几天」倒推该车次的始发日期（`YYYYMMDD`）。
 ///
 /// 夜间车在次日到达本站时，`day = 2`，始发日期应是查询日的前一天。
@@ -219,6 +237,18 @@ mod tests {
         assert_eq!(from_ymd(0), None);
         assert_eq!(from_ymd(20261301), None);
         assert_eq!(from_ymd(-1), None);
+    }
+
+    #[test]
+    fn day_index_and_day_start_follow_the_accumulated_minutes() {
+        // 停站跨零点：23:57 到是第 2 天，00:08 发已经是第 3 天（累计值跨了午夜）。
+        assert_eq!(day_index(0), 1);
+        assert_eq!(day_start(0), 0);
+        assert_eq!(day_index(2877), 2);
+        assert_eq!(day_index(2888), 3);
+        assert_eq!(day_start(2888), 2880);
+        // 站站页按离站日对齐：减掉出发日之前的整天后，00:08 就是 8 分。
+        assert_eq!(2888 - day_start(2888), 8);
     }
 
     #[test]
