@@ -3078,7 +3078,10 @@ impl LltApp {
         let mut plan_page_size = self.plan_page_size;
         // 模态窗按「去掉系统栏」的尺寸排版，否则整页会画到状态栏下面。
         let screen = self.safe_screen(ui.ctx());
-        if via_page_open && self.via_page_size != Some(screen) {
+        // 窗口尺寸变了就收起经由页，避免模态停在旧位置；`None` 是「还没画过」
+        // （宽屏分栏放不下时在 `body` 里刚转成弹窗的那一帧），不能当成尺寸不符——
+        // 那样这一页第一帧就被关掉，点「经由」看起来什么也没发生。
+        if via_page_open && self.via_page_size.is_some_and(|size| size != screen) {
             via_page_open = false;
         }
         let extras = &self.extras;
