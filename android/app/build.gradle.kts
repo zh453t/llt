@@ -20,8 +20,8 @@ android {
         targetSdk = 36
         // 旧的 cargo-apk 包用的是 16777472 这类大数，这里按日期递增，
         // 保证能覆盖安装（`INSTALL_FAILED_VERSION_DOWNGRADE` 的教训）。
-        versionCode = 2026120801
-        versionName = "0.3.0"
+        versionCode = 2026121201
+        versionName = "0.4.0"
         // 只打这两个 ABI：真机（arm64）与模拟器（x86_64）。
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")

@@ -12,7 +12,7 @@
   #define MyAppName "路路通离线时刻表"
 #endif
 #ifndef MyAppVersion
-  #define MyAppVersion "0.3.0"
+  #define MyAppVersion "0.4.0"
 #endif
 #ifndef MyAppPublisher
   #define MyAppPublisher "llt"
