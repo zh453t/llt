@@ -170,17 +170,21 @@ pub struct OdResult {
     pub last: String,
     /// 出发站的发车时刻（`HH:MM`）。
     pub depart: String,
-    /// 出发站发车时刻换算成分钟数。
+    /// 出发站发车时刻换算成分钟数（从列车始发日 0 点起算，跨天已累加）。
     pub depart_min: i64,
-    /// 出发站在始发后的第几天（1 起）。
+    /// 出发站的发车日是列车始发后的第几天（1 起）。
+    ///
+    /// 从 [`OdResult::depart_min`] 反推，不直接抄 `stops.day`：后者记的是**到站**日，
+    /// 停站跨零点（23:57 到、00:08 发）时发车已经是第二天。这个值要拿去
+    /// `date::origin_ymd` 倒推始发日期做开行判定，差一天就会算错。
     pub depart_day: i64,
     /// 出发站的累计里程。
     pub from_km: i64,
     /// 到达站的到达时刻（`HH:MM`）。
     pub arrive: String,
-    /// 到达站到达时刻换算成分钟数。
+    /// 到达站到达时刻换算成分钟数（从列车始发日 0 点起算，跨天已累加）。
     pub arrive_min: i64,
-    /// 到达站在始发后的第几天（1 起）。
+    /// 到达站的到达日是列车始发后的第几天（1 起，同样从 [`OdResult::arrive_min`] 反推）。
     pub arrive_day: i64,
     /// 到达站的累计里程。
     pub to_km: i64,
@@ -496,8 +500,8 @@ impl Db {
             .join(",");
         let sql = format!(
             "SELECT t.train_index, t.train, t.type, t.first_station, t.last_station,
-                    s1.depart, s1.depart_min, s1.day, s1.km,
-                    s2.arrive, s2.arrive_min, s2.day, s2.km,
+                    s1.depart, s1.depart_min, s1.km,
+                    s2.arrive, s2.arrive_min, s2.km,
                     s1.station, s2.station,
                     t.date_from, t.date_to, t.rule_index, s1.display_train,
                     s1.station_index, s2.station_index, t.seat_mask
@@ -519,26 +523,29 @@ impl Db {
             out.push(OdResult {
                 train_index: row.get(0)?,
                 code: text(row, 1)?,
-                display_train: text(row, 18)?,
+                display_train: text(row, 16)?,
                 kind: text(row, 2)?,
                 first: text(row, 3)?,
                 last: text(row, 4)?,
                 depart: text(row, 5)?,
                 depart_min: int(row, 6)?,
-                depart_day: int(row, 7)?,
-                from_km: int(row, 8)?,
-                arrive: text(row, 9)?,
-                arrive_min: int(row, 10)?,
-                arrive_day: int(row, 11)?,
-                to_km: int(row, 12)?,
-                from_station: text(row, 13)?,
-                from_station_index: int(row, 19)?,
-                to_station: text(row, 14)?,
-                to_station_index: int(row, 20)?,
-                date_from: int(row, 15)?,
-                date_to: int(row, 16)?,
-                rule_index: row.get::<_, Option<i64>>(17)?,
-                seat_mask: row.get(21)?,
+                // 两个 day 都从累计分钟反推，不抄 `stops.day`：那一列是停站的**到达**日，
+                // 停站跨零点（23:57 到、00:08 发）时发车已经是第二天（`depart_min` 会
+                // 跨过去，`day` 不会），而 `depart_day` 还要给 `origin_ymd` 折算始发日期。
+                depart_day: day_of_minutes(int(row, 6)?),
+                from_km: int(row, 7)?,
+                arrive: text(row, 8)?,
+                arrive_min: int(row, 9)?,
+                arrive_day: day_of_minutes(int(row, 9)?),
+                to_km: int(row, 10)?,
+                from_station: text(row, 11)?,
+                from_station_index: int(row, 17)?,
+                to_station: text(row, 12)?,
+                to_station_index: int(row, 18)?,
+                date_from: int(row, 13)?,
+                date_to: int(row, 14)?,
+                rule_index: row.get::<_, Option<i64>>(15)?,
+                seat_mask: row.get(19)?,
             });
         }
         // 数据里没写 display_train：用 `/` 前第一段兜底。
@@ -665,6 +672,16 @@ fn map_train(row: &Row<'_>) -> rusqlite::Result<TrainSummary> {
         rule_index: row.get::<_, Option<i64>>(9)?,
         type_id: row.get::<_, Option<i64>>(10)?,
     })
+}
+
+/// 累计分钟 → 「始发后第几天」（1 起）。
+///
+/// `stops` 里已有 `day` 列，但它记的是**到达**日：停站跨零点时（23:57 到、
+/// 00:08 发）发车实际已经是第二天，累计分钟也会跨过去。站站结果的 `depart_day`
+/// 要给 `origin_ymd` 折算始发日期用，差一天就会把开行判定算错，所以一律从
+/// 累计分钟反推。
+fn day_of_minutes(minutes: i64) -> i64 {
+    minutes.div_euclid(24 * 60) + 1
 }
 
 fn text(row: &Row<'_>, index: usize) -> rusqlite::Result<String> {
@@ -1054,6 +1071,60 @@ mod tests {
         assert!(
             both.iter()
                 .any(|row| row.from_station == "北京南" && row.to_station == "上海虹桥")
+        );
+    }
+
+    /// 站站结果的两个「第几天」必须与累计分钟对得上。
+    ///
+    /// `stops.day` 记的是**到站日**：停站跨零点（23:57 到、00:08 发）时发车已经是
+    /// 第二天，`depart_min` 会跨过去但 `day` 不会。直接抄 `day` 会让 `depart_day`
+    /// 少一天，而它要拿去 `origin_ymd` 倒推始发日做开行判定，差一天就是「该开行的
+    /// 车没出来」或反过来。
+    #[test]
+    fn od_days_follow_the_clock_across_midnight() {
+        let db = open_fixture();
+        let from = db.station_index("南京").unwrap().unwrap();
+        let to = db.station_index("上海松江").unwrap().unwrap();
+        let (rows, _) = db.od_search_multi(&[from], &[to], 500).unwrap();
+        assert!(!rows.is_empty());
+        for hit in &rows {
+            assert_eq!(
+                hit.depart_day,
+                hit.depart_min.div_euclid(24 * 60) + 1,
+                "{} 的出发日与累计分钟对不上",
+                hit.code
+            );
+            assert_eq!(
+                hit.arrive_day,
+                hit.arrive_min.div_euclid(24 * 60) + 1,
+                "{} 的到达日与累计分钟对不上",
+                hit.code
+            );
+        }
+
+        // 这组站对里至少有一趟跨零点的停站（如 Z175/Z178 南京 23:57 到、00:08 发），
+        // 它的 `stops.day` 还是到站那一天，而发车已经进了下一天。没有就说明数据变了，
+        // 该换站对（否则上面那个循环会变成空验）。
+        let crossing = rows
+            .iter()
+            .find(|hit| hit.depart_min.rem_euclid(24 * 60) < hit.arrive_min.rem_euclid(24 * 60))
+            .expect("南京→上海松江应有一处跨零点的停站");
+        let stored_day: i64 = db
+            .conn
+            .query_row(
+                "SELECT day FROM stops WHERE train_index = ?1 AND station = ?2",
+                rusqlite::params![crossing.train_index, crossing.from_station],
+                |row| row.get(0),
+            )
+            .expect("应当能从库里取到出发站的 day");
+        assert_eq!(
+            crossing.depart_day,
+            stored_day + 1,
+            "{} 在 {} 的发车跨了零点：`stops.day` 是 {}, 结果里的出发日应当是 {}",
+            crossing.code,
+            crossing.from_station,
+            stored_day,
+            stored_day + 1
         );
     }
 

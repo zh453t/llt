@@ -8196,14 +8196,25 @@ fn od_sort_key(hit: &OdResult, sort: SortState, fare: Option<i64>) -> (bool, i64
             Some(price) => (false, price),
             None => (true, 0),
         },
-        // 用库里的累计分钟（跨天已累加），别拿 `HH:MM` 原文去比：
-        // 次日 00:30 的到达按钟点会排到当晚 23:00 前面。
-        SortKey::Depart => (false, hit.depart_min),
-        SortKey::Arrive => (false, hit.arrive_min),
+        SortKey::Depart => (false, od_minutes(hit).0),
+        SortKey::Arrive => (false, od_minutes(hit).1),
+        // 历时、里程与始发日无关，直接用累计值相减。
         SortKey::Duration => (false, hit.duration_min()),
         SortKey::Km => (false, hit.km()),
     };
     (missing, if sort.desc { -value } else { value })
+}
+
+/// 站站结果里「查询日 00:00 起算」的 `(出发, 到达)` 分钟。
+///
+/// 站站页的查询日期是**离站日期**：表里每一行都在这一天离站（开行判定按
+/// `origin_ymd(date, depart_day)` 倒推始发日就能看出来）。而 `OdResult` 里的
+/// `depart_min` / `arrive_min` 是从**列车始发日午夜**算的累计值，直接拿来比会把
+/// 跨天车排错：次日 00:08 离站的车累计值是 2888，被排到当晚 23:00 后面。
+/// 所以要减掉本行出发日之前的整天数：出发取钟点，到达再加上跨了几天。
+fn od_minutes(hit: &OdResult) -> (i64, i64) {
+    let base = hit.depart_min - hit.depart_min.rem_euclid(24 * 60);
+    (hit.depart_min - base, hit.arrive_min - base)
 }
 
 /// 结果行的车次号：优先「出发站的车次」，为空时退回全程车次。
@@ -8331,12 +8342,17 @@ fn online_lowest_fare(online: &OnlineQueries, date: Date, hit: &OdResult) -> Opt
 }
 
 /// 车站结果排序：到达 / 发车 / 里程。
+///
+/// 车站页的查询日期是**到站日期**（开行判定按 `origin_ymd(date, stop.day)`），
+/// 所以到达取钟点、发车再加跨零点的天数：23:57 到、00:08 发的停站，发车其实
+/// 已经是第二天，不能与当天早上 06:00 的发车并列按钟点比。
 fn sort_station(rows: &mut [&StationStop], sort: SortState) {
     rows.sort_by_key(|stop| {
+        let base = stop.arrive_min - stop.arrive_min.rem_euclid(24 * 60);
         let value = match sort.key {
-            SortKey::Arrive => stop.arrive_min,
+            SortKey::Arrive => stop.arrive_min - base,
+            SortKey::Depart | SortKey::Duration | SortKey::Fare => stop.depart_min - base,
             SortKey::Km => stop.km,
-            SortKey::Depart | SortKey::Duration | SortKey::Fare => stop.depart_min,
         };
         if sort.desc { -value } else { value }
     });
@@ -10380,6 +10396,118 @@ mod tests {
             date_to: 0,
             rule_index: None,
             seat_mask: 0xFFFF,
+        }
+    }
+
+    /// 站站按出发时间排：跨天车只能比**钟点**，不能比「自始发日起的累计分钟」。
+    ///
+    /// 报告里的顺序是 G1939 22:21 → D61 00:49 → D111 13:13 → Z175 00:08：
+    /// 全天第 1 天的车（1341）后面才轮到第 2 / 3 天出发的 00:49（1489）、13:13（2233）、
+    /// 00:08（2888）。查询日是离站日，正确顺序是 00:08 → 00:49 → 13:13 → 22:21。
+    #[test]
+    fn od_sort_by_departure_uses_the_clock_not_the_journey_day() {
+        let rows = [
+            od_row("G1939", "22:21", 1341, "23:57", 1437),
+            od_row("D61", "00:49", 1489, "04:21", 1701),
+            od_row("D111", "13:13", 2233, "16:29", 2429),
+            od_row("Z175", "00:08", 2888, "04:08", 3128),
+        ];
+        let mut sorted: Vec<&OdResult> = rows.iter().collect();
+        sort_od(&mut sorted, SortState::default(), |_| None);
+        assert_eq!(
+            codes(&sorted),
+            vec!["Z175", "D61", "D111", "G1939"],
+            "跨天车要按钟点排"
+        );
+
+        // 到达同理：23:58 发、次日 00:30 到的那趟，到达要排在当晚的车之后。
+        let rows = [
+            od_row("K1", "23:58", 1438, "00:30", 1750),
+            od_row("K2", "06:00", 360, "07:00", 420),
+        ];
+        let mut sorted: Vec<&OdResult> = rows.iter().collect();
+        sort_od(
+            &mut sorted,
+            SortState {
+                key: SortKey::Arrive,
+                desc: false,
+            },
+            |_| None,
+        );
+        assert_eq!(
+            codes(&sorted),
+            vec!["K2", "K1"],
+            "次日凌晨到达不能排到当天早上前面"
+        );
+    }
+
+    /// 车站页的发车排序同理：查询日是到站日，23:57 到、00:08 发的发车其实在第二天。
+    #[test]
+    fn station_sort_counts_a_departure_past_midnight_as_next_day() {
+        let rows = [
+            station_stop("Z175", 23 * 60 + 57, 2888), // 第 2 天 23:57 到，次日 00:08 发
+            station_stop("G1939", 6 * 60, 6 * 60 + 5), // 当天 06:00 到，06:05 发
+        ];
+        let mut sorted: Vec<&StationStop> = rows.iter().collect();
+        sort_station(
+            &mut sorted,
+            SortState {
+                key: SortKey::Depart,
+                desc: false,
+            },
+        );
+        let order: Vec<&str> = sorted.iter().map(|stop| stop.code.as_str()).collect();
+        assert_eq!(
+            order,
+            vec!["G1939", "Z175"],
+            "跨零点的发车不能与当天早上比钟点"
+        );
+    }
+
+    fn codes<'a>(rows: &'a [&'a OdResult]) -> Vec<&'a str> {
+        rows.iter().map(|hit| hit.code.as_str()).collect()
+    }
+
+    /// 造一行站站结果：分钟值按本地库的口径（自始发日午夜起的累计分钟）。
+    fn od_row(
+        code: &str,
+        depart: &str,
+        depart_min: i64,
+        arrive: &str,
+        arrive_min: i64,
+    ) -> OdResult {
+        OdResult {
+            code: code.to_owned(),
+            display_train: code.to_owned(),
+            depart: depart.to_owned(),
+            depart_min,
+            depart_day: depart_min.div_euclid(24 * 60) + 1,
+            arrive: arrive.to_owned(),
+            arrive_min,
+            arrive_day: arrive_min.div_euclid(24 * 60) + 1,
+            ..online_test_hit()
+        }
+    }
+
+    fn station_stop(code: &str, arrive_min: i64, depart_min: i64) -> StationStop {
+        StationStop {
+            station: "南京".to_owned(),
+            train_index: 1,
+            code: code.to_owned(),
+            display_train: code.to_owned(),
+            kind: String::new(),
+            first: String::new(),
+            last: String::new(),
+            arrive: String::new(),
+            depart: String::new(),
+            dwell_min: 0,
+            day: arrive_min.div_euclid(24 * 60) + 1,
+            arrive_min,
+            depart_min,
+            km: 0,
+            date_from: 0,
+            date_to: 0,
+            rule_index: None,
         }
     }
 
