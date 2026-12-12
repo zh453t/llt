@@ -10,7 +10,7 @@ use jiff::civil::Date;
 use serde_json::{Value, json};
 
 use lltdb::date::{
-    date_window, date_ymd, duration_cn, origin_ymd, parse_date, today, weekday_cn, ymd,
+    RunState, date_window, date_ymd, duration_cn, parse_date, today, weekday_cn, ymd,
 };
 use lltdb::extras::{DiningCar, Duty, SameCityGroup, ViaPoint};
 use lltdb::fare::{Fare, FareQuery, FareSource, PricePair, yuan};
@@ -72,8 +72,6 @@ struct Ctx {
     filter_by_date: bool,
     limit: Option<usize>,
     json: bool,
-    /// 开行周期表：`rule_index -> (period, mask)`，与界面同一份判定。
-    rules: std::collections::HashMap<i64, (i64, i64)>,
 }
 
 impl Ctx {
@@ -83,24 +81,14 @@ impl Ctx {
             None => today(),
         };
         let db = open_db(opts.base.db.as_deref(), opts.base.strict, opts.base.quiet)?;
-        let rules = db.all_rules();
         Ok(Self {
             db,
-            rules,
             date,
             ymd: ymd(date),
             filter_by_date: !opts.all,
             limit: (opts.limit > 0).then_some(opts.limit),
             json: opts.base.json,
         })
-    }
-
-    /// 某一天这趟车开不开行：区间内还要过开行周期那一关（与界面一致）。
-    fn running(&self, date: i64, from: i64, to: i64, rule_index: Option<i64>) -> bool {
-        let (period, mask) = rule_index
-            .and_then(|index| self.rules.get(&index).copied())
-            .unwrap_or((1, 0));
-        lltdb::date::run_state(from, to, date, period, mask) == lltdb::date::RunState::Running
     }
 
     fn date_label(&self) -> String {
@@ -132,7 +120,7 @@ fn train(args: &TrainArgs) -> Result<()> {
     let code = args.code.trim();
     let mut rows = select_trains(&ctx.db, code, args.prefix)?;
     if ctx.filter_by_date {
-        rows.retain(|train| ctx.running(ctx.ymd, train.date_from, train.date_to, train.rule_index));
+        rows.retain(|train| ctx.db.run_state(train, ctx.ymd) == RunState::Running);
     }
     let total = rows.len();
     let shown = truncate(&mut rows, ctx.limit);
@@ -773,16 +761,12 @@ fn stop_header(display: bool, platform: bool, turn: bool) -> Vec<&'static str> {
 fn station(args: &StationArgs) -> Result<()> {
     let ctx = Ctx::new(&args.opts)?;
     let name = resolve_station(&ctx.db, &args.name)?;
-    let mut rows = ctx.db.station_board(&name).map_err(anyhow::Error::msg)?;
+    let mut rows = ctx
+        .db
+        .station_board_on(&name, ctx.date)
+        .map_err(anyhow::Error::msg)?;
     if ctx.filter_by_date {
-        rows.retain(|stop| {
-            ctx.running(
-                origin_ymd(ctx.date, stop.day),
-                stop.date_from,
-                stop.date_to,
-                stop.rule_index,
-            )
-        });
+        rows.retain(|stop| stop.state == RunState::Running);
     }
     let total = rows.len();
     let shown = truncate(&mut rows, ctx.limit);
@@ -841,7 +825,7 @@ fn station(args: &StationArgs) -> Result<()> {
             stop.arrive.clone(),
             stop.depart.clone(),
             stop.dwell_min.to_string(),
-            stop.day.to_string(),
+            stop.arrive_day().to_string(),
             format!("{} → {}", stop.first, stop.last),
             stop.km.to_string(),
         ]);
@@ -860,20 +844,13 @@ fn od(args: &OdArgs) -> Result<()> {
     let to = resolve_station(&ctx.db, &args.to)?;
     let (mut rows, candidate_overflow) = ctx
         .db
-        .od_search(&from, &to, OD_FETCH_LIMIT)
+        .od_search_on(&from, &to, ctx.date, OD_FETCH_LIMIT)
         .map_err(anyhow::Error::msg)?;
     if candidate_overflow {
         eprintln!("注意：{from} → {to} 的候选超过 {OD_FETCH_LIMIT} 条，结果可能不完整");
     }
     if ctx.filter_by_date {
-        rows.retain(|hit| {
-            ctx.running(
-                origin_ymd(ctx.date, hit.depart_day()),
-                hit.date_from,
-                hit.date_to,
-                hit.rule_index,
-            )
-        });
+        rows.retain(|hit| hit.state == RunState::Running);
     }
     let total = rows.len();
     let shown = truncate(&mut rows, ctx.limit);
@@ -1579,7 +1556,7 @@ fn station_json(stop: &StationStop) -> Value {
         "arrive": stop.arrive,
         "depart": stop.depart,
         "dwell_min": stop.dwell_min,
-        "day": stop.day,
+        "day": stop.arrive_day(),
         "km": stop.km,
         "date_from": stop.date_from,
         "date_to": stop.date_to,
@@ -1603,6 +1580,7 @@ fn od_json(hit: &OdResult) -> Value {
         "arrive_min": hit.arrive_min,
         "arrive_day": hit.arrive_day(),
         "arrive_day_diff": hit.arrive_day_diff(),
+        "state": hit.state.key(),
         "duration_min": hit.duration_min(),
         "from_km": hit.from_km,
         "to_km": hit.to_km,

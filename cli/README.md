@@ -211,7 +211,9 @@ N5    新空调特快  北京西 → 南宁      2495     3  2026-11-25 起
 `{query, date, total, shown, truncated, items: [...]}`，`stops` 为
 `{query, train, train_index, count, stops: [...]}`（另有车型、起终站、里程、开行区间）；
 条目字段与表结构同名
-（如 `train`、`first_station`、`arrive_min`、`duration_min`）；`stops` 的条目另有
+（如 `train`、`first_station`、`arrive_min`、`duration_min`）；`od` / `station` 的条目另带
+`state`（`running` / `not_yet` / `expired` / `stopped`，按 `--date` 那天的页面日期算），
+`station` 的 `day` 是「到站是行程第几天」；`stops` 的条目另有
 `display_train`（该站显示的车次）、`platform`（站台 / 出站口，没有数据时为空字符串）
 与 `is_turn`（该站是这趟车的调向站）。
 `query train` / `query stops` 的条目还带三组附加数据：

@@ -78,6 +78,16 @@ impl RunState {
             Self::Stopped => "规则停开",
         }
     }
+
+    /// 稳定的英文键（CLI 的 JSON 用；中文标签是给人看的，别拿去当字段值）。
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::NotYet => "not_yet",
+            Self::Expired => "expired",
+            Self::Stopped => "stopped",
+        }
+    }
 }
 
 /// 一天开不开行。

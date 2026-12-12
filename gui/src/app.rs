@@ -14,7 +14,7 @@ use crate::config::Tab;
 use crate::online::{OnlineFare, OnlineQueries, OnlineRow};
 use crate::train_online::{State as OnlineTrainState, TrainLookup};
 use crate::{columns, config, fonts, theme};
-use lltdb::date::{date_window, date_ymd, from_ymd, origin_ymd, today, weekday_cn, ymd};
+use lltdb::date::{date_window, date_ymd, from_ymd, today, weekday_cn, ymd};
 use lltdb::extras::{DiningCar, Duty, DutySegment, ViaPoint};
 use lltdb::fare::{Fare, FareQuery, yuan};
 use lltdb::{Db, OdResult, StationStop, Stop, TrainDetail, TrainSummary};
@@ -42,6 +42,10 @@ const ONLINE_STOP_COLUMNS: &[columns::StopColumn] = &[
 ];
 /// 在线车次在界面里的假下标：它在本地库里没有 `train_index`。
 const ONLINE_TRAIN_INDEX: i64 = -1;
+
+/// 空的开行周期表：没开库时开行计划拿它顶着（与「区间内天天开行」同义）。
+static EMPTY_RULES: std::sync::LazyLock<std::collections::HashMap<i64, (i64, i64)>> =
+    std::sync::LazyLock::new(std::collections::HashMap::new);
 /// 表格滚动条的宽度（[`scrollable_table`] 里写进 `bar_width` 的那个值）。
 const TABLE_SCROLL_BAR: f32 = 8.0;
 /// 站站票价缓存：`(train_index, 上车站, 下车站) -> 票价`。
@@ -224,7 +228,6 @@ pub struct LltApp {
     /// 数据库里记录的数据包版本（`20261108`），供标题栏显示数据日期。
     data_version: Option<i64>,
     /// 开行周期表：`rule_index -> (period, mask)`，打开数据库时一次读全。
-    rules: std::collections::HashMap<i64, (i64, i64)>,
     /// 详情里开行计划日历正在看的月份（`yyyymm`），换车次时按查询日期重置。
     plan_month: i64,
     /// 桌面端的开行计划弹窗是否打开，以及打开时的窗口尺寸（变了就关）。
@@ -503,7 +506,6 @@ impl LltApp {
             train_back: None,
             error: None,
             window_fitted: false,
-            rules: std::collections::HashMap::new(),
             plan_month: 0,
             plan_page_open: false,
             plan_page_size: None,
@@ -538,15 +540,16 @@ impl LltApp {
         app
     }
 
-    /// 某一天这趟车开不开行：区间内还要过开行周期那一关。
+    /// 车次页某趟车在 `date` 那天的开行状态。
     ///
-    /// 口径与 `docs/llt-format-reverse-engineering.md` §12 一致；`rule_index` 查不到
-    /// 对应规则时退回「区间内天天开行」。
-    fn running(&self, date: i64, from: i64, to: i64, rule_index: Option<i64>) -> bool {
-        let (period, mask) = rule_index
-            .and_then(|index| self.rules.get(&index).copied())
-            .unwrap_or((1, 0));
-        lltdb::date::run_state(from, to, date, period, mask) == lltdb::date::RunState::Running
+    /// 车次页的查询日期就是**始发日**，与站站 / 车站的「站点日」不同；那两页的
+    /// 状态由 lltdb 在查询时算好写进每行（`OdResult::state` / `StationStop::state`）。
+    fn train_state(&self, train: &TrainSummary, date: i64) -> lltdb::date::RunState {
+        match &self.db {
+            Some(db) => db.run_state(train, date),
+            // 没库时不该有结果行；真走到这里当「开行」，免得把整表染灰。
+            None => lltdb::date::RunState::Running,
+        }
     }
 
     fn open_db(&mut self) {
@@ -570,8 +573,6 @@ impl LltApp {
         match Db::open(&self.db_path) {
             Ok(db) => {
                 self.data_version = db.data_version();
-                // 开行周期表很小（131 行），一次读全，界面按 rule_index 取。
-                self.rules = db.all_rules();
                 self.db = Some(db);
                 // 配置里恢复出来的查询词要立刻查一次，否则页面上只有输入、没有结果。
                 // `open_db` 也是错误页「重试」的入口，所以恢复逻辑放在这里而非 new()。
@@ -949,7 +950,7 @@ impl LltApp {
         self.reload_station_board();
     }
 
-    /// 按当前车站筛选重新加载时刻表。
+    /// 按当前车站筛选重新加载时刻表（状态按车站页的查询日期算）。
     fn reload_station_board(&mut self) {
         self.station_board.clear();
         let indices: Vec<i64> = self
@@ -964,8 +965,9 @@ impl LltApp {
 
         let mut error = None;
         let mut board = Vec::new();
+        let date = self.dates.get(Tab::Station);
         if let Some(db) = &self.db {
-            match db.station_board_multi(&indices) {
+            match db.station_board_multi_on(&indices, date) {
                 Ok(rows) => board = rows,
                 Err(err) => error = Some(format!("读取车站时刻表失败：{err}")),
             }
@@ -1083,7 +1085,8 @@ impl LltApp {
             return;
         }
 
-        match db.od_search_multi(&from_indices, &to_indices, OD_RESULT_LIMIT) {
+        let date = self.dates.get(Tab::Od);
+        match db.od_search_multi_on(&from_indices, &to_indices, date, OD_RESULT_LIMIT) {
             Ok((rows, truncated)) => {
                 self.od_results = rows;
                 self.table_cursor = TableCursor::at(self.od_results.len());
@@ -1788,12 +1791,7 @@ impl LltApp {
         let selected_ymd = ymd(self.dates.train);
         let (running, not_running): (Vec<&TrainSummary>, Vec<&TrainSummary>) =
             self.train_results.iter().partition(|train| {
-                self.running(
-                    selected_ymd,
-                    train.date_from,
-                    train.date_to,
-                    train.rule_index,
-                )
+                self.train_state(train, selected_ymd) == lltdb::date::RunState::Running
             });
         let rows: Vec<&TrainSummary> = running.iter().chain(not_running.iter()).copied().collect();
         let running_count = running.len();
@@ -2034,7 +2032,7 @@ impl LltApp {
                 !bar && !self.station_query.trim().is_empty(),
                 summary,
             );
-            changed |= tail.fuzzy_changed;
+            changed |= tail.fuzzy_changed || tail.date_changed;
             clear = tail.cleared;
             if !bar {
                 column_picker(
@@ -2171,16 +2169,10 @@ impl LltApp {
             return;
         }
 
-        let date = self.dates.get(self.tab);
-        let (mut running, mut not_running): (Vec<&StationStop>, Vec<&StationStop>) =
-            self.station_board.iter().partition(|stop| {
-                self.running(
-                    origin_ymd(date, stop.day),
-                    stop.date_from,
-                    stop.date_to,
-                    stop.rule_index,
-                )
-            });
+        let (mut running, mut not_running): (Vec<&StationStop>, Vec<&StationStop>) = self
+            .station_board
+            .iter()
+            .partition(|stop| stop.state == lltdb::date::RunState::Running);
         let row_count = running.len() + not_running.len();
         sort_station(&mut running, self.station_sort);
         sort_station(&mut not_running, self.station_sort);
@@ -2283,7 +2275,7 @@ impl LltApp {
                     Col::Arrive => time_cell(ui, &stop.arrive, 0),
                     Col::Depart => time_cell(ui, &stop.depart, depart_on / (24 * 60)),
                     Col::Dwell => right_label(ui, format!("{} 分", stop.dwell_min)),
-                    Col::Day => right_label(ui, format!("第 {} 天", stop.day)),
+                    Col::Day => right_label(ui, format!("第 {} 天", stop.arrive_day())),
                     Col::Km => right_label(ui, format!("{} km", stop.km)),
                     Col::Kind => {
                         ui.add(egui::Label::new(&stop.kind).truncate());
@@ -2407,7 +2399,7 @@ impl LltApp {
                 !bar && can_clear,
                 None,
             );
-            changed |= tail.fuzzy_changed;
+            changed |= tail.fuzzy_changed || tail.date_changed;
             if tail.cleared {
                 self.clear_od();
             }
@@ -2724,15 +2716,11 @@ impl LltApp {
                 0
             };
             for hit in &filtered {
-                if today_query && hit.depart_day() <= 1 && hit.depart_min < now_minutes {
+                // 每行都在这天离站，所以「已经开走」按离站钟点比（跨天车也一样）。
+                if today_query && hit.minutes_on_departure_date().0 < now_minutes {
                     continue;
                 }
-                if !self.running(
-                    origin_ymd(date, hit.depart_day()),
-                    hit.date_from,
-                    hit.date_to,
-                    hit.rule_index,
-                ) {
+                if hit.state != lltdb::date::RunState::Running {
                     continue;
                 }
                 if self
@@ -2782,12 +2770,8 @@ impl LltApp {
         }
         let (mut running, mut not_running): (Vec<&OdResult>, Vec<&OdResult>) =
             all_rows.into_iter().partition(|hit| {
-                self.running(
-                    origin_ymd(date, hit.depart_day()),
-                    hit.date_from,
-                    hit.date_to,
-                    hit.rule_index,
-                ) && !(self.online_enabled && self.online.status_not_running(date, hit))
+                hit.state == lltdb::date::RunState::Running
+                    && !(self.online_enabled && self.online.status_not_running(date, hit))
             });
         // 先把「当前排序」应用到列表上，再按行下标取光标对应的车次；
         // 否则光标下标是排序后的行号，却去未排序的表里取，排序后会指错车次
@@ -2822,7 +2806,10 @@ impl LltApp {
         let note = if self.bottom_bar() {
             None
         } else if self.od_truncated {
-            Some(format!("仅显示前 {OD_RESULT_LIMIT} 趟"))
+            // 截断发生在 lltdb 里，且当日开行的已经优先保住，这里只报「还有更晚的」。
+            Some(format!(
+                "候选超过 {OD_RESULT_LIMIT} 趟，只显示前 {OD_RESULT_LIMIT} 趟"
+            ))
         } else if filtered.len() != self.od_results.len() {
             Some(format!("共 {} 趟", self.od_results.len()))
         } else {
@@ -3098,8 +3085,12 @@ impl LltApp {
             columns::StopColumn::ALL
         };
         // 开行计划日历：周期表只读、月份要写回界面状态（两处是不同的字段）。
+        let rules = match &self.db {
+            Some(db) => db.rules(),
+            None => &EMPTY_RULES,
+        };
         let mut plan = RunPlan {
-            rules: &self.rules,
+            rules,
             month: &mut self.plan_month,
             open: &mut plan_page_open,
             // 默认由杂项自己画一行入口；宽屏侧栏把它挪到入口条里，见下面的
@@ -3450,7 +3441,7 @@ impl LltApp {
             run_plan_page_ui(
                 ui,
                 &detail.summary,
-                &self.rules,
+                rules,
                 &mut self.plan_month,
                 &mut plan_page_open,
                 screen,
@@ -4192,15 +4183,15 @@ impl LltApp {
         let selected = ymd(self.dates.get(self.tab));
         match self.tab {
             Tab::Train => self.train_results.iter().fold((0, 0), |(on, off), train| {
-                if self.running(selected, train.date_from, train.date_to, train.rule_index) {
+                if self.train_state(train, selected) == lltdb::date::RunState::Running {
                     (on + 1, off)
                 } else {
                     (on, off + 1)
                 }
             }),
+            // 车站 / 站站两页的状态是查询时按页面日期算好的，直接数。
             Tab::Station => self.station_board.iter().fold((0, 0), |(on, off), stop| {
-                let day = origin_ymd(self.dates.get(self.tab), stop.day);
-                if self.running(day, stop.date_from, stop.date_to, stop.rule_index) {
+                if stop.state == lltdb::date::RunState::Running {
                     (on + 1, off)
                 } else {
                     (on, off + 1)
@@ -4211,8 +4202,7 @@ impl LltApp {
                 .iter()
                 .filter(|hit| self.od_filtered(hit))
                 .fold((0, 0), |(on, off), hit| {
-                    let day = origin_ymd(self.dates.get(self.tab), hit.depart_day());
-                    if self.running(day, hit.date_from, hit.date_to, hit.rule_index) {
+                    if hit.state == lltdb::date::RunState::Running {
                         (on + 1, off)
                     } else {
                         (on, off + 1)
@@ -4562,15 +4552,21 @@ impl LltApp {
 ///
 /// `with_weekday` 为假时只画按钮本身（星期与「今天」从弹窗里也能看到），
 /// 用在横屏侧栏这种窄地方。
-fn date_picker(ui: &mut Ui, date: &mut Date, salt: &'static str) {
-    ui.add(
-        DatePickerButton::new(date)
-            .id_salt(salt)
-            .show_icon(false)
-            .highlight_weekends(false)
-            .calendar_week(false)
-            .start_end_years(2000..=2100),
-    );
+/// 返回 `true` 表示日期被改过。
+///
+/// 站站 / 车站的「当日开行」是查询时按日期算好写进每行的（`*_on` 系列），
+/// 所以改日期必须重查一次，不能只重画。
+fn date_picker(ui: &mut Ui, date: &mut Date, salt: &'static str) -> bool {
+    let mut changed = ui
+        .add(
+            DatePickerButton::new(date)
+                .id_salt(salt)
+                .show_icon(false)
+                .highlight_weekends(false)
+                .calendar_week(false)
+                .start_end_years(2000..=2100),
+        )
+        .changed();
     // 日期后面固定跟星期：只看「12-03」看不出是周几，排行程时要现算。
     ui.label(meta(weekday_cn(*date)).weak());
     let current_date = today();
@@ -4578,8 +4574,10 @@ fn date_picker(ui: &mut Ui, date: &mut Date, salt: &'static str) {
         ui.add_space(theme::GAP_XS);
         if ui.add(egui::Button::new(meta("今天"))).clicked() {
             *date = current_date;
+            changed = true;
         }
     }
+    changed
 }
 
 /// 查询行里的「模糊搜索」开关（车次页没有这个开关）。
@@ -4592,6 +4590,8 @@ struct FuzzyToggle<'a> {
 /// 查询行末尾那一截的处理结果。
 #[derive(Default)]
 struct TailResponse {
+    /// 日期变了：站站 / 车站要重查（开行状态按日期算）。
+    date_changed: bool,
     fuzzy_changed: bool,
     cleared: bool,
 }
@@ -4609,8 +4609,10 @@ fn query_row_tail(
     clear: bool,
     summary: Option<String>,
 ) -> TailResponse {
-    let mut out = TailResponse::default();
-    date_picker(ui, date, date_salt);
+    let mut out = TailResponse {
+        date_changed: date_picker(ui, date, date_salt),
+        ..TailResponse::default()
+    };
     if let Some(FuzzyToggle { value, label, tip }) = fuzzy {
         out.fuzzy_changed = ui.checkbox(value, meta(label)).on_hover_text(tip).changed();
     }
@@ -8295,6 +8297,8 @@ fn online_od_result(ticket: &OnlineTicket, date: Date) -> Option<OdResult> {
         date_to: travel_date,
         rule_index: None,
         seat_mask: 0xFFFF,
+        // 12306 的板子已经按查询日期筛过：板上有的就是开行。
+        state: lltdb::date::RunState::Running,
     })
 }
 
@@ -10386,6 +10390,7 @@ mod tests {
             date_to: 0,
             rule_index: None,
             seat_mask: 0xFFFF,
+            state: lltdb::date::RunState::Running,
         }
     }
 
@@ -10489,13 +10494,13 @@ mod tests {
             arrive: String::new(),
             depart: String::new(),
             dwell_min: 0,
-            day: arrive_min.div_euclid(24 * 60) + 1,
             arrive_min,
             depart_min,
             km: 0,
             date_from: 0,
             date_to: 0,
             rule_index: None,
+            state: lltdb::date::RunState::Running,
         }
     }
 
@@ -10801,6 +10806,7 @@ mod tests {
             date_to: 0,
             rule_index: None,
             seat_mask: 0xFFFF,
+            state: lltdb::date::RunState::Running,
         };
         let asc = SortState {
             key: SortKey::Fare,

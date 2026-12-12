@@ -128,8 +128,11 @@ emulator -avd llt -no-window -gpu swiftshader_indirect -no-audio -no-snapshot
   `WIDE_MIN_WIDTH` / `STACKED_DETAIL_MAX_WIDTH` 等常量，不要写字面量。
 - **缩进用 `MarginF32`**：`egui::Margin` 字段是 `i8`，软键盘 357 点会被截断到 127。
 - **查询语义在 `lltdb`**：开行判定（区间 + 周期掩码）、跨天、同城组这些口径不要为了界面效果改；
-  「第几天」也不存字段，一律由累计分钟现算（`date::day_index` / `date::day_start`、
+  「第几天」不存字段，一律由累计分钟现算（`date::day_index` / `date::day_start`、
   `OdResult::depart_day()`），要换算到某一页的查询日就用 `minutes_on_*_date()`。
+  查询日期进 API：`od_search*_on` / `station_board*_on` 把日期当参数，按页面语义
+  （离站日 / 到站日）算好 `state` 写进每行；规则表缓存在 `Db` 里（`Db::rules` / `train_rule` /
+  `run_state`），界面与 CLI 不再自己读 `train_rules` 或叠 `origin_ymd`。
 - **状态只存一份**：会话状态进 `ctx.data`（temp），要跨启动的进配置；列宽是「界面状态里的
   工作副本 + 落盘快照」，换序按列名重排，不要整份丢弃。
 - **提交**：Conventional Commits，中文，subject ≤ 30 字，一个提交只做一件事；纯格式化与

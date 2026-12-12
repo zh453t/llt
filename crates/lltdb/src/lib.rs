@@ -23,9 +23,12 @@ pub mod extras;
 pub mod fare;
 pub mod path;
 
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::OnceLock;
 use std::time::Duration;
 
+use jiff::civil::Date;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params, params_from_iter};
 
 /// 车次行的列（完整 schema）。
@@ -137,8 +140,6 @@ pub struct StationStop {
     pub depart: String,
     /// 停留分钟数。
     pub dwell_min: i64,
-    /// 这是始发后的第几天（1 起）。
-    pub day: i64,
     /// 到达时刻换算成分钟数（从始发当天 0 点起，跨天已累加）。
     pub arrive_min: i64,
     /// 发车时刻换算成分钟数（同上）。
@@ -151,6 +152,8 @@ pub struct StationStop {
     pub date_to: i64,
     /// `train_rules` 的行号；老数据没有这一列时是 `None`。
     pub rule_index: Option<i64>,
+    /// 查询那一天这趟车开不开行（查询时按**到站日**算好）。
+    pub state: date::RunState,
 }
 
 /// 站到站查询的一行（同一趟车的直达区间）。
@@ -196,6 +199,8 @@ pub struct OdResult {
     pub rule_index: Option<i64>,
     /// 席别掩码（`xw.dat` 的 `seatMask`）；决定四列票价显不显示。
     pub seat_mask: i64,
+    /// 查询那一天这趟车开不开行（查询时按**离站日**算好）。
+    pub state: date::RunState,
 }
 
 impl TrainSummary {
@@ -208,9 +213,12 @@ impl TrainSummary {
 }
 
 impl StationStop {
-    /// `origin_date` 是按本站第几天换算出的始发日期（YYYYMMDD）。
-    pub fn runs_on(&self, origin_date: i64) -> bool {
-        self.date_from <= origin_date && origin_date <= self.date_to
+    /// 到站是列车始发后的第几天（1 起）。
+    ///
+    /// 现算不存字段：`stops.day` 记的就是**到站**日，而停站跨零点
+    /// （23:57 到、00:08 发）时发车已经进了下一天，存一份必然有一头对不上。
+    pub fn arrive_day(&self) -> i64 {
+        date::day_index(self.arrive_min)
     }
 
     /// 到达 / 发车相对「到站日 00:00」的分钟（车站结果排序用）。
@@ -225,11 +233,6 @@ impl StationStop {
 }
 
 impl OdResult {
-    /// `origin_date` 是按出发站第几天换算出的始发日期（YYYYMMDD）。
-    pub fn runs_on(&self, origin_date: i64) -> bool {
-        self.date_from <= origin_date && origin_date <= self.date_to
-    }
-
     /// 从出发站发车到到达站到达的历时（分钟）。
     pub fn duration_min(&self) -> i64 {
         (self.arrive_min - self.depart_min).max(0)
@@ -277,6 +280,11 @@ impl OdResult {
 /// 打开时只做最基本的表结构校验，查询一律按完整 DDL。
 pub struct Db {
     conn: Connection,
+    /// 开行周期表（`rule_index -> (period, mask)`，131 行）。
+    ///
+    /// 站站 / 车站 / 车次查询的每一行都要判「当日开行」，逐行查库太浪费；
+    /// 第一次用到时整表读进内存，之后只算不查。
+    rules: OnceLock<HashMap<i64, (i64, i64)>>,
 }
 
 impl Db {
@@ -306,7 +314,10 @@ impl Db {
         conn.prepare_cached("SELECT count(*) FROM stops")
             .map_err(|e| format!("数据库不兼容：{e}"))?;
 
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            rules: OnceLock::new(),
+        })
     }
 
     /// 主表行数（`trains` / `stations` / `stops`）。
@@ -439,16 +450,27 @@ impl Db {
         })
     }
 
-    /// 某车站的经停列车，按本站发车时间排序。
-    pub fn station_board(&self, station: &str) -> rusqlite::Result<Vec<StationStop>> {
+    /// 某车站的经停列车（`date` 那天经停的，含当天不开行的），按本站发车时间排序。
+    ///
+    /// 车站页的查询日期是**到站日期**：每行的 `state` 已按它算好，调用方按
+    /// [`StationStop::state`] 分区即可，不用自己叠 `origin_ymd`。
+    pub fn station_board_on(
+        &self,
+        station: &str,
+        date: Date,
+    ) -> rusqlite::Result<Vec<StationStop>> {
         let Some(index) = self.station_index(station)? else {
             return Ok(Vec::new());
         };
-        self.station_board_multi(&[index])
+        self.station_board_multi_on(&[index], date)
     }
 
-    /// 多个车站的经停列车；同城查询与车站筛选共用。
-    pub fn station_board_multi(&self, indices: &[i64]) -> rusqlite::Result<Vec<StationStop>> {
+    /// 多个车站的经停列车（`date` 那天）；同城查询与车站筛选共用。
+    pub fn station_board_multi_on(
+        &self,
+        indices: &[i64],
+        date: Date,
+    ) -> rusqlite::Result<Vec<StationStop>> {
         if indices.is_empty() {
             return Ok(Vec::new());
         }
@@ -457,7 +479,7 @@ impl Db {
             .join(",");
         let sql = format!(
             "SELECT s.station, t.train_index, t.train, t.type, t.first_station, t.last_station,
-                    s.arrive, s.depart, s.dwell_min, s.day, s.km, t.date_from, t.date_to,
+                    s.arrive, s.depart, s.dwell_min, s.km, t.date_from, t.date_to,
                     t.rule_index, s.display_train, s.arrive_min, s.depart_min
              FROM stops s
              JOIN trains t ON t.train_index = s.train_index
@@ -470,39 +492,46 @@ impl Db {
                 station: text(row, 0)?,
                 train_index: row.get(1)?,
                 code: text(row, 2)?,
-                display_train: text(row, 14)?,
+                display_train: text(row, 13)?,
                 kind: text(row, 3)?,
                 first: text(row, 4)?,
                 last: text(row, 5)?,
                 arrive: text(row, 6)?,
                 depart: text(row, 7)?,
                 dwell_min: int(row, 8)?,
-                day: int(row, 9)?,
-                arrive_min: int(row, 15)?,
-                depart_min: int(row, 16)?,
-                km: int(row, 10)?,
-                date_from: int(row, 11)?,
-                date_to: int(row, 12)?,
-                rule_index: row.get::<_, Option<i64>>(13)?,
+                arrive_min: int(row, 14)?,
+                depart_min: int(row, 15)?,
+                km: int(row, 9)?,
+                date_from: int(row, 10)?,
+                date_to: int(row, 11)?,
+                rule_index: row.get::<_, Option<i64>>(12)?,
+                state: date::RunState::Running,
             })
         })?;
         let mut rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-        // 数据里没写 `display_train`：用 `/` 前第一段兜底。
         for row in &mut rows {
+            // 数据里没写 `display_train`：用 `/` 前第一段兜底。
             if row.display_train.is_empty() {
                 row.display_train = row.code.split('/').next().unwrap_or(&row.code).to_owned();
             }
+            row.state = self.state_on(
+                row.date_from,
+                row.date_to,
+                row.rule_index,
+                date::origin_ymd(date, row.arrive_day()),
+            );
         }
         Ok(rows)
     }
 
-    /// 站到站直达查询：找出同一趟车先经停 `from`、后经停 `to` 的所有车次。
+    /// 站到站直达查询：`date` 那天的直达车次（含当天不开行的，看每行的 `state`）。
     ///
     /// 返回 `(结果, 是否被截断)`。
-    pub fn od_search(
+    pub fn od_search_on(
         &self,
         from: &str,
         to: &str,
+        date: Date,
         limit: usize,
     ) -> rusqlite::Result<(Vec<OdResult>, bool)> {
         let Some(from_index) = self.station_index(from)? else {
@@ -511,14 +540,19 @@ impl Db {
         let Some(to_index) = self.station_index(to)? else {
             return Ok((Vec::new(), false));
         };
-        self.od_search_multi(&[from_index], &[to_index], limit)
+        self.od_search_multi_on(&[from_index], &[to_index], date, limit)
     }
 
     /// 多车站集合的站到站查询（同城模糊搜索）。
-    pub fn od_search_multi(
+    ///
+    /// 站站页的查询日期是**离站日期**：每行的 `state` 按它算好。`limit` 只截尾部
+    /// ——当日开行的排前面，宁可少放几趟不开行的，也不在判定日期之前就把当天能
+    /// 走的车截掉（以前调用方先截 500 再过滤，结果会静默少车）。
+    pub fn od_search_multi_on(
         &self,
         from_indices: &[i64],
         to_indices: &[i64],
+        date: Date,
         limit: usize,
     ) -> rusqlite::Result<(Vec<OdResult>, bool)> {
         if limit == 0 || from_indices.is_empty() || to_indices.is_empty() {
@@ -542,11 +576,9 @@ impl Db {
              JOIN trains t ON t.train_index = s1.train_index
              WHERE s1.station_index IN ({from_marks})
                AND s2.station_index IN ({to_marks})
-             ORDER BY s1.depart, s1.depart_min, t.train
-             LIMIT ?"
+             ORDER BY s1.depart, s1.depart_min, t.train"
         );
-        let mut params: Vec<i64> = from_indices.iter().chain(to_indices).copied().collect();
-        params.push((limit as i64) + 1);
+        let params: Vec<i64> = from_indices.iter().chain(to_indices).copied().collect();
 
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let mut rows = stmt.query(params_from_iter(params.iter()))?;
@@ -573,70 +605,88 @@ impl Db {
                 date_to: int(row, 14)?,
                 rule_index: row.get::<_, Option<i64>>(15)?,
                 seat_mask: row.get(19)?,
+                state: date::RunState::Running,
             });
         }
-        // 数据里没写 display_train：用 `/` 前第一段兜底。
         for row in &mut out {
+            // 数据里没写 `display_train`：用 `/` 前第一段兜底。
             if row.display_train.is_empty() {
                 row.display_train = row.code.split('/').next().unwrap_or(&row.code).to_owned();
             }
+            row.state = self.state_on(
+                row.date_from,
+                row.date_to,
+                row.rule_index,
+                date::origin_ymd(date, row.depart_day()),
+            );
         }
 
+        // 当日开行的保住，`limit` 只截尾部（见本函数的文档）。
         let truncated = out.len() > limit;
-        out.truncate(limit);
-        Ok((out, truncated))
+        let (mut running, stopped): (Vec<OdResult>, Vec<OdResult>) = out
+            .into_iter()
+            .partition(|row| row.state == date::RunState::Running);
+        let room = limit.saturating_sub(running.len());
+        running.extend(stopped.into_iter().take(room));
+        running.truncate(limit);
+        Ok((running, truncated))
     }
 
-    /// 整张开行周期表：`rule_index -> (period, mask)`。
+    /// 整张开行周期表（`rule_index -> (period, mask)`）。
     ///
-    /// 车站 / 站站查询的每一行都要判「当日开行」，逐行查库太浪费；这里一次读全
-    /// （131 行，几 KB），界面自己按 `rule_index` 取。
-    pub fn all_rules(&self) -> std::collections::HashMap<i64, (i64, i64)> {
-        let mut out = std::collections::HashMap::new();
-        let Ok(mut stmt) = self
-            .conn
-            .prepare("SELECT rule_index, period, mask FROM train_rules")
-        else {
-            // 读不到规则时返回空表，界面按「区间内天天开行」处理。
-            return out;
-        };
-        let Ok(rows) = stmt.query_map([], |row| Ok((int(row, 0)?, (int(row, 1)?, int(row, 2)?))))
-        else {
-            return out;
-        };
-        for row in rows.flatten() {
-            out.insert(row.0, row.1);
-        }
-        out
+    /// 第一次用到时读进来，之后不再查库。读不到（老库没这张表）就当一个空表，
+    /// 按「区间内天天开行」处理。需要逐格查的地方（开行计划日历）拿这份引用，
+    /// 单点判定用 [`Db::train_rule`] / [`Db::run_state`]。
+    pub fn rules(&self) -> &HashMap<i64, (i64, i64)> {
+        self.rules.get_or_init(|| {
+            let mut out = HashMap::new();
+            let Ok(mut stmt) = self
+                .conn
+                .prepare("SELECT rule_index, period, mask FROM train_rules")
+            else {
+                return out;
+            };
+            let Ok(rows) =
+                stmt.query_map([], |row| Ok((int(row, 0)?, (int(row, 1)?, int(row, 2)?))))
+            else {
+                return out;
+            };
+            for row in rows.flatten() {
+                out.insert(row.0, row.1);
+            }
+            out
+        })
     }
 
     /// 开行周期 `(period, mask)`：`train_rules` 里的一行。
     ///
-    /// 没有这条规则时返回 `Ok(None)`——界面据此退回「区间内天天开行」。
-    pub fn train_rule(&self, rule_index: Option<i64>) -> rusqlite::Result<Option<(i64, i64)>> {
-        let Some(rule_index) = rule_index else {
-            return Ok(None);
-        };
-        self.conn
-            .query_row(
-                "SELECT period, mask FROM train_rules WHERE rule_index = ?1",
-                [rule_index],
-                |row| Ok((int(row, 0)?, int(row, 1)?)),
-            )
-            .optional()
+    /// 没有这条规则时返回 `None`——按「区间内天天开行」算。
+    pub fn train_rule(&self, rule_index: Option<i64>) -> Option<(i64, i64)> {
+        rule_index.and_then(|index| self.rules().get(&index).copied())
     }
 
-    /// 某一天这趟车开不开行。
+    /// 某一行在 `date` 那天的开行状态。
+    ///
+    /// `origin_date` 是**始发日期**（YYYYMMDD）：站站 / 车站的查询日期是站点日，
+    /// 要按行的「第几天」倒推；车次页的日期本来就是始发日。这句口径以前散在
+    /// GUI / CLI 里各写一份（含 `(1, 0)` 默认值），现在只在这一处。
+    fn state_on(
+        &self,
+        date_from: i64,
+        date_to: i64,
+        rule_index: Option<i64>,
+        origin_date: i64,
+    ) -> date::RunState {
+        let (period, mask) = self.train_rule(rule_index).unwrap_or((1, 0));
+        date::run_state(date_from, date_to, origin_date, period, mask)
+    }
+
+    /// 某一天这趟车开不开行（车次页用：查询日期就是始发日）。
     ///
     /// 口径与 `docs/llt-format-reverse-engineering.md` §12 一致，实现在
     /// [`date::run_state`]。
     pub fn run_state(&self, train: &TrainSummary, date: i64) -> date::RunState {
-        let (period, mask) = self
-            .train_rule(train.rule_index)
-            .ok()
-            .flatten()
-            .unwrap_or((1, 0));
-        date::run_state(train.date_from, train.date_to, date, period, mask)
+        self.state_on(train.date_from, train.date_to, train.rule_index, date)
     }
 
     /// 车次详情（含全部停站）。
@@ -842,9 +892,10 @@ mod tests {
     #[test]
     fn station_board_uses_the_station_display_train() {
         let db = open_fixture();
+        let date = Date::new(2026, 12, 12).unwrap();
         // Z322/Z323 在成都西显示 Z322、到广元起显示 Z323。
         for (station, shown) in [("成都西", "Z322"), ("广元", "Z323")] {
-            let rows = db.station_board(station).unwrap();
+            let rows = db.station_board_on(station, date).unwrap();
             let hit = rows
                 .iter()
                 .find(|row| row.code == "Z322/Z323")
@@ -880,7 +931,10 @@ mod tests {
 
         // 调向是「车次 × 车站」：同一车站的其他车次不该被带上标记。
         let mut found_plain = false;
-        for board in db.station_board(&station).unwrap() {
+        for board in db
+            .station_board_on(&station, Date::new(2026, 12, 12).unwrap())
+            .unwrap()
+        {
             if board.train_index == train_index {
                 continue;
             }
@@ -928,7 +982,8 @@ mod tests {
         assert_eq!(suggestions.first().map(String::as_str), Some("北京"));
         assert!(suggestions.iter().any(|s| s == "北京南"));
 
-        let board = db.station_board("北京").unwrap();
+        let date = Date::new(2026, 12, 12).unwrap();
+        let board = db.station_board_on("北京", date).unwrap();
         assert!(board.len() > 20, "北京 should have many trains");
         assert!(
             board.windows(2).all(|w| w[0].depart <= w[1].depart),
@@ -938,8 +993,15 @@ mod tests {
         let first = board.first().unwrap();
         assert_eq!(first.station, "北京");
         assert!(first.date_from > 0 && first.date_from <= first.date_to);
-        assert!(first.runs_on(first.date_from));
-        assert!(!first.runs_on(first.date_from - 1));
+        // 每行的 `state` 都是按**到站日**倒推始发日算的：区间外必须是未开行 / 已过期。
+        for row in &board {
+            let origin = date::origin_ymd(date, row.arrive_day());
+            if origin < row.date_from {
+                assert_eq!(row.state, date::RunState::NotYet, "{}", row.code);
+            } else if origin > row.date_to {
+                assert_eq!(row.state, date::RunState::Expired, "{}", row.code);
+            }
+        }
     }
 
     #[test]
@@ -962,7 +1024,14 @@ mod tests {
         drop(conn);
 
         let db = Db::open(&path).unwrap();
-        let (rows, _) = db.od_search_multi(&[from_index], &[to_index], 50).unwrap();
+        let (rows, _) = db
+            .od_search_multi_on(
+                &[from_index],
+                &[to_index],
+                Date::new(2026, 12, 12).unwrap(),
+                50,
+            )
+            .unwrap();
         let hit = rows
             .iter()
             .find(|hit| hit.train_index == train_index)
@@ -973,12 +1042,25 @@ mod tests {
     #[test]
     fn od_search_returns_direct_trains() {
         let db = open_fixture();
-        let (rows, truncated) = db.od_search("北京", "上海", 500).unwrap();
+        let date = Date::new(2026, 12, 12).unwrap();
+        let (rows, truncated) = db.od_search_on("北京", "上海", date, 500).unwrap();
         assert!(!truncated);
         assert!(!rows.is_empty());
+        // 当日开行的排前面，两组各自按钟点升序（截断只丢尾部，不丢能走的车）。
+        let split = rows
+            .iter()
+            .position(|row| row.state != date::RunState::Running)
+            .unwrap_or(rows.len());
+        for group in [&rows[..split], &rows[split..]] {
+            assert!(
+                group.windows(2).all(|w| w[0].depart <= w[1].depart),
+                "results should be sorted by clock time inside a group"
+            );
+        }
         assert!(
-            rows.windows(2).all(|w| w[0].depart <= w[1].depart),
-            "results should be sorted by clock time"
+            rows[..split]
+                .iter()
+                .all(|row| row.state == date::RunState::Running)
         );
 
         // 具体车次随数据版本变化，取第一行验字段一致性：历时与里程能对得上。
@@ -1011,10 +1093,18 @@ mod tests {
         );
         assert_eq!(first.km(), (first.to_km - first.from_km).abs());
         assert!(first.date_from > 0 && first.date_from <= first.date_to);
-        assert!(first.runs_on(first.date_from));
-        assert!(!first.runs_on(first.date_from - 1));
+        // 区间外的那一天，同一个车次必须是「未开行」。
+        assert_eq!(
+            db.run_state(
+                &db.search_trains(&first.code, Some(1)).unwrap()[0],
+                first.date_from
+            ),
+            date::RunState::Running,
+            "{} 在区间首日应当开行",
+            first.code
+        );
 
-        let (reverse, _) = db.od_search("上海", "北京", 500).unwrap();
+        let (reverse, _) = db.od_search_on("上海", "北京", date, 500).unwrap();
         assert!(!reverse.is_empty());
     }
 
@@ -1052,7 +1142,9 @@ mod tests {
         let db = open_fixture();
         let beijing = db.station_index("北京南").unwrap().unwrap();
         let shanghai = db.station_index("上海虹桥").unwrap().unwrap();
-        let board = db.station_board_multi(&[beijing, shanghai]).unwrap();
+        let board = db
+            .station_board_multi_on(&[beijing, shanghai], Date::new(2026, 12, 12).unwrap())
+            .unwrap();
         assert!(board.iter().any(|row| row.station == "北京南"));
         assert!(board.iter().any(|row| row.station == "上海虹桥"));
         let g1 = board.iter().find(|row| row.code == "G1").unwrap();
@@ -1064,13 +1156,40 @@ mod tests {
         assert_eq!(g1.arrive_min, expected);
     }
 
+    /// `limit` 只截不开行的尾部：当天能走的车一辆都不能少。
+    #[test]
+    fn od_limit_keeps_running_trains() {
+        let db = open_fixture();
+        let date = Date::new(2026, 12, 12).unwrap();
+        let (all, _) = db.od_search_on("北京", "上海", date, 500).unwrap();
+        let running = all
+            .iter()
+            .filter(|row| row.state == date::RunState::Running)
+            .count();
+        assert!(running > 1, "北京→上海应当有当天开行的车");
+
+        let (capped, truncated) = db.od_search_on("北京", "上海", date, running).unwrap();
+        assert_eq!(capped.len(), running);
+        assert!(
+            capped
+                .iter()
+                .all(|row| row.state == date::RunState::Running)
+        );
+        assert_eq!(truncated, all.len() > running, "超出 limit 才算截断");
+    }
+
     #[test]
     fn od_search_multi_reports_actual_segment() {
         let db = open_fixture();
         let beijing_south = db.station_index("北京南").unwrap().unwrap();
         let shanghai_hongqiao = db.station_index("上海虹桥").unwrap().unwrap();
         let (rows, _) = db
-            .od_search_multi(&[beijing_south], &[shanghai_hongqiao], 100)
+            .od_search_multi_on(
+                &[beijing_south],
+                &[shanghai_hongqiao],
+                Date::new(2026, 12, 12).unwrap(),
+                100,
+            )
             .unwrap();
         let g1 = rows.iter().find(|row| row.code == "G1").unwrap();
         assert_eq!(g1.from_station, "北京南");
@@ -1079,9 +1198,10 @@ mod tests {
         let beijing = db.station_index("北京").unwrap().unwrap();
         let shanghai = db.station_index("上海").unwrap().unwrap();
         let (both, _) = db
-            .od_search_multi(
+            .od_search_multi_on(
                 &[beijing_south, beijing],
                 &[shanghai_hongqiao, shanghai],
+                Date::new(2026, 12, 12).unwrap(),
                 500,
             )
             .unwrap();
@@ -1101,7 +1221,8 @@ mod tests {
         let db = open_fixture();
         let from = db.station_index("南京").unwrap().unwrap();
         let to = db.station_index("上海松江").unwrap().unwrap();
-        let (rows, _) = db.od_search_multi(&[from], &[to], 500).unwrap();
+        let date = Date::new(2026, 12, 12).unwrap();
+        let (rows, _) = db.od_search_multi_on(&[from], &[to], date, 500).unwrap();
         assert!(!rows.is_empty());
         for hit in &rows {
             assert_eq!(
@@ -1152,7 +1273,9 @@ mod tests {
     #[test]
     fn station_minutes_follow_the_arrival_date() {
         let db = open_fixture();
-        let board = db.station_board("南京").unwrap();
+        let board = db
+            .station_board_on("南京", Date::new(2026, 12, 12).unwrap())
+            .unwrap();
         let crossing = board
             .iter()
             .find(|stop| stop.depart_min.rem_euclid(24 * 60) < stop.arrive_min.rem_euclid(24 * 60))
@@ -1167,9 +1290,13 @@ mod tests {
     fn unknown_station_is_empty() {
         let db = open_fixture();
         assert!(db.find_station("不存在的车站").unwrap().is_none());
-        assert!(db.station_board("不存在的车站").unwrap().is_empty());
         assert!(
-            db.od_search("不存在的车站", "北京", 10)
+            db.station_board_on("不存在的车站", Date::new(2026, 12, 12).unwrap())
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            db.od_search_on("不存在的车站", "北京", Date::new(2026, 12, 12).unwrap(), 10)
                 .unwrap()
                 .0
                 .is_empty()

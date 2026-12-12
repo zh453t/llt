@@ -396,9 +396,11 @@ GUI 读 `trains`、`stops`、`stations` 三张主表；交路 / 车型 / 餐车 
 - 车次/车站查询在 14k 车次、14 万停站的数据量下都是毫秒级；停站关联查询走
   `stops_station` / `stops_train` 索引，交路走 `duty_trains.train_index` 索引。
 - 站站查询使用 `stops s1 JOIN stops s2 ON s1.train_index = s2.train_index AND s1.seq < s2.seq`，
-  按出发时间排序，结果上限 500 条。
+  按出发时间排序，结果上限 500 条；截断发生在算完当日开行之后（开行优先，不走的不抢名额），
+  所以「候选超过 500 趟」只意味着还有更晚的车没摆出来。
 - 日期选择使用 `egui_extras` 的 `DatePickerButton`（`datepicker` feature，底层是 `jiff`）。
-  查询日期只影响开行标记，切换日期不会重新查库，只重新排序并更新每行的状态。
+  查询日期会一起进查询（`od_search_on` / `station_board_on`）：每行的开行状态是查询时按
+  日期算好的，所以改日期会重查一次（本地 SQL，毫秒级），车次页则只重算状态。
   弹层关闭了默认的红色周末高亮和 ISO 周数列，其余外观由 `theme.rs` 统一。
 - 三种查询的结果最终合并成一个虚拟化表格：开行在前、不开行在后，共用同一个滚动区域；
   开行与不开行的交界处有分隔线，不会再把两组固定分配到上下两块区域。

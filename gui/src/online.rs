@@ -756,6 +756,7 @@ mod tests {
             date_to: 0,
             rule_index: None,
             seat_mask: 0xFFFF,
+            state: lltdb::date::RunState::Running,
         }
     }
 
