@@ -13,10 +13,10 @@
 //! 唐山 08:40
 //! ```
 //!
-//! 一条路线是「一段直达」或「两段含中转」：段与段之间画一行「换乘 x 分」（[`Leg::wait_min`]）。
-//! 视图按 `Route::legs` 的长度画，不写死 1 段还是 2 段；数据侧目前只有
-//! [`Route::direct`]，`lltdb` 的一次中转查询落地后用 [`Route::transfer`] 拼两段即可，
-//! 这里不用再动。
+//! 一条路线是若干段：直达一段，含中转两段以上。段与段之间画一行「换乘 x 分」
+//! （[`Leg::wait_min`] 挂在后一段上）。视图按 `Route::legs` 的长度画，不写死段数；
+//! 数据侧直达走 [`Route::direct`]（一个 `OdResult` 一段），中转走
+//! [`Route::from_plan`]（一段 `TransferLeg` 一段，段数跟着方案走）。
 //!
 //! 列表顶上那行是这一页自己的条件：**「出发晚于」时间窗口**（默认取当前时刻，见
 //! [`RouteState::reset_window`]），排序在桌面跟着这一行、在触摸屏落在底栏（见 [`sort_ui`]）。
@@ -34,6 +34,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use eframe::egui::epaint::MarginF32;
 use eframe::egui::{self, Ui};
 use lltdb::date::RunState;
+use lltdb::transfer::{TransferLeg, TransferPlan};
 use lltdb::{Db, OdResult, Stop};
 
 use crate::app::{
@@ -95,6 +96,28 @@ impl Leg {
         }
     }
 
+    /// 中转方案里的一段：口径与 [`Leg::from_od`] 一致（钟点都是查询日 00:00 起算）。
+    ///
+    /// `lltdb` 只返回各段都开行的组合，所以这里恒 `running`。
+    fn from_plan_leg(leg: &TransferLeg, wait_min: Option<i64>) -> Self {
+        Self {
+            train_index: leg.train_index,
+            // `lltdb` 已经算好上车站显示的车次（`display_train`）。
+            train: leg.display_train.clone(),
+            from_station: leg.from_station.clone(),
+            from_index: leg.from_station_index,
+            to_station: leg.to_station.clone(),
+            to_index: leg.to_station_index,
+            depart: leg.depart.clone(),
+            arrive: leg.arrive.clone(),
+            depart_min: leg.depart_abs,
+            arrive_min: leg.arrive_abs,
+            duration_min: leg.duration_min(),
+            running: true,
+            wait_min,
+        }
+    }
+
     /// 一段的身份。同一趟车在一次查询里可能出现多次（上 / 下车站不同），
     /// 所以键要带上站对，不能只用车次。
     fn key(&self) -> LegKey {
@@ -106,7 +129,7 @@ impl Leg {
     }
 }
 
-/// 一条路线：直达 1 段，含中转 2 段。
+/// 一条路线：依次乘坐的段，至少一段；段数由数据侧（直达 / 中转方案）决定。
 #[derive(Clone, Debug)]
 pub(crate) struct Route {
     /// 依次乘坐的段，至少一段。
@@ -121,20 +144,30 @@ impl Route {
         }
     }
 
-    /// 含中转的路线：`first` 下车站就是 `second` 上车站，中间等 `wait_min` 分钟。
+    /// 含中转的路线：段数与等待都按 `lltdb` 的方案走，不写死两段。
     ///
-    /// 现在没有产生它的数据源（`lltdb` 的一次中转查询还没做，计划见 `out/notes`），
-    /// 先把拼装的口子留在这里：接上以后在 [`from_od_results`] 里把两段 `Leg` 交给它，
-    /// 视图照着 `legs` 画，一行都不用改。
+    /// 现在界面还没接中转查询（`LltApp::od_routes` 只摊直达），所以只有测试在用；
+    /// 接上以后把每套 [`TransferPlan`] 交给它，视图不用改。
     #[allow(dead_code)]
-    pub(crate) fn transfer(first: Leg, second: Leg, wait_min: i64) -> Self {
-        let second = Leg {
-            wait_min: Some(wait_min.max(0)),
-            ..second
-        };
-        Self {
-            legs: vec![first, second],
+    pub(crate) fn from_plan(plan: &TransferPlan) -> Self {
+        let mut legs = Vec::with_capacity(plan.legs.len());
+        for (index, leg) in plan.legs.iter().enumerate() {
+            // 等待挂在后一段上：第 i 段（i ≥ 1）的等待就是第 i-1 处换乘。
+            let wait_min = index
+                .checked_sub(1)
+                .and_then(|point| plan.points.get(point))
+                .map(|point| point.wait_min.max(0));
+            legs.push(Leg::from_plan_leg(leg, wait_min));
         }
+        let route = Self { legs };
+        debug_assert!(
+            route
+                .legs
+                .windows(2)
+                .all(|pair| pair[0].arrive_min <= pair[1].depart_min),
+            "中转方案里的段应当首尾相接、不倒流"
+        );
+        route
     }
 
     /// 整条路线的出发钟点：第一段的发车（查询日 00:00 起算）。
@@ -550,6 +583,8 @@ fn between(stops: &[Stop], leg: &Leg) -> Vec<Stop> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jiff::civil::Date;
+    use lltdb::transfer::TransferPoint;
 
     fn leg(train_index: i64, from_index: i64, to_index: i64, depart: &str, arrive: &str) -> Leg {
         Leg {
@@ -622,13 +657,79 @@ mod tests {
         }
     }
 
+    /// 测试用的方案段：`lltdb` 那边的 `TransferLeg` 字段很多，这里只填用得到的。
+    fn plan_leg(
+        train_index: i64,
+        from_index: i64,
+        to_index: i64,
+        depart: &str,
+        arrive: &str,
+        depart_abs: i64,
+        arrive_abs: i64,
+    ) -> TransferLeg {
+        TransferLeg {
+            train_index,
+            code: format!("G{train_index}"),
+            display_train: format!("G{train_index}"),
+            kind: "高速动车".to_owned(),
+            first: format!("站{from_index}"),
+            last: format!("站{to_index}"),
+            from_station: format!("站{from_index}"),
+            from_station_index: from_index,
+            to_station: format!("站{to_index}"),
+            to_station_index: to_index,
+            depart: depart.to_owned(),
+            arrive: arrive.to_owned(),
+            depart_min: depart_abs,
+            arrive_min: arrive_abs,
+            depart_date: Date::new(2027, 3, 1).unwrap(),
+            arrive_date: Date::new(2027, 3, 1).unwrap(),
+            depart_abs,
+            arrive_abs,
+            km: 100,
+            date_from: 20270101,
+            date_to: 20271231,
+            rule_index: None,
+        }
+    }
+
+    /// 测试用的中转方案：段与段的等待按 `waits` 贴在换乘点上。
+    fn plan(legs: Vec<TransferLeg>, waits: &[i64]) -> TransferPlan {
+        let points = legs
+            .windows(2)
+            .zip(waits.iter())
+            .map(|(pair, wait)| TransferPoint {
+                arrive_station: pair[0].to_station.clone(),
+                arrive_station_index: pair[0].to_station_index,
+                board_station: pair[1].from_station.clone(),
+                board_station_index: pair[1].from_station_index,
+                arrive_abs: pair[0].arrive_abs,
+                depart_abs: pair[1].depart_abs,
+                wait_min: *wait,
+                same_station: pair[0].to_station_index == pair[1].from_station_index,
+            })
+            .collect();
+        let depart_abs = legs.first().map_or(0, |leg| leg.depart_abs);
+        let arrive_abs = legs.last().map_or(0, |leg| leg.arrive_abs);
+        TransferPlan {
+            legs,
+            points,
+            depart_abs,
+            arrive_abs,
+            total_min: arrive_abs - depart_abs,
+            total_km: 0,
+        }
+    }
+
     #[test]
     fn transfer_route_adds_the_wait_to_the_total() {
-        let route = Route::transfer(
-            leg(1, 10, 20, "06:00", "07:30"),
-            leg(2, 20, 30, "08:05", "09:35"),
-            35,
-        );
+        let route = Route::from_plan(&plan(
+            vec![
+                plan_leg(1, 10, 20, "06:00", "07:30", 360, 450),
+                plan_leg(2, 20, 30, "08:05", "09:35", 485, 575),
+            ],
+            &[35],
+        ));
         // 两段各 90 分 + 换乘 35 分；换乘只挂在后一段上，前一段不带。
         assert_eq!(route.total_min(), 215, "总历时要把换乘等待算进去");
         assert_eq!(route.legs[0].wait_min, None, "第一段前面没有换乘");
@@ -637,14 +738,38 @@ mod tests {
             Some(35),
             "第二段记与上一段之间的等待"
         );
+        assert_eq!(route.depart_min(), 360);
+        assert_eq!(route.arrive_min(), 575);
         assert!(route.running(), "两段都开行时整条路线开行");
+    }
+
+    /// 三段以上也按方案的段数走：两个换乘各自的等待都算进总历时。
+    #[test]
+    fn three_legs_add_both_waits() {
+        let route = Route::from_plan(&plan(
+            vec![
+                plan_leg(1, 10, 20, "06:00", "07:00", 360, 420),
+                plan_leg(2, 20, 30, "08:00", "10:00", 480, 600),
+                plan_leg(3, 30, 40, "10:20", "11:40", 620, 700),
+            ],
+            &[60, 20],
+        ));
+        assert_eq!(route.legs.len(), 3);
+        assert_eq!(route.total_min(), 340, "60 + 120 + 20 + 80，两处等待都要算");
+        assert_eq!(route.legs[0].wait_min, None);
+        assert_eq!(route.legs[1].wait_min, Some(60));
+        assert_eq!(route.legs[2].wait_min, Some(20));
+        assert_eq!(route.arrive_min(), 700, "到达时刻按首段发车 + 总历时");
+        assert_eq!(route.legs[2].train, "G3", "后一段的车次照搬方案");
     }
 
     #[test]
     fn any_leg_not_running_makes_the_route_not_running() {
         let mut second = leg(2, 20, 30, "08:05", "09:35");
         second.running = false;
-        let route = Route::transfer(leg(1, 10, 20, "06:00", "07:30"), second, 35);
+        let route = Route {
+            legs: vec![leg(1, 10, 20, "06:00", "07:30"), second],
+        };
         assert!(!route.running(), "有一段不开行，整条路线就不算开行");
     }
 

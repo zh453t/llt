@@ -255,9 +255,10 @@
   （跟「列设置」同一行）。
 - **路线视图在 `gui/src/route.rs`**：结果摊成行程卡片（抬头出发 → 到达 + 总历时，
   下面一段一块：上车站 → 车次（段历时 + 「展开」经停站）→ 下车站，段间画「换乘 x 分」）。
-  `Route.legs` 是 `Vec<Leg>`，视图按长度画、不写死一段，所以**含中转的路线接上就是两段**：
-  数据侧只有 `Route::direct`（一个 `OdResult` 一段），中转查询落地后在 `LltApp::od_routes`
-  里用 `Route::transfer` 拼两段，`route.rs` 一行不用改。
+  `Route.legs` 是 `Vec<Leg>`，视图按长度画、不写死段数：数据侧直达走 `Route::direct`
+  （一个 `OdResult` 一段），中转走 `Route::from_plan`（一套 `lltdb::TransferPlan` 一段一段搬，
+  换乘等待挂在后一段的 `wait_min` 上）。中转查询落地后在 `LltApp::od_routes` 里把方案交给它，
+  `route.rs` 一行不用改。
 - **路线的「筛 / 排」在 `cards_ui` 里现做，不在 `od_routes`**：`RouteState` 存
   「出发晚于」窗口（`after`，查询日的第几分钟）和自己的 `sort`（默认出发升序）。
   `keeps` 只放**当日开行**且出发不早于窗口的——当日不开行的车没有开关，一律不列
