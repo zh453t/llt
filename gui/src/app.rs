@@ -2728,7 +2728,8 @@ impl LltApp {
             ui.separator();
             ui.add_space(theme::GAP_XS);
             let sort_here = !self.bottom_bar();
-            route::controls_ui(ui, &mut self.route_state, sort_here);
+            // 横屏控件列高度最紧：参数折成一行摘要。
+            route::controls_ui(ui, &mut self.route_state, sort_here, true);
             // 在线开关不在这里：触摸屏的底栏（`od_bar`）已经有一份，再画一次就是
             // 同一列里两个勾选框（表格视图也只有底栏那一个）。
             self.od_rail_stats(ui);
@@ -2911,7 +2912,8 @@ impl LltApp {
     fn od_rail_route_sections(&mut self, ui: &mut Ui) {
         rail_section(ui, "筛选");
         let sort_here = !self.bottom_bar();
-        route::controls_ui(ui, &mut self.route_state, sort_here);
+        // 桌面左栏高度富余：两行参数铺开，不折叠。
+        route::controls_ui(ui, &mut self.route_state, sort_here, false);
         rail_section(ui, "在线");
         online_toggle(ui, &mut self.online_enabled, &mut self.online);
         if self.online_enabled {
@@ -4400,7 +4402,7 @@ impl LltApp {
 
         // 横屏：改成左右三栏——竖排入口窄栏 + 控件列 + 结果表。
         // `side_controls` 要先置位：横屏下面没有机会再赋值（分支末尾就 return 了），
-        // 沿用上一帧的值会让路线视图把控件在结果列里再画一遍。
+        // 沿用上一帧的值会让路线视图把控件在结果列里再画一遍（在线开关画到三个）。
         self.side_controls = landscape || rail;
         if landscape && !touch_page {
             // 入口横着铺成一行要吃掉一整行（43 点 + 分隔线 = 横屏高度的七分之一），

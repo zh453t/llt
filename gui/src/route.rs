@@ -22,8 +22,10 @@
 //! （一个 `OdResult` 一段），中转走 [`Route::from_plan`]（一段 `TransferLeg` 一段，
 //! 段数跟着方案走）。
 //!
-//! 列表顶上那行是这一页自己的条件：**「出发晚于」时间窗口**（默认取当前时刻，见
-//! [`RouteState::reset_window`]），排序在桌面跟着这一行、在触摸屏落在底栏（见 [`sort_ui`]）。
+//! 列表顶上那一行是这一页自己的条件：**「出发晚于」时间窗口**（默认取当前时刻，见
+//! [`RouteState::reset_window`]）与**换乘等待上限**，排序在桌面跟着这一行、在触摸屏落在
+//! 底栏（见 [`sort_ui`]）。触摸屏上这两项折叠成一行摘要（[`summary_ui`]），点开才铺成
+//! 两行——它们各占 45 点，铺开就是屏高的六分之一，卡片只剩一两张。
 //! 只列当天真能走的：当日不开行的一律不列，出发早于窗口的也排出去——列出来却走不了的
 //! 路线比空列表更糟。**直达一条不删**（这是时刻表视图，用户按发车挑）；中转只留
 //! 「同一发车档内不受支配」的（见 [`pareto_transfers`]），否则同一对车换个中转站、
@@ -313,6 +315,11 @@ pub(crate) struct RouteState {
     max_wait_hours: i64,
     /// 上面那个参数被改过：下一帧 `od_route_ui` 看到就把中转查询重开。
     params_dirty: bool,
+    /// 触摸屏上这两项参数有没有被点开（折叠态是一行摘要，见 [`summary_ui`]）。
+    ///
+    /// 会话内有效、不落盘；换查询时跟着 [`RouteState::reset_window`] 收起来，
+    /// 和站站页两侧筛选的 `od_filter_open` 同一口径。
+    params_open: bool,
 }
 
 impl Default for RouteState {
@@ -327,6 +334,7 @@ impl Default for RouteState {
             // 和 `lltdb::transfer::DEFAULT_MAX_WAIT`（一天）一致：默认允许过夜。
             max_wait_hours: 24,
             params_dirty: false,
+            params_open: false,
         }
     }
 }
@@ -347,6 +355,8 @@ impl RouteState {
     }
 
     pub(crate) fn reset_window(&mut self, date_is_today: bool, now_min: i64) {
+        // 新查询从摘要态开始：结果区是这一页的主体，参数只在要调的时候铺开。
+        self.params_open = false;
         self.today = date_is_today;
         self.after = if date_is_today {
             next_minute(now_min)
@@ -613,8 +623,9 @@ pub(crate) fn cards_ui(
     header: CardHeader,
 ) -> Option<i64> {
     match header {
-        CardHeader::Full => controls_ui(ui, state, true),
-        CardHeader::WindowOnly => controls_ui(ui, state, false),
+        CardHeader::Full => controls_ui(ui, state, true, false),
+        // 触摸屏竖屏：排序在底栏，两行参数折成一行摘要（`fold`）。
+        CardHeader::WindowOnly => controls_ui(ui, state, false, true),
         CardHeader::None => {}
     }
     let mut opened = None;
@@ -677,11 +688,50 @@ fn time_ui(ui: &mut Ui, after: &mut i64) {
     }
 }
 
-/// 列表顶上那一行条件：只有「出发晚于」时间窗口（+ 查今天时的「现在」）。
+/// 列表顶上的条件：「出发晚于」时间窗口 + 换乘等待上限。
 ///
-/// `sort_here` 决定排序 chips 画在哪：桌面画在这一行下面，触摸屏画在底栏
-/// （`LltApp::action_bar` 调 [`sort_ui`]），列表上方就只剩输入框与时间窗口。
-pub(crate) fn controls_ui(ui: &mut Ui, state: &mut RouteState, sort_here: bool) {
+/// `sort_here` 决定排序 chips 画在哪：桌面画在这些下面，触摸屏画在底栏
+/// （`LltApp::action_bar` 调 [`sort_ui`]），列表上方就只剩输入框与这两项条件。
+///
+/// `fold` 决定要不要折叠：触摸屏（竖屏结果列 / 横屏控件列）为真、桌面左栏为假。
+/// 手机上这两行各 45 点，铺开就是屏高的六分之一，卡片只剩一两张；折叠后是一行
+/// chip（[`summary_ui`]），点开才铺回两行，第二行末尾跟一颗「收起」。
+pub(crate) fn controls_ui(ui: &mut Ui, state: &mut RouteState, sort_here: bool, fold: bool) {
+    if fold && !state.params_open {
+        summary_ui(ui, state);
+    } else {
+        window_ui(ui, state);
+        wait_ui(ui, state, fold);
+    }
+    if sort_here {
+        sort_ui(ui, state);
+    }
+}
+
+/// 折叠态的一行摘要：两颗 chip，点哪一颗都把两行参数铺开。
+///
+/// 尺寸跟站站页两侧筛选的摘要同一档（比控件矮一档，手指仍点得中）。不给箭头：
+/// Android 的 NotoSansCJK 缺 `▾/▴`，会渲染成豆腐块。
+fn summary_ui(ui: &mut Ui, state: &mut RouteState) {
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = theme::chip_height();
+        ui.spacing_mut().button_padding = theme::chip_padding();
+        ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+        ui.horizontal_wrapped(|ui| {
+            for text in [
+                window_summary(state.after),
+                wait_summary(state.max_wait_hours),
+            ] {
+                if ui.add(egui::Button::new(meta(text))).clicked() {
+                    state.params_open = true;
+                }
+            }
+        });
+    });
+}
+
+/// 「出发晚于」那一行：时 / 分两格 + 查今天时的「现在」。
+fn window_ui(ui: &mut Ui, state: &mut RouteState) {
     ui.horizontal_wrapped(|ui| {
         ui.label(meta("出发晚于").weak());
         time_ui(ui, &mut state.after);
@@ -696,6 +746,10 @@ pub(crate) fn controls_ui(ui: &mut Ui, state: &mut RouteState, sort_here: bool) 
             }
         }
     });
+}
+
+/// 「换乘等待上限」那一行；折叠着的时候末尾跟一颗「收起」（不多占一行）。
+fn wait_ui(ui: &mut Ui, state: &mut RouteState, fold: bool) {
     ui.horizontal_wrapped(|ui| {
         ui.label(meta("换乘等待上限").weak());
         let mut hours = state.max_wait_hours;
@@ -713,10 +767,27 @@ pub(crate) fn controls_ui(ui: &mut Ui, state: &mut RouteState, sort_here: bool) 
             // 这是查询参数：调用方要重跑一次中转搜索，不能只当显示筛选。
             state.params_dirty = true;
         }
+        if fold {
+            ui.add_space(theme::GAP_S);
+            if ui.add(egui::Button::new(meta("收起"))).clicked() {
+                state.params_open = false;
+            }
+        }
     });
-    if sort_here {
-        sort_ui(ui, state);
+}
+
+/// 「出发晚于」的摘要文案：窗口没开（查的不是今天）写「不限」，别让人以为筛着东西。
+fn window_summary(after: i64) -> String {
+    if after <= 0 {
+        "出发：不限".to_string()
+    } else {
+        format!("出发晚于 {:02}:{:02}", after / 60, after % 60)
     }
+}
+
+/// 换乘等待上限的摘要文案。
+fn wait_summary(hours: i64) -> String {
+    format!("换乘等待 ≤ {hours} 时")
 }
 
 /// 排序 chips（出发 / 到达 / 历时，点当前键翻升降序）。
@@ -1410,6 +1481,24 @@ mod tests {
         state.params_dirty = true;
         assert!(state.take_params_dirty());
         assert!(!state.take_params_dirty(), "读过一次就清掉");
+    }
+
+    /// 折叠态的两颗 chip 要说出当前的窗口与等待上限（不点开也能看出筛着什么）。
+    #[test]
+    fn summary_text_reports_the_current_params() {
+        assert_eq!(window_summary(0), "出发：不限", "窗口没开时不写 00:00");
+        assert_eq!(window_summary(6 * 60 + 3), "出发晚于 06:03");
+        assert_eq!(wait_summary(24), "换乘等待 ≤ 24 时");
+    }
+
+    /// 换查询回到摘要态：新结果别还铺着上一次点开的参数行。
+    #[test]
+    fn a_new_query_folds_the_params_again() {
+        let mut state = RouteState::default();
+        assert!(!state.params_open, "默认是折叠的一行摘要");
+        state.params_open = true;
+        state.reset_window(false, 12 * 60);
+        assert!(!state.params_open, "reset_window 把参数收回摘要态");
     }
 
     /// 左栏统计：折叠掉的 = 窗口筛之后的中转数 − 筛选之后剩的。
