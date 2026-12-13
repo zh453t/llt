@@ -601,6 +601,26 @@ impl OnlineQueries {
         })
     }
 
+    /// 测试用：假装某个站对已经查到一板余票（只塞缓存，不发请求）。
+    #[cfg(test)]
+    pub(crate) fn seed_for_test(&mut self, date: Date, from: &str, to: &str, rows: Vec<OnlineRow>) {
+        let rows = rows
+            .into_iter()
+            .map(|row| (row.ticket.code.clone(), row))
+            .collect();
+        self.entries.insert(
+            Key {
+                from: from.to_owned(),
+                to: to.to_owned(),
+                date,
+            },
+            Entry {
+                at: Instant::now(),
+                data: Ok(rows),
+            },
+        );
+    }
+
     /// 缓存条目的有效行；过期 / 失败都返回 `None`。
     fn entry_rows(&self, key: &Key) -> Option<&HashMap<String, OnlineRow>> {
         let entry = self.entries.get(key)?;

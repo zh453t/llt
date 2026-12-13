@@ -235,14 +235,11 @@ impl Route {
         legs + waits
     }
 
-    /// 整条路线的票价（角）：各段之和；**任何一段没有价就是 `None`**
-    /// ——宁可不显示，也不给一个少算了某段的数。
-    fn fare_total(&self) -> Option<i64> {
-        self.fare_total_of(None)
-    }
-
     /// 抬头那个合计：在线开着时按每段**实际显示的**价（实时价优先、缺了退回本地
-    /// 参考价）加起来，所以合计永远等于下面各段之和。
+    /// 参考价）加起来，所以合计永远等于下面各段之和；**任何一段都没价就是 `None`**
+    /// ——宁可不显示，也不给一个少算了某段的数。
+    ///
+    /// 「票价」排序用的就是这个数（[`route_sort_key`]），列表顺序与卡上的数字同源。
     fn fare_total_of(&self, online: Option<OnlineView<'_>>) -> Option<i64> {
         let mut total = 0;
         for leg in &self.legs {
@@ -250,6 +247,15 @@ impl Route {
             total += price.or(leg.fare)?;
         }
         Some(total)
+    }
+
+    /// 每一段都拿到了 12306 实时价（合计里没混本地参考价）。
+    ///
+    /// 只在在线查询打开时有意义：没拿到的那几段是本地表价，卡上会标「估」。
+    fn priced_all_online(&self, online: OnlineView<'_>) -> bool {
+        self.legs
+            .iter()
+            .all(|leg| leg_online(Some(online), leg).0.is_some())
     }
 
     /// 每一段都开行才算这条路线开行。
@@ -521,13 +527,18 @@ pub(crate) fn counts(routes: &[Route], state: &RouteState) -> Counts {
 
 /// 列表最终要画的那一批：窗口筛 → 中转去支配 → 排序。
 ///
-/// 卡片视图和「给哪几张卡查在线」都走这一个函数，两边不会对不上。
-pub(crate) fn listed<'a>(routes: &'a [Route], state: &RouteState) -> Vec<&'a Route> {
+/// 画卡片传当前的在线上下文，排序键就是卡上显示的那个数；**挑「给哪几张卡查在线」
+/// 时必须传 `None`**（见 [`online_keys`]），否则键集合会跟着在线数据自己转圈。
+pub(crate) fn listed<'a>(
+    routes: &'a [Route],
+    state: &RouteState,
+    online: Option<OnlineView<'_>>,
+) -> Vec<&'a Route> {
     let visible = routes
         .iter()
         .filter(|route| keeps(route, state))
         .collect::<Vec<_>>();
-    sorted(pareto_transfers(visible), state.sort)
+    sorted(pareto_transfers(visible), state.sort, online)
 }
 
 /// 这次要给哪些站对查在线：排序前 [`ONLINE_CARDS`] 张**中转**卡 + 用户点开的卡。
@@ -536,6 +547,10 @@ pub(crate) fn listed<'a>(routes: &'a [Route], state: &RouteState) -> Vec<&'a Rou
 /// 集合只随「查询 / 日期 / 排序 / 开关」变化，**不随滚动变化**——现有
 /// `OnlineQueries::sync` 一改集合就作废重发（`generation` 换代，飞行中的结果丢弃），
 /// 拿视口当触发条件会把请求全废在滚动里。
+///
+/// 传进来的 `listed` 必须是不含在线价的排序（`listed(…, None)`）：票价排序键里有
+/// 实时价，拿它挑卡片会形成「排序 → 要查的卡 → 新数据 → 换排序」的回环，每转一圈
+/// 都把在飞的那批请求作废掉。按本地参考价挑，集合就是稳定的。
 pub(crate) fn online_keys(listed: &[&Route], state: &RouteState, date: Date) -> Vec<OnlineKey> {
     let mut keys: Vec<OnlineKey> = Vec::new();
     let mut transfers = 0;
@@ -574,13 +589,16 @@ fn leg_date(date: Date, leg: &Leg) -> Date {
 }
 
 /// 路线自己的排序键（都是查询日 00:00 起算的分钟数）。
-fn route_sort_key(route: &Route, key: SortKey) -> (bool, i64) {
+///
+/// `online` 只影响票价键：排的就是抬头那个合计（实时价优先、缺了退回本地参考价），
+/// 所以「按票价排」的顺序和卡上的数字对得上。
+fn route_sort_key(route: &Route, key: SortKey, online: Option<OnlineView<'_>>) -> (bool, i64) {
     match key {
         SortKey::Depart => (false, route.depart_min()),
         SortKey::Arrive => (false, route.arrive_min()),
         SortKey::Duration => (false, route.total_min()),
         // 缺票价的恒排最后（升 / 降序都一样），和站站页 `od_sort_key` 同一约定。
-        SortKey::Fare => match route.fare_total() {
+        SortKey::Fare => match route.fare_total_of(online) {
             Some(fare) => (false, fare),
             None => (true, 0),
         },
@@ -591,7 +609,8 @@ fn route_sort_key(route: &Route, key: SortKey) -> (bool, i64) {
 
 /// 路线视图的排序选项：里程对这种「挑一趟走法」的列表没多大意义，不给。
 ///
-/// 票价按卡片上显示的那个合计排（本地参考价），和站站表的在线实时价是两回事。
+/// 票价按卡片抬头那个合计排——在线查询打开时它是「已查到的实时价 + 其余本地参考价」，
+/// 和站站表「一板查询覆盖全部行」的真价排序不是一回事，chip 上带说明（[`FARE_SORT_TIP`]）。
 const ROUTE_SORT_OPTIONS: &[(SortKey, &str)] = &[
     (SortKey::Depart, "出发"),
     (SortKey::Arrive, "到达"),
@@ -600,10 +619,14 @@ const ROUTE_SORT_OPTIONS: &[(SortKey, &str)] = &[
 ];
 
 /// 按 `sort` 排一遍（升 / 降序只翻符号，缺值不存在）。
-fn sorted(routes: Vec<&Route>, sort: SortState) -> Vec<&Route> {
+fn sorted<'a>(
+    routes: Vec<&'a Route>,
+    sort: SortState,
+    online: Option<OnlineView<'_>>,
+) -> Vec<&'a Route> {
     let mut routes = routes;
     routes.sort_by_cached_key(|route| {
-        let (missing, value) = route_sort_key(route, sort.key);
+        let (missing, value) = route_sort_key(route, sort.key, online);
         let value = if sort.desc { -value } else { value };
         (missing, value)
     });
@@ -630,7 +653,8 @@ pub(crate) fn cards_ui(
     }
     let mut opened = None;
     // 先按窗口筛，再删档内被支配的中转，最后才排序：窗口一动，筛的就是新的那一批。
-    let listed = listed(routes, state);
+    // 这里传入在线上下文：票价排序排的必须是卡上显示的那个数。
+    let listed = listed(routes, state, online);
     if listed.is_empty() {
         empty_state(
             ui,
@@ -795,7 +819,12 @@ fn wait_summary(hours: i64) -> String {
 /// 与表格共用 `sort_chips`，所以两边手感一致；换的是路线自己的 `state.sort`，
 /// 不动表格的 `od_sort`。触摸屏上由底栏调用。
 pub(crate) fn sort_ui(ui: &mut Ui, state: &mut RouteState) {
-    sort_chips(ui, &mut state.sort, ROUTE_SORT_OPTIONS);
+    sort_chips(
+        ui,
+        &mut state.sort,
+        ROUTE_SORT_OPTIONS,
+        &[(SortKey::Fare, FARE_SORT_TIP)],
+    );
 }
 
 /// 一条路线：抬头「出发 → 到达 + 总历时」，下面按段画。
@@ -822,15 +851,22 @@ fn card_ui(
         ui.label(meta(fmt_duration(total)).weak());
         // 开关打开就用 12306 实时价（缺哪段就退回那段的本地参考价），合计始终等于
         // 下面各段显示的数之和——用户能对着加。
+        let mixed = online.is_some_and(|view| !route.priced_all_online(view));
         fare_ui(
             ui,
             route.fare_total_of(online),
-            if online.is_some() {
-                FARE_ONLINE_TOTAL_TIP
-            } else {
-                FARE_TOTAL_TIP
+            match (online.is_some(), mixed) {
+                (_, true) => FARE_MIXED_TOTAL_TIP,
+                (true, false) => FARE_ONLINE_TOTAL_TIP,
+                (false, false) => FARE_TOTAL_TIP,
             },
         );
+        // 混了本地参考价就标一个「估」：「按票价排」比的就是这个数，不标出来，
+        // 用户会以为它和旁边的实时价是同一把尺子。
+        if mixed {
+            ui.label(meta(FARE_MIXED_MARK).weak())
+                .on_hover_text(FARE_MIXED_TOTAL_TIP);
+        }
         if !route.running() {
             ui.label(meta("当日不开行").weak());
         }
@@ -868,6 +904,14 @@ const FARE_LEG_TIP: &str = "本地参考价：区间票价表里的最低席别�
 const FARE_ONLINE_LEG_TIP: &str = "12306 实时价（最低席别）";
 /// 抬头的合计：在线查询打开时按实时价加。
 const FARE_ONLINE_TOTAL_TIP: &str = "12306 实时价；各段分别计价，和同里程直达票不同价";
+/// 合计里还有没查到实时价的段（那几段用的是本地参考价）。
+const FARE_MIXED_TOTAL_TIP: &str = "这张卡里有的段还没查到 12306 实时价，合计用本地参考价补齐；\
+各段那个价后面是不是「查余票」就看得出来";
+/// 合计里混了本地参考价时那个小标记。
+const FARE_MIXED_MARK: &str = "估";
+/// 「票价」排序 chip 的说明：排的就是卡上那个合计。
+const FARE_SORT_TIP: &str = "按卡片抬头那个价排：实时价优先，没查到的段用本地参考价\
+（合计后面标「估」的就是这种）；还只给排序靠前的几张中转卡查了实时价";
 /// 整条路线的票价是各段**分别买票**之和。
 const FARE_TOTAL_TIP: &str = "各段分别计价的合计；中转不在通票里，和同里程直达票不同价";
 
@@ -1403,7 +1447,7 @@ mod tests {
         let noon = direct("12:00", 10);
         let night = direct("21:00", 60);
 
-        let listed = sorted(vec![&noon, &night, &morning], SortState::default());
+        let listed = sorted(vec![&noon, &night, &morning], SortState::default(), None);
         let order: Vec<i64> = listed.iter().map(|route| route.depart_min()).collect();
         assert_eq!(
             order,
@@ -1422,6 +1466,7 @@ mod tests {
                 key: SortKey::Duration,
                 desc: false,
             },
+            None,
         );
         assert_eq!(listed[0].total_min(), 10, "按历时升序时最快的在前");
     }
@@ -1441,10 +1486,10 @@ mod tests {
         );
         route.legs[0].fare = Some(1235);
         route.legs[1].fare = Some(505);
-        assert_eq!(route.fare_total(), Some(1740), "两段加起来");
+        assert_eq!(route.fare_total_of(None), Some(1740), "两段加起来");
 
         route.legs[1].fare = None;
-        assert_eq!(route.fare_total(), None, "缺一段就不给合计");
+        assert_eq!(route.fare_total_of(None), None, "缺一段就不给合计");
     }
 
     /// 换乘等待上限的默认值与换算：24 小时（允许过夜），给 `TransferQuery::max_wait` 用。
@@ -1538,6 +1583,74 @@ mod tests {
         );
     }
 
+    /// 一板余票里的一行：只填车次号与硬座价（单位「角」）。
+    fn online_row(code: &str, hard: i64) -> crate::online::OnlineRow {
+        let mut ticket = lltnet::ticket::OnlineTicket {
+            code: code.to_owned(),
+            ..Default::default()
+        };
+        ticket.prices.insert(lltnet::seat::SeatClass::Ze, hard);
+        crate::online::OnlineRow {
+            fare: crate::online::OnlineFare::from_ticket(&ticket),
+            ticket,
+        }
+    }
+
+    /// 「票价」排序排的就是卡片抬头那个数：在线开着时实时价优先，
+    /// 不能拿本地参考价排（那样卡上写 ￥500 的会排在 ￥800 后面）。
+    #[test]
+    fn fare_sort_uses_the_price_the_card_shows() {
+        let date = test_date();
+        let mut online_route = Route {
+            legs: vec![timed_leg(1, 10, 20, 480, 540)],
+        };
+        online_route.legs[0].fare = Some(900);
+        let mut local_route = Route {
+            legs: vec![timed_leg(2, 30, 40, 480, 540)],
+        };
+        local_route.legs[0].fare = Some(800);
+
+        // 只查到第一段那个站对的实时价 500：比它 900 的本地参考价便宜，
+        // 但比另一条卡的本地 800 也便宜——两种口径下结论相反。
+        let mut queries = OnlineQueries::default();
+        queries.seed_for_test(date, "站10", "站20", vec![online_row("G1", 500)]);
+        let view = OnlineView {
+            queries: &queries,
+            date,
+        };
+        let sort = SortState {
+            key: SortKey::Fare,
+            desc: false,
+        };
+
+        assert_eq!(online_route.fare_total_of(Some(view)), Some(500));
+        assert!(
+            online_route.priced_all_online(view),
+            "一段都查到实时价：合计不标「估」"
+        );
+        assert_eq!(
+            local_route.fare_total_of(Some(view)),
+            Some(800),
+            "没查到的段退回本地参考价"
+        );
+        assert!(
+            !local_route.priced_all_online(view),
+            "合计里混了本地参考价：要标「估」"
+        );
+
+        let shown = sorted(vec![&local_route, &online_route], sort, Some(view));
+        assert_eq!(
+            shown[0].legs[0].train, "G1",
+            "卡上 ￥500 的那条排在 ￥800 前面"
+        );
+        // 同一组数据、关掉在线：只按本地价排，结论反过来。
+        let local_only = sorted(vec![&local_route, &online_route], sort, None);
+        assert_eq!(
+            local_only[0].legs[0].train, "G2",
+            "只看本地价时 800 在前（证明排序键真的用了在线价）"
+        );
+    }
+
     /// 按票价排序：便宜的在前，缺价的恒排最后（升序降序都一样）。
     #[test]
     fn sorting_by_fare_puts_missing_last() {
@@ -1555,6 +1668,7 @@ mod tests {
                     key: SortKey::Fare,
                     desc,
                 },
+                None,
             );
             assert_eq!(listed.len(), 3);
             assert_eq!(
@@ -1580,6 +1694,7 @@ mod tests {
                 key: SortKey::Arrive,
                 desc: false,
             },
+            None,
         );
         assert_eq!(
             listed[0].depart_min(),
@@ -1681,7 +1796,7 @@ mod tests {
         let mut state = RouteState::default();
         let date = test_date();
 
-        let shown = listed(&routes, &state);
+        let shown = listed(&routes, &state, None);
         let keys = online_keys(&shown, &state, date);
         // 前 4 张中转 × 2 段；直达不单独排（它已经在查询那一板里）。
         assert_eq!(keys.len(), ONLINE_CARDS * 2, "只查前几张中转");
@@ -1700,7 +1815,7 @@ mod tests {
         // 点开第 6 张：它即使排在后面也要查。
         let opened = routes[5].card_key().unwrap();
         state.online_wanted.insert(opened);
-        let shown = listed(&routes, &state);
+        let shown = listed(&routes, &state, None);
         let keys = online_keys(&shown, &state, date);
         assert_eq!(keys.len(), ONLINE_CARDS * 2 + 2, "点开的那张也排进去");
         assert!(keys.iter().any(|key| key.from == "站105"));
@@ -1718,7 +1833,7 @@ mod tests {
         };
         let state = RouteState::default();
         let date = test_date();
-        let shown = listed(std::slice::from_ref(&route), &state);
+        let shown = listed(std::slice::from_ref(&route), &state, None);
         let keys = online_keys(&shown, &state, date);
         assert_eq!(keys.len(), 2);
         assert_eq!(keys[0].date, date);

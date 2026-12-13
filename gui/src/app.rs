@@ -2435,7 +2435,8 @@ impl LltApp {
         if !self.bottom_bar() {
             ui.horizontal_wrapped(|ui| {
                 if row_count > 1 {
-                    sort_changed = sort_chips(ui, &mut self.station_sort, &STATION_SORT_OPTIONS);
+                    sort_changed =
+                        sort_chips(ui, &mut self.station_sort, &STATION_SORT_OPTIONS, &[]);
                     ui.add_space(theme::GAP_S);
                 }
                 counts_line(ui, None, running.len(), row_count - running.len());
@@ -3002,9 +3003,10 @@ impl LltApp {
             ui.add_space(theme::GAP_XS);
         }
         // 在线查询：只查排序前几张中转卡 + 用户点开的卡（`route::online_keys`），
-        // 集合不随滚动变化——现有 `sync` 一改集合就作废重发。
+        // 集合不随滚动变化——现有 `sync` 一改集合就作废重发；也不跟在线数据变，
+        // 所以这里传 `None`（按本地参考价排），排序键里的实时价不会反过来改集合。
         let online_view = if self.online_enabled {
-            let listed = route::listed(&routes, &self.route_state);
+            let listed = route::listed(&routes, &self.route_state, None);
             let mut keys: Vec<crate::online::Key> = Vec::new();
             if let (Some(from), Some(to)) =
                 (self.od_from_stations.first(), self.od_to_stations.first())
@@ -3304,8 +3306,12 @@ impl LltApp {
         if !self.bottom_bar() {
             ui.horizontal_wrapped(|ui| {
                 if row_count > 1 {
-                    sort_changed =
-                        sort_chips(ui, &mut self.od_sort, od_sort_options(self.online_enabled));
+                    sort_changed = sort_chips(
+                        ui,
+                        &mut self.od_sort,
+                        od_sort_options(self.online_enabled),
+                        &[(SortKey::Fare, OD_FARE_SORT_TIP)],
+                    );
                     ui.add_space(theme::GAP_S);
                 }
                 counts_line(ui, note, running_count, row_count - running_count);
@@ -4587,10 +4593,15 @@ impl LltApp {
             }
             Tab::Od if self.od_results.len() > 1 => {
                 self.normalize_od_sort();
-                sort_chips(ui, &mut self.od_sort, od_sort_options(self.online_enabled))
+                sort_chips(
+                    ui,
+                    &mut self.od_sort,
+                    od_sort_options(self.online_enabled),
+                    &[(SortKey::Fare, OD_FARE_SORT_TIP)],
+                )
             }
             Tab::Station if self.station_board.len() > 1 => {
-                sort_chips(ui, &mut self.station_sort, &STATION_SORT_OPTIONS)
+                sort_chips(ui, &mut self.station_sort, &STATION_SORT_OPTIONS, &[])
             }
             _ => false,
         };
@@ -8733,6 +8744,9 @@ const STATION_SORT_OPTIONS: [(SortKey, &str); 3] = [
     (SortKey::Km, "里程"),
 ];
 
+/// 站站表「票价」chip 的说明：这里排的是 12306 实时价（一板查询覆盖全部行）。
+const OD_FARE_SORT_TIP: &str = "按 12306 实时价排；缺价的行（没查到、站点缺电报码）固定排在最后";
+
 /// 站站排序 chips：在线查询关着时不提供「票价」。
 fn od_sort_options(online: bool) -> &'static [(SortKey, &'static str)] {
     if online {
@@ -8969,7 +8983,12 @@ pub(crate) fn now_minute() -> i64 {
 }
 
 /// 排序 chips：点当前键切换升降序，点别的键切过去（升序）。
-pub(crate) fn sort_chips(ui: &mut Ui, state: &mut SortState, options: &[(SortKey, &str)]) -> bool {
+pub(crate) fn sort_chips(
+    ui: &mut Ui,
+    state: &mut SortState,
+    options: &[(SortKey, &str)],
+    tips: &[(SortKey, &str)],
+) -> bool {
     let mut changed = false;
     ui.scope(|ui| {
         ui.spacing_mut().interact_size.y = theme::chip_height();
@@ -8997,8 +9016,21 @@ pub(crate) fn sort_chips(ui: &mut Ui, state: &mut SortState, options: &[(SortKey
                     }
                     changed = true;
                 }
-                if active {
-                    response.on_hover_text("再点一次切换升序 / 降序");
+                let tip = tips
+                    .iter()
+                    .find(|(tip_key, _)| tip_key == key)
+                    .map(|(_, text)| *text);
+                match (active, tip) {
+                    (true, Some(tip)) => {
+                        response.on_hover_text(format!("{tip}\n再点一次切换升序 / 降序"));
+                    }
+                    (true, None) => {
+                        response.on_hover_text("再点一次切换升序 / 降序");
+                    }
+                    (false, Some(tip)) => {
+                        response.on_hover_text(tip);
+                    }
+                    (false, None) => {}
                 }
             }
         });
