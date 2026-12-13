@@ -2972,7 +2972,7 @@ impl LltApp {
     ///
     /// 数据只有本地库：12306 补录的行没有 `train_index`，摊不成段，不画在这里。
     fn od_route_ui(&mut self, ui: &mut Ui) {
-        // 「最长中转时间」是查询参数：改了要重跑一次中转搜索，不能只重画。
+        // 「换乘等待上限」是查询参数：改了要重跑一次中转搜索，不能只重画。
         if self.route_state.take_params_dirty() {
             self.od_transfers_ready = false;
         }

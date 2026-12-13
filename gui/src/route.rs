@@ -306,7 +306,7 @@ pub(crate) struct RouteState {
     sort: SortState,
     /// 点开过在线明细的卡片：这些卡即使不在排序前几张，也要查在线。
     online_wanted: BTreeSet<CardKey>,
-    /// 最长中转时间（小时）：换乘时最多等多久，超过的方案不列。
+    /// 换乘等待上限（小时）：换乘时最多等多久，超过的方案不列。
     ///
     /// 这是**查询参数**（进 `TransferQuery::max_wait`），不是显示筛选——改了要重查中转，
     /// 所以由 [`RouteState::params_dirty`] 通知调用方。
@@ -336,12 +336,12 @@ impl RouteState {
     ///
     /// 换查询（出发 / 到达 / 日期 / 模糊）时调一次。窗口按**钟点**理解，所以查明天
     /// 时不会因为「现在是 21:00」把明天的早班车全滤掉。
-    /// 最长中转时间（分钟），给 `TransferQuery::max_wait` 用。
+    /// 换乘等待上限（分钟），给 `TransferQuery::max_wait` 用。
     pub(crate) fn max_wait_min(&self) -> i64 {
         self.max_wait_hours.max(1) * 60
     }
 
-    /// 查询参数（最长中转时间）改过没有；读到就清掉，调用方据此重查中转。
+    /// 查询参数（换乘等待上限）改过没有；读到就清掉，调用方据此重查中转。
     pub(crate) fn take_params_dirty(&mut self) -> bool {
         std::mem::take(&mut self.params_dirty)
     }
@@ -697,7 +697,7 @@ pub(crate) fn controls_ui(ui: &mut Ui, state: &mut RouteState, sort_here: bool) 
         }
     });
     ui.horizontal_wrapped(|ui| {
-        ui.label(meta("最长中转时间").weak());
+        ui.label(meta("换乘等待上限").weak());
         let mut hours = state.max_wait_hours;
         if ui
             .add(
@@ -1390,7 +1390,7 @@ mod tests {
         assert_eq!(route.fare_total(), None, "缺一段就不给合计");
     }
 
-    /// 最长中转时间的默认值与换算：24 小时（允许过夜），给 `TransferQuery::max_wait` 用。
+    /// 换乘等待上限的默认值与换算：24 小时（允许过夜），给 `TransferQuery::max_wait` 用。
     #[test]
     fn max_wait_defaults_to_a_day_and_converts_to_minutes() {
         let mut state = RouteState::default();
