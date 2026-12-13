@@ -38,8 +38,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use eframe::egui::epaint::MarginF32;
-use eframe::egui::{self, Ui};
+use eframe::egui::{self, RichText, Ui};
 use lltdb::date::RunState;
+use lltdb::fare::yuan;
 use lltdb::transfer::{TransferLeg, TransferPlan};
 use lltdb::{Db, OdResult, Stop};
 
@@ -48,6 +49,12 @@ use crate::app::{
     od_display_code, sort_chips,
 };
 use crate::theme;
+
+/// 段票价的预取表：(车次, 上车站, 下车站) → 最低席别价（角）。
+///
+/// 画卡片是逐帧的，那一层不能查库：票价在查询时一次算好放进这里，视图只查表
+/// （见 `LltApp::ensure_od_fares`）。同一个键的价不随日期变，跨查询复用。
+pub(crate) type FareTable = std::collections::HashMap<(i64, i64, i64), Option<i64>>;
 
 /// 一段行程：一趟车从哪个站上、到哪个站下。
 #[derive(Clone, Debug)]
@@ -79,11 +86,16 @@ pub(crate) struct Leg {
     pub running: bool,
     /// 与上一段之间的换乘等待（分钟）：第一段是 `None`。
     pub wait_min: Option<i64>,
+    /// 这一段的票价（角）：本地区间表价的最低席别，取不到就是 `None`。
+    ///
+    /// 口径与结果表的「票价」列一致（同一套席别掩码），在线实时价不参与
+    /// ——卡片是逐帧画的，拿不到按行查的在线票。
+    pub fare: Option<i64>,
 }
 
 impl Leg {
     /// 站站结果的一行就是一段（直达）。
-    fn from_od(hit: &OdResult) -> Self {
+    fn from_od(hit: &OdResult, fare: Option<i64>) -> Self {
         let (depart_min, arrive_min) = hit.minutes_on_departure_date();
         Self {
             train_index: hit.train_index,
@@ -99,13 +111,14 @@ impl Leg {
             duration_min: hit.duration_min(),
             running: hit.state == RunState::Running,
             wait_min: None,
+            fare,
         }
     }
 
     /// 中转方案里的一段：口径与 [`Leg::from_od`] 一致（钟点都是查询日 00:00 起算）。
     ///
     /// `lltdb` 只返回各段都开行的组合，所以这里恒 `running`。
-    fn from_plan_leg(leg: &TransferLeg, wait_min: Option<i64>) -> Self {
+    fn from_plan_leg(leg: &TransferLeg, wait_min: Option<i64>, fare: Option<i64>) -> Self {
         Self {
             train_index: leg.train_index,
             // `lltdb` 已经算好上车站显示的车次（`display_train`）。
@@ -121,6 +134,7 @@ impl Leg {
             duration_min: leg.duration_min(),
             running: true,
             wait_min,
+            fare,
         }
     }
 
@@ -144,16 +158,16 @@ pub(crate) struct Route {
 
 impl Route {
     /// 直达：一趟车直达。
-    fn direct(hit: &OdResult) -> Self {
+    fn direct(hit: &OdResult, fare: Option<i64>) -> Self {
         Self {
-            legs: vec![Leg::from_od(hit)],
+            legs: vec![Leg::from_od(hit, fare)],
         }
     }
 
     /// 含中转的路线：段数与等待都按 `lltdb` 的方案走，不写死两段。
     ///
     /// 调用方把每套 [`TransferPlan`] 交给它，段数跟着方案走，视图不用改。
-    pub(crate) fn from_plan(plan: &TransferPlan) -> Self {
+    pub(crate) fn from_plan(plan: &TransferPlan, fares: &FareTable) -> Self {
         let mut legs = Vec::with_capacity(plan.legs.len());
         for (index, leg) in plan.legs.iter().enumerate() {
             // 等待挂在后一段上：第 i 段（i ≥ 1）的等待就是第 i-1 处换乘。
@@ -161,7 +175,13 @@ impl Route {
                 .checked_sub(1)
                 .and_then(|point| plan.points.get(point))
                 .map(|point| point.wait_min.max(0));
-            legs.push(Leg::from_plan_leg(leg, wait_min));
+            let fare = fare_of(
+                fares,
+                leg.train_index,
+                leg.from_station_index,
+                leg.to_station_index,
+            );
+            legs.push(Leg::from_plan_leg(leg, wait_min, fare));
         }
         let route = Self { legs };
         debug_assert!(
@@ -191,6 +211,16 @@ impl Route {
         legs + waits
     }
 
+    /// 整条路线的票价（角）：各段之和；**任何一段没有价就是 `None`**
+    /// ——宁可不显示，也不给一个少算了某段的数。
+    fn fare_total(&self) -> Option<i64> {
+        let mut total = 0;
+        for leg in &self.legs {
+            total += leg.fare?;
+        }
+        Some(total)
+    }
+
     /// 每一段都开行才算这条路线开行。
     fn running(&self) -> bool {
         self.legs.iter().all(|leg| leg.running)
@@ -201,8 +231,23 @@ impl Route {
 ///
 /// 筛掉已开走 / 当日不开行的、以及排序，都在 `cards_ui` 里按 [`RouteState`] 现做：
 /// 摆到界面上再筛，"看着像能走其实走不了"的车次就不会混进来。
-pub(crate) fn from_od_results(hits: &[OdResult]) -> Vec<Route> {
-    hits.iter().map(Route::direct).collect()
+pub(crate) fn from_od_results(hits: &[OdResult], fares: &FareTable) -> Vec<Route> {
+    hits.iter()
+        .map(|hit| {
+            let fare = fare_of(
+                fares,
+                hit.train_index,
+                hit.from_station_index,
+                hit.to_station_index,
+            );
+            Route::direct(hit, fare)
+        })
+        .collect()
+}
+
+/// 查一段的票价；表里没有这一项也算 `None`（还没算过 / 算不出来）。
+fn fare_of(fares: &FareTable, train: i64, from: i64, to: i64) -> Option<i64> {
+    fares.get(&(train, from, to)).copied().flatten()
 }
 
 /// 一段的身份，用来记住「这一段展开了没有」。
@@ -343,29 +388,38 @@ fn pareto_transfers(routes: Vec<&Route>) -> Vec<&Route> {
 }
 
 /// 路线自己的排序键（都是查询日 00:00 起算的分钟数）。
-fn route_sort_key(route: &Route, key: SortKey) -> i64 {
+fn route_sort_key(route: &Route, key: SortKey) -> (bool, i64) {
     match key {
-        SortKey::Depart => route.depart_min(),
-        SortKey::Arrive => route.arrive_min(),
-        SortKey::Duration => route.total_min(),
-        // 路线视图不提供里程 / 票价排序（见 `ROUTE_SORT_OPTIONS`），真问到就按出发时间。
-        SortKey::Km | SortKey::Fare => route.depart_min(),
+        SortKey::Depart => (false, route.depart_min()),
+        SortKey::Arrive => (false, route.arrive_min()),
+        SortKey::Duration => (false, route.total_min()),
+        // 缺票价的恒排最后（升 / 降序都一样），和站站页 `od_sort_key` 同一约定。
+        SortKey::Fare => match route.fare_total() {
+            Some(fare) => (false, fare),
+            None => (true, 0),
+        },
+        // 路线视图不提供里程排序（见 `ROUTE_SORT_OPTIONS`），真问到就按出发时间。
+        SortKey::Km => (false, route.depart_min()),
     }
 }
 
-/// 路线视图的排序选项：没有票价（列表里不显示票价），里程也没多大意义。
+/// 路线视图的排序选项：里程对这种「挑一趟走法」的列表没多大意义，不给。
+///
+/// 票价按卡片上显示的那个合计排（本地参考价），和站站表的在线实时价是两回事。
 const ROUTE_SORT_OPTIONS: &[(SortKey, &str)] = &[
     (SortKey::Depart, "出发"),
     (SortKey::Arrive, "到达"),
     (SortKey::Duration, "历时"),
+    (SortKey::Fare, "票价"),
 ];
 
 /// 按 `sort` 排一遍（升 / 降序只翻符号，缺值不存在）。
 fn sorted(routes: Vec<&Route>, sort: SortState) -> Vec<&Route> {
     let mut routes = routes;
     routes.sort_by_cached_key(|route| {
-        let value = route_sort_key(route, sort.key);
-        if sort.desc { -value } else { value }
+        let (missing, value) = route_sort_key(route, sort.key);
+        let value = if sort.desc { -value } else { value };
+        (missing, value)
     });
     routes
 }
@@ -499,6 +553,7 @@ fn card_ui(
     ui.horizontal_wrapped(|ui| {
         ui.label(bold(arrival));
         ui.label(meta(fmt_duration(total)).weak());
+        fare_ui(ui, route.fare_total(), FARE_TOTAL_TIP);
         if !route.running() {
             ui.label(meta("当日不开行").weak());
         }
@@ -527,6 +582,26 @@ fn card_ui(
 fn day_offset(minute: i64, base: i64) -> Option<i64> {
     let days = minute.div_euclid(24 * 60) - base.div_euclid(24 * 60);
     (days > 0).then_some(days)
+}
+
+/// 一段票价的角注：这是本地参考价，别当成 12306 实价。
+const FARE_LEG_TIP: &str = "本地参考价：区间票价表里的最低席别，不含在线实时价";
+/// 整条路线的票价是各段**分别买票**之和。
+const FARE_TOTAL_TIP: &str = "各段分别计价的合计；中转不在通票里，和同里程直达票不同价";
+
+/// 票价：`￥123.5`；没有价就 `—`（和结果表的票价列一个写法）。
+///
+/// 等宽、与历时同字号同权重：数字对得齐，又不抢时刻。
+fn fare_ui(ui: &mut Ui, fare: Option<i64>, tip: &str) {
+    let text = match fare {
+        Some(value) => format!("￥{}", yuan(value)),
+        None => "—".to_owned(),
+    };
+    let text = RichText::new(text)
+        .monospace()
+        .size(theme::FONT_META)
+        .weak();
+    ui.label(text).on_hover_text(tip);
 }
 
 /// 上车站 / 下车站那一行：站名（粗体）+ 时刻（等宽）+ 跨天的 `(+N)`。
@@ -579,6 +654,7 @@ fn leg_ui(
                 }
             });
             ui.label(meta(fmt_duration(leg.duration_min)).weak());
+            fare_ui(ui, leg.fare, FARE_LEG_TIP);
             // 按钮紧跟车次信息，不靠右边：一行的重点就是「这趟车、多久、能不能看停站」。
             let text = if open { "收起" } else { "展开" };
             if ui.add(egui::Button::new(meta(text))).clicked() {
@@ -704,6 +780,7 @@ mod tests {
             duration_min: 90,
             running: true,
             wait_min: None,
+            fare: None,
         }
     }
 
@@ -734,6 +811,7 @@ mod tests {
             duration_min: arrive - depart,
             running: true,
             wait_min: None,
+            fare: None,
         }
     }
 
@@ -770,6 +848,7 @@ mod tests {
                 duration_min,
                 running: true,
                 wait_min: None,
+                fare: None,
             }],
         }
     }
@@ -832,6 +911,7 @@ mod tests {
             date_from: 20270101,
             date_to: 20271231,
             rule_index: None,
+            seat_mask: 48,
         }
     }
 
@@ -865,13 +945,16 @@ mod tests {
 
     #[test]
     fn transfer_route_adds_the_wait_to_the_total() {
-        let route = Route::from_plan(&plan(
-            vec![
-                plan_leg(1, 10, 20, "06:00", "07:30", 360, 450),
-                plan_leg(2, 20, 30, "08:05", "09:35", 485, 575),
-            ],
-            &[35],
-        ));
+        let route = Route::from_plan(
+            &plan(
+                vec![
+                    plan_leg(1, 10, 20, "06:00", "07:30", 360, 450),
+                    plan_leg(2, 20, 30, "08:05", "09:35", 485, 575),
+                ],
+                &[35],
+            ),
+            &FareTable::new(),
+        );
         // 两段各 90 分 + 换乘 35 分；换乘只挂在后一段上，前一段不带。
         assert_eq!(route.total_min(), 215, "总历时要把换乘等待算进去");
         assert_eq!(route.legs[0].wait_min, None, "第一段前面没有换乘");
@@ -888,14 +971,17 @@ mod tests {
     /// 三段以上也按方案的段数走：两个换乘各自的等待都算进总历时。
     #[test]
     fn three_legs_add_both_waits() {
-        let route = Route::from_plan(&plan(
-            vec![
-                plan_leg(1, 10, 20, "06:00", "07:00", 360, 420),
-                plan_leg(2, 20, 30, "08:00", "10:00", 480, 600),
-                plan_leg(3, 30, 40, "10:20", "11:40", 620, 700),
-            ],
-            &[60, 20],
-        ));
+        let route = Route::from_plan(
+            &plan(
+                vec![
+                    plan_leg(1, 10, 20, "06:00", "07:00", 360, 420),
+                    plan_leg(2, 20, 30, "08:00", "10:00", 480, 600),
+                    plan_leg(3, 30, 40, "10:20", "11:40", 620, 700),
+                ],
+                &[60, 20],
+            ),
+            &FareTable::new(),
+        );
         assert_eq!(route.legs.len(), 3);
         assert_eq!(route.total_min(), 340, "60 + 120 + 20 + 80，两处等待都要算");
         assert_eq!(route.legs[0].wait_min, None);
@@ -1019,6 +1105,58 @@ mod tests {
             },
         );
         assert_eq!(listed[0].total_min(), 10, "按历时升序时最快的在前");
+    }
+
+    /// 整条路线的票价是各段之和；有一段没价就整条不给价（不显示少算了的数）。
+    #[test]
+    fn fare_total_sums_every_leg() {
+        let mut route = Route::from_plan(
+            &plan(
+                vec![
+                    plan_leg(1, 10, 20, "06:00", "07:30", 360, 450),
+                    plan_leg(2, 20, 30, "08:05", "09:35", 485, 575),
+                ],
+                &[35],
+            ),
+            &FareTable::new(),
+        );
+        route.legs[0].fare = Some(1235);
+        route.legs[1].fare = Some(505);
+        assert_eq!(route.fare_total(), Some(1740), "两段加起来");
+
+        route.legs[1].fare = None;
+        assert_eq!(route.fare_total(), None, "缺一段就不给合计");
+    }
+
+    /// 按票价排序：便宜的在前，缺价的恒排最后（升序降序都一样）。
+    #[test]
+    fn sorting_by_fare_puts_missing_last() {
+        let cheap = direct("06:00", 100);
+        let pricey = direct("07:00", 100);
+        let unknown = direct("08:00", 100);
+        let mut cheap = cheap;
+        let mut pricey = pricey;
+        cheap.legs[0].fare = Some(500);
+        pricey.legs[0].fare = Some(2000);
+        for desc in [false, true] {
+            let listed = sorted(
+                vec![&unknown, &pricey, &cheap],
+                SortState {
+                    key: SortKey::Fare,
+                    desc,
+                },
+            );
+            assert_eq!(listed.len(), 3);
+            assert_eq!(
+                listed[2].legs[0].fare, None,
+                "缺价的永远在最后（desc={desc}）"
+            );
+            if desc {
+                assert_eq!(listed[0].legs[0].fare, Some(2000), "降序贵的在前");
+            } else {
+                assert_eq!(listed[0].legs[0].fare, Some(500), "升序便宜的在前");
+            }
+        }
     }
 
     #[test]

@@ -343,6 +343,10 @@ pub struct LltApp {
     od_transfers: Vec<TransferPlan>,
     /// 中转方案是否已与当前查询同步：切到路线视图时才现查，表格视图不查。
     od_transfers_ready: bool,
+    /// 路线卡片要显示的段票价（车次 + 站对 → 最低席别价，角）。
+    ///
+    /// 卡片逐帧画，票价在这里一次算好，视图只查表。
+    od_fares: route::FareTable,
     /// 路线视图的界面状态（哪几段展开了、展开的段的经停站）。
     route_state: route::RouteState,
     /// 当前查询选中的实际出发站 / 到达站名；本地一条直达都没有时，用它们
@@ -550,6 +554,7 @@ impl LltApp {
             od_plan_query: None,
             od_transfers: Vec::new(),
             od_transfers_ready: false,
+            od_fares: route::FareTable::new(),
             route_state: route::RouteState::default(),
             od_from_stations: Vec::new(),
             od_to_stations: Vec::new(),
@@ -1210,6 +1215,60 @@ impl LltApp {
             Ok((plans, _)) => self.od_transfers = plans,
             Err(err) => self.error = Some(format!("中转查询失败：{err}")),
         }
+    }
+
+    /// 路线卡片要的段票价：把当前这批结果里每一段的「最低席别价」算一遍。
+    ///
+    /// 卡片是逐帧画的，那一层不能查库；这里按 (车次, 站对) 记账——整份票价进
+    /// `fare_cache`（结果表也用），压成最低价后进 `od_fares`（卡片用）。
+    /// 键里没有日期：同一段的表价不随查询日期变，所以跨查询直接复用。
+    fn ensure_od_fares(&mut self) {
+        let Some(db) = self.db.as_ref() else {
+            return;
+        };
+        let mut cache = std::mem::take(&mut self.fare_cache);
+        let mut fares = std::mem::take(&mut self.od_fares);
+        for hit in &self.od_results {
+            let key = (
+                hit.train_index,
+                hit.from_station_index,
+                hit.to_station_index,
+            );
+            if fares.contains_key(&key) {
+                continue;
+            }
+            let fare = od_fare(db, &mut cache, hit);
+            fares.insert(
+                key,
+                lowest_local_fare(fare.as_ref(), &hit.code, hit.seat_mask),
+            );
+        }
+        for plan in &self.od_transfers {
+            for leg in &plan.legs {
+                let key = (
+                    leg.train_index,
+                    leg.from_station_index,
+                    leg.to_station_index,
+                );
+                if fares.contains_key(&key) {
+                    continue;
+                }
+                let fare = cache.get(&key).cloned().unwrap_or_else(|| {
+                    db.fare(FareQuery {
+                        train_index: key.0,
+                        from_station: key.1,
+                        to_station: key.2,
+                    })
+                    .ok()
+                    .flatten()
+                });
+                let lowest = lowest_local_fare(fare.as_ref(), &leg.code, leg.seat_mask);
+                cache.insert(key, fare);
+                fares.insert(key, lowest);
+            }
+        }
+        self.fare_cache = cache;
+        self.od_fares = fares;
     }
 
     fn select_train(&mut self, index: i64) {
@@ -2782,6 +2841,7 @@ impl LltApp {
             }
             return;
         }
+        self.ensure_od_fares();
         let routes = self.od_routes();
         if self.od_truncated {
             // 与表格上方那句同一口径：截断发生在 `lltdb` 里，开场就交代一声。
@@ -2812,8 +2872,12 @@ impl LltApp {
     /// 不会洗牌。直达与中转混在一起交给 [`route::cards_ui`]：那里按窗口筛，
     /// 直达一条不删，中转只留同一发车档内不受支配的（见 `route::pareto_transfers`）。
     fn od_routes(&self) -> Vec<route::Route> {
-        let mut routes = route::from_od_results(&self.od_results);
-        routes.extend(self.od_transfers.iter().map(route::Route::from_plan));
+        let mut routes = route::from_od_results(&self.od_results, &self.od_fares);
+        routes.extend(
+            self.od_transfers
+                .iter()
+                .map(|plan| route::Route::from_plan(plan, &self.od_fares)),
+        );
         routes
     }
 
@@ -9523,6 +9587,16 @@ fn od_fare(db: &Db, cache: &mut FareCache, hit: &OdResult) -> Option<Fare> {
             .flatten()
         })
         .clone()
+}
+
+/// 本地「最低价」：硬座 / 软座里便宜的，且这一趟真有那个席别。
+///
+/// 结果表的「票价」列（`FareView::lowest`）就是这个口径。路线卡片逐帧画、
+/// 那一层不能查库，所以在查询时先算成数字缓存起来——两处必须用同一个函数，
+/// 否则同一趟车会在表格和卡片上显示两个价。
+fn lowest_local_fare(fare: Option<&Fare>, code: &str, seat_mask: i64) -> Option<i64> {
+    FareView::from_parts(fare, None, SeatMask::for_train(code, seat_mask))
+        .and_then(|view| view.lowest())
 }
 
 /// 一趟车的席别掩码（`xw.dat` 的 `seatMask`，即 App 里的 `i14`）。
