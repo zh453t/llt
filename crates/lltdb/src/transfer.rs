@@ -38,7 +38,8 @@
 //!    第 k 段的下车站必须落在 `near[max_legs - k]` 里；跨站换乘时同城车站算进来；
 //! 3. 每个（车站，已乘段数）最多留 3 个最早到达的标签，
 //!    同一个车站重复到达且不更早的直接丢掉；回到已经过的车站、回到出发站的直接丢掉；
-//! 4. 到终点的标签即为方案，最后按首段发车时间排序，再按首段去重、截断。
+//! 4. 到终点的标签即为方案，最后按首段发车时间排序，按「车次串 + 起终点 + 发到时刻」
+//!    去重（同一对车换个中转站只留一条），再按首段收一遍、截断。
 //!
 //! 只有各段都**开行**的组合才会返回：中转方案是「真能坐」的行程，中途停开的
 //! 组合拼不成行程（直达查询里的「未开行」分组是时刻表视图，不适用于这里）。
@@ -131,6 +132,13 @@ pub struct TransferQuery {
     pub allow_same_train: bool,
     /// 最多返回几套方案。
     pub limit: usize,
+    /// 同一趟行程只留一条：上车站、下车站、发车与到达时刻、坐的车次串都相同，
+    /// 只是换了中转站（`Z135` 换 `Z105` 在宝鸡 / 甘谷 / 哈密都成立）时留一条。
+    ///
+    /// 一次换乘里这种重复能占三到六成（本机实测：京沪 35%、京西 37%、
+    /// 穗乌 61%、蓉齐 40%）；它们只是在哪儿等车不一样，不算「被截断」。
+    /// 留哪条：少跨站 → 最短换乘更从容 → 车次与站序定序。
+    pub dedupe_train_sets: bool,
     /// 同一条首段（车次 + 上车站）最多留几套；`0` 表示不限。
     ///
     /// 默认 3：同一趟车往后能接的车往往有十几趟，不限制的话列表会被
@@ -156,6 +164,7 @@ impl TransferQuery {
             allow_same_train: false,
             limit: 20,
             max_per_first_leg: 3,
+            dedupe_train_sets: true,
         }
     }
 }
@@ -595,6 +604,18 @@ struct Search<'a> {
     results: Vec<u32>,
 }
 
+/// 去重时的候选：一条结果的车次串签名与比较用的成本。
+struct DedupeCandidate {
+    /// 结果标签号。
+    id: u32,
+    /// 起点站、终点站、段数、各段车次。
+    signature: Vec<u32>,
+    /// 跨站换乘次数。
+    cross: usize,
+    /// 最短换乘等待。
+    min_wait: i64,
+}
+
 /// 搜索过程中的一条「已经到达某站」的状态。
 #[derive(Clone, Copy)]
 struct Label {
@@ -747,6 +768,10 @@ impl<'a> Search<'a> {
                 .then_with(|| left.legs.cmp(&right.legs))
         });
 
+        if self.query.dedupe_train_sets {
+            ids = self.collapse_train_sets(ids);
+        }
+
         let cap = self.query.max_per_first_leg;
         let mut per_first: HashMap<(u32, u16), usize> = HashMap::new();
         let mut kept = Vec::new();
@@ -781,6 +806,90 @@ impl<'a> Search<'a> {
             label = self.arena[label.parent as usize];
         }
         (label.train, label.board)
+    }
+
+    /// 同一趟行程只留一条：留哪条见 [`Search::prefer_candidate`]。
+    ///
+    /// 只比 (发车, 到达, 段数) 都相同的记录：排序后它们挨在一起，扫一遍就能分组，
+    /// 不用给每条结果算散列。
+    fn collapse_train_sets(&self, ids: Vec<u32>) -> Vec<u32> {
+        let mut out: Vec<u32> = Vec::with_capacity(ids.len());
+        let mut index = 0;
+        while index < ids.len() {
+            let head = self.arena[ids[index] as usize];
+            let mut end = index + 1;
+            while end < ids.len() {
+                let other = self.arena[ids[end] as usize];
+                if other.start_abs != head.start_abs
+                    || other.arr_abs != head.arr_abs
+                    || other.legs != head.legs
+                {
+                    break;
+                }
+                end += 1;
+            }
+            let mut groups: Vec<DedupeCandidate> = Vec::new();
+            for &id in &ids[index..end] {
+                let candidate = self.dedupe_candidate(id);
+                match groups
+                    .iter_mut()
+                    .find(|other| other.signature == candidate.signature)
+                {
+                    Some(best) => {
+                        let replace = self.prefer_candidate(&candidate, best);
+                        if replace {
+                            *best = candidate;
+                        }
+                    }
+                    None => groups.push(candidate),
+                }
+            }
+            out.extend(groups.iter().map(|candidate| candidate.id));
+            index = end;
+        }
+        out
+    }
+
+    /// 一条结果去重用的签名与成本（一次链走法算完）。
+    fn dedupe_candidate(&self, id: u32) -> DedupeCandidate {
+        let chain = self.chain_of(id);
+        let first = *chain.first().expect("标签链非空");
+        let last = *chain.last().expect("标签链非空");
+        // 起点、终点、段数、车次串：四项都相同就是同一趟行程，只是换乘站不同。
+        let mut signature = Vec::with_capacity(chain.len() + 3);
+        signature.push(self.board_station(&first));
+        signature.push(self.alight_station(&last));
+        signature.push(chain.len() as u32);
+        signature.extend(chain.iter().map(|label| label.train));
+        let (cross, min_wait) = self.transfer_cost(&chain);
+        DedupeCandidate {
+            id,
+            signature,
+            cross,
+            min_wait,
+        }
+    }
+
+    /// 同一趟行程里留哪条：少跨站 → 最短换乘更从容 → 车次与站序定序。
+    ///
+    /// 两条只是换乘站不同（车的坐法、到发时刻都一样），所以先比换乘方便程度；
+    /// 最后一步是为了同一输入总是给出同一条。
+    fn prefer_candidate(&self, candidate: &DedupeCandidate, best: &DedupeCandidate) -> bool {
+        if candidate.cross != best.cross {
+            return candidate.cross < best.cross;
+        }
+        if candidate.min_wait != best.min_wait {
+            return candidate.min_wait > best.min_wait;
+        }
+        self.leg_keys(candidate.id) < self.leg_keys(best.id)
+    }
+
+    /// 一条结果的 (车次, 上车站序, 下车站序) 序列，只用来定序。
+    fn leg_keys(&self, id: u32) -> Vec<(u32, u16, u16)> {
+        self.chain_of(id)
+            .iter()
+            .map(|label| (label.train, label.board, label.alight))
+            .collect()
     }
 
     /// 第 `leg` 段允许的下车站集合。
@@ -1112,8 +1221,8 @@ impl<'a> Search<'a> {
             .unwrap_or(self.query.date)
     }
 
-    /// 把一条结果标签还原成方案。
-    fn build_plan(&self, id: u32) -> TransferPlan {
+    /// 一条结果标签的完整链条，首段在前。
+    fn chain_of(&self, id: u32) -> Vec<Label> {
         let mut chain = Vec::new();
         let mut current = Some(id);
         while let Some(label_id) = current {
@@ -1122,6 +1231,38 @@ impl<'a> Search<'a> {
             current = (label.parent != u32::MAX).then_some(label.parent);
         }
         chain.reverse();
+        chain
+    }
+
+    /// 某一段的上车站内部下标。
+    fn board_station(&self, label: &Label) -> u32 {
+        self.graph.stops[label.train as usize][label.board as usize].station
+    }
+
+    /// 某一段的下车站内部下标。
+    fn alight_station(&self, label: &Label) -> u32 {
+        self.graph.stops[label.train as usize][label.alight as usize].station
+    }
+
+    /// 一条链条的 (跨站换乘次数, 最短换乘等待)。
+    fn transfer_cost(&self, chain: &[Label]) -> (usize, i64) {
+        let mut cross = 0;
+        let mut shortest = i64::MAX;
+        for pair in chain.windows(2) {
+            let (arrive, board) = (&pair[0], &pair[1]);
+            if self.alight_station(arrive) != self.board_station(board) {
+                cross += 1;
+            }
+            shortest = shortest.min(board.dep_abs - arrive.arr_abs);
+        }
+        // 直达没有换乘，最短等待按 0 算。
+        let shortest = if shortest == i64::MAX { 0 } else { shortest };
+        (cross, shortest)
+    }
+
+    /// 把一条结果标签还原成方案。
+    fn build_plan(&self, id: u32) -> TransferPlan {
+        let chain = self.chain_of(id);
 
         let mut legs = Vec::with_capacity(chain.len());
         for label in &chain {
@@ -1747,6 +1888,158 @@ mod tests {
             1
         );
         assert!(truncated);
+    }
+
+    /// 同一对车换个中转站只算一条：车的坐法、到发时刻都一样，差异只在哪儿等车。
+    #[test]
+    fn same_trains_one_route() {
+        // G1 沿 甲→乙→丙→丁 跑，G2 沿 乙→丙→丁 跑：
+        // 在 乙 换或在 丙 换，坐的都是这两趟车，都是 06:00 发、13:00 到。
+        let fixture = build(&[
+            spec(
+                "G1",
+                &[
+                    ("甲", 360, 360),
+                    ("乙", 480, 480),
+                    ("丙", 600, 600),
+                    ("丁", 720, 720),
+                ],
+            ),
+            spec(
+                "G2",
+                &[("乙", 500, 500), ("丙", 620, 620), ("丁", 780, 780)],
+            ),
+        ]);
+        let mut query = TransferQuery::new(&[], &[], date());
+        query.max_per_first_leg = 0;
+        query.limit = 10;
+        let transfers =
+            |plans: &Vec<TransferPlan>| plans.iter().filter(|plan| plan.transfers() == 1).count();
+        let plans = fixture.search(&["甲"], &["丁"], query.clone());
+        assert_eq!(transfers(&plans), 1, "同一对车的两种换乘站只留一条");
+        // 同分时按站序定序：留 乙 那次（G1 的下车站序更靠前）。
+        let plan = plans
+            .iter()
+            .find(|plan| plan.transfers() == 1)
+            .expect("应当有一条换乘");
+        assert_eq!(plan.points[0].arrive_station, "乙");
+        assert_eq!(plan.arrive_abs, 780);
+
+        query.dedupe_train_sets = false;
+        let plans = fixture.search(&["甲"], &["丁"], query);
+        assert_eq!(transfers(&plans), 2, "关掉去重后两种换乘站都在");
+    }
+
+    /// 同一对车、同样到发时，留哪条：最短换乘更从容的优先。
+    #[test]
+    fn longer_shortest_wait_wins_the_duplicate() {
+        let fixture = build(&[
+            spec(
+                "G1",
+                &[
+                    ("甲", 360, 360),
+                    ("乙", 480, 480),
+                    ("丙", 600, 600),
+                    ("丁", 720, 720),
+                ],
+            ),
+            // 乙 只等 15 分，丙 等 80 分：留 丙 那条。
+            spec(
+                "G2",
+                &[("乙", 495, 495), ("丙", 680, 680), ("丁", 780, 780)],
+            ),
+        ]);
+        let mut query = TransferQuery::new(&[], &[], date());
+        query.max_per_first_leg = 0;
+        let plans = fixture.search(&["甲"], &["丁"], query);
+        let plan = plans
+            .iter()
+            .find(|plan| plan.transfers() == 1)
+            .expect("应当有一条换乘");
+        assert_eq!(plan.points[0].arrive_station, "丙");
+        assert_eq!(plan.points[0].wait_min, 80);
+    }
+
+    /// 跨站换乘吃亏：同站换乘即使等得短也优先。
+    #[test]
+    fn same_station_transfer_beats_cross_station() {
+        // G1 一趟车先停 乙 再停 乙东，G2 也停这两个站：几种换乘坐的都是同一对车。
+        let fixture = build(&[
+            spec(
+                "G1",
+                &[("甲", 360, 360), ("乙", 480, 480), ("乙东", 500, 500)],
+            ),
+            spec(
+                "G2",
+                &[("乙", 495, 495), ("乙东", 560, 560), ("丁", 700, 700)],
+            ),
+        ]);
+        let mut cross = vec![Vec::new(); fixture.graph.stations.len()];
+        let east = fixture.graph.slot(fixture.at("乙东")).unwrap() as usize;
+        let west = fixture.graph.slot(fixture.at("乙")).unwrap() as usize;
+        cross[west] = vec![east as u32];
+        cross[east] = vec![west as u32];
+
+        let mut query = TransferQuery::new(&[], &[], date());
+        query.limit = 10;
+        // 等待上限压到 10 小时：隔天才接上的那套不掺进来。
+        query.max_wait = Some(600);
+        let (plans, _) = {
+            query.from_indices = vec![fixture.at("甲")];
+            query.to_indices = vec![fixture.at("丁")];
+            search(&fixture.graph, &fixture.rules, &query, cross)
+        };
+        assert_eq!(plans.len(), 1, "同一对车只留一条");
+        assert!(plans[0].points[0].same_station, "同站换乘优先于跨站");
+    }
+
+    /// 车次不同就不能合并：到发时刻一样也各算各的。
+    #[test]
+    fn different_trains_are_not_collapsed() {
+        let fixture = build(&[
+            spec("G1", &[("甲", 360, 360), ("乙", 480, 480)]),
+            spec("G2", &[("乙", 500, 500), ("丁", 700, 700)]),
+            spec("G3", &[("乙", 500, 500), ("丁", 700, 700)]),
+        ]);
+        let mut query = TransferQuery::new(&[], &[], date());
+        query.limit = 10;
+        let (plans, truncated) = {
+            query.from_indices = vec![fixture.at("甲")];
+            query.to_indices = vec![fixture.at("丁")];
+            search(&fixture.graph, &fixture.rules, &query, Vec::new())
+        };
+        assert_eq!(plans.len(), 2, "两趟不同的接续车各算一条");
+        assert!(!truncated);
+    }
+
+    /// 去重不算「被截断」：留下的就是用户要的那几条，没有别的方案被藏起来。
+    #[test]
+    fn dedupe_does_not_report_truncation() {
+        let fixture = build(&[
+            spec(
+                "G1",
+                &[
+                    ("甲", 360, 360),
+                    ("乙", 480, 480),
+                    ("丙", 600, 600),
+                    ("丁", 720, 720),
+                ],
+            ),
+            spec(
+                "G2",
+                &[("乙", 500, 500), ("丙", 620, 620), ("丁", 780, 780)],
+            ),
+        ]);
+        let mut query = TransferQuery::new(&[], &[], date());
+        query.limit = 10;
+        query.max_per_first_leg = 0;
+        let (plans, truncated) = {
+            query.from_indices = vec![fixture.at("甲")];
+            query.to_indices = vec![fixture.at("丁")];
+            search(&fixture.graph, &fixture.rules, &query, Vec::new())
+        };
+        assert_eq!(plans.iter().filter(|plan| plan.transfers() == 1).count(), 1);
+        assert!(!truncated, "去重掉的只是同一趟行程的另一种换乘站");
     }
 
     /// 绕回去再出发的路径不算方案：同一个车站不能在中途出现两次。
