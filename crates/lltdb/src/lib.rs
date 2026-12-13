@@ -22,6 +22,7 @@ pub mod date;
 pub mod extras;
 pub mod fare;
 pub mod path;
+pub mod transfer;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -285,6 +286,8 @@ pub struct Db {
     /// 站站 / 车站 / 车次查询的每一行都要判「当日开行」，逐行查库太浪费；
     /// 第一次用到时整表读进内存，之后只算不查。
     rules: OnceLock<HashMap<i64, (i64, i64)>>,
+    /// 中转换乘用的全库停站图：第一次转移查询时构建，之后复用（见 [`transfer`]）。
+    ride_graph: OnceLock<transfer::RideGraph>,
 }
 
 impl Db {
@@ -317,6 +320,7 @@ impl Db {
         Ok(Self {
             conn,
             rules: OnceLock::new(),
+            ride_graph: OnceLock::new(),
         })
     }
 
