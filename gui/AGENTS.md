@@ -318,8 +318,10 @@
   不会滚到选中项。第三方时间选择器也不用（`egui_timepicker` 钉在 egui 0.33 + chrono；
   `alumina-datetime` 虽是 egui 0.38 + jiff，但为一个控件多引一个新 crate 不划算）。
   展开的经停站是点开时查一次 `Db::train_detail` 存进 `RouteState`，不要每帧查库；
-  那张 `Grid` 要显式 `min_row_height(小字行高 + GAP_XS)`——`Grid` 行高下限默认取
-  `interact_size.y`，触摸屏上是 44 点，一排经停站能吃半屏；
+  展开后**只画站名**（`ui.horizontal_wrapped` + `·` 分隔，字号 `FONT_BODY` 比小字大一号），
+  不画到发时刻、不画表头、不作为表格——那两列时刻在卡片自己的上下车行里已经有了，
+  一列一列排下来只会把卡片拉长。站名那一颗 `Label` 要 `wrap_mode(Extend)`：egui 的换行
+  能在汉字中间断，不加就会把末一个站拆成「昆山 / 南」两行；
   空状态与「出发 / 到达」筛选 chips 也只属于表格那一半，别让路线跟着判 `od_results`。
 - **卡片上的车次是链接**（`link_cell` + `cards_ui` 返回 `train_index`，`od_route_ui` 交给
   `select_train`，与点结果表同一落点）。`link_cell` 借「下一个自动 id」放宽命中区，调用点

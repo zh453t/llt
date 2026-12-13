@@ -1007,7 +1007,7 @@ fn leg_ui(
     );
 }
 
-/// 展开后的经停站：这一段上车站与下车站之间的那几站。
+/// 展开后的经停站：这一段上车站与下车站之间的那几站，只列站名。
 ///
 /// 点开才查库（`Db::train_detail`），查到的停站缓存在 [`RouteState`] 里，
 /// 展开期间每帧只是照着画，不再碰数据库。
@@ -1026,42 +1026,28 @@ fn stops_ui(ui: &mut Ui, leg: &Leg, state: &mut RouteState, db: Option<&Db>) {
         ui.label(meta("这一段中间没有经停站").weak());
         return;
     }
-    // 行高按「一行小字 + 一档间距」算：`Grid` 默认拿 `interact_size.y` 当行高下限，
-    // 触摸屏上那就是 44 点，一排经停站能吃掉半屏。经停站是只读小字，用小字的行高再加
-    // 一点余量，行与行之间才不糊成一片。
-    let text_height = ui
-        .ctx()
-        .fonts_mut(|fonts| fonts.row_height(&egui::FontId::proportional(theme::FONT_META)));
-    let row_height = text_height + theme::GAP_XS;
-    egui::Grid::new(("od_route_stops", &key))
-        .num_columns(3)
-        .spacing([theme::GAP_M, theme::GAP_XS / 2.0])
-        .min_row_height(row_height)
-        .show(ui, |ui| {
-            // 两列时刻不写标题就分不清哪列是到、哪列是发。
-            for head in ["站名", "到达", "出发"] {
+    // 只列站名：到发时刻这一段自己的上下车行里已经写了，这里回答的是「中间还停哪几站」。
+    // 一行铺开、放不下自动换行，比一格一格的表格省纵向空间，也不会因为多出两列时刻
+    // 让人误以为这是一张数据表。站名用 [`theme::FONT_BODY`]，比原来的小字大一号：
+    // 它现在就是这里唯一的内容。
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+        for (index, stop) in stops.iter().enumerate() {
+            if index > 0 {
                 ui.label(
-                    bold(head)
-                        .size(theme::FONT_META)
+                    RichText::new("·")
+                        .size(theme::FONT_BODY)
                         .color(theme::meta_color(ui)),
                 );
             }
-            ui.end_row();
-            for stop in stops {
-                ui.label(meta(&stop.station));
-                ui.label(meta(if stop.arrive.is_empty() {
-                    "—".to_owned()
-                } else {
-                    stop.arrive.clone()
-                }));
-                ui.label(meta(if stop.depart.is_empty() {
-                    "—".to_owned()
-                } else {
-                    stop.depart.clone()
-                }));
-                ui.end_row();
-            }
-        });
+            // 站名不许内部折行：`horizontal_wrapped` 判放不下时才会把整站挪到下一行，
+            // 否则末一个站会被拆成「昆山 / 南」两半（egui 的换行能在汉字中间断）。
+            ui.add(
+                egui::Label::new(RichText::new(&stop.station).size(theme::FONT_BODY))
+                    .wrap_mode(egui::TextWrapMode::Extend),
+            );
+        }
+    });
 }
 
 /// 从库里取这一段之间的经停站。
