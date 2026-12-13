@@ -2729,10 +2729,8 @@ impl LltApp {
             ui.add_space(theme::GAP_XS);
             let sort_here = !self.bottom_bar();
             route::controls_ui(ui, &mut self.route_state, sort_here);
-            online_toggle(ui, &mut self.online_enabled, &mut self.online);
-            if self.online_enabled {
-                online_status(ui, &mut self.online);
-            }
+            // 在线开关不在这里：触摸屏的底栏（`od_bar`）已经有一份，再画一次就是
+            // 同一列里两个勾选框（表格视图也只有底栏那一个）。
             self.od_rail_stats(ui);
             return;
         }
@@ -2990,8 +2988,9 @@ impl LltApp {
         self.ensure_od_fares();
         let routes = self.od_routes();
         let date = self.dates.get(Tab::Od);
-        // 侧栏（桌面左栏 / 横屏控件列）已经画过这些控件时，结果列不再重复。
-        if !self.side_controls {
+        // 侧栏（桌面左栏 / 横屏控件列）已经画过这些控件时，结果列不再重复；
+        // 触摸屏的在线开关在底栏（`od_bar`），这里也不重复。
+        if !self.side_controls && !self.bottom_bar() {
             ui.horizontal_wrapped(|ui| {
                 online_toggle(ui, &mut self.online_enabled, &mut self.online);
                 if self.online_enabled {
