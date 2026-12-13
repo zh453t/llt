@@ -14,9 +14,13 @@
 //! ```
 //!
 //! 一条路线是若干段：直达一段，含中转两段以上。段与段之间画一行「换乘 x 分」
-//! （[`Leg::wait_min`] 挂在后一段上）。视图按 `Route::legs` 的长度画，不写死段数；
-//! 数据侧直达走 [`Route::direct`]（一个 `OdResult` 一段），中转走
-//! [`Route::from_plan`]（一段 `TransferLeg` 一段，段数跟着方案走）。
+//! （[`Leg::wait_min`] 挂在后一段上）。跨天的时刻在时间后面跟 `(+N)`，与时间同格式：
+//! 中转可能跨天，「哪天到」是行程的第一性问题，不该弱化成小字。基准是**本卡首段的
+//! 发车日**（[`day_offset`]），所以同一张卡里的 `(+1)`、`(+2)` 可比。
+//!
+//! 视图按 `Route::legs` 的长度画，不写死段数：数据侧直达走 [`Route::direct`]
+//! （一个 `OdResult` 一段），中转走 [`Route::from_plan`]（一段 `TransferLeg` 一段，
+//! 段数跟着方案走）。
 //!
 //! 列表顶上那行是这一页自己的条件：**「出发晚于」时间窗口**（默认取当前时刻，见
 //! [`RouteState::reset_window`]），排序在桌面跟着这一行、在触摸屏落在底栏（见 [`sort_ui`]）。
@@ -486,12 +490,14 @@ fn card_ui(
         return;
     };
     let total = route.total_min();
+    // 跨天是行程的第一性问题，标在到达时间后面、与时间同格式（`17:16 (+1)`）。
+    let base = first.depart_min;
+    let arrival = match day_offset(route.arrive_min(), base) {
+        Some(days) => format!("{} → {} (+{days})", first.depart, last.arrive),
+        None => format!("{} → {}", first.depart, last.arrive),
+    };
     ui.horizontal_wrapped(|ui| {
-        ui.label(bold(format!("{} → {}", first.depart, last.arrive)));
-        // 中转可能跨天：抬头也要标出来，不然「06:34 → 17:16」会被当成当天到。
-        if route.arrive_min() >= 24 * 60 {
-            ui.label(meta(format!("+{}天", route.arrive_min() / (24 * 60))).weak());
-        }
+        ui.label(bold(arrival));
         ui.label(meta(fmt_duration(total)).weak());
         if !route.running() {
             ui.label(meta("当日不开行").weak());
@@ -504,23 +510,38 @@ fn card_ui(
             ui.label(meta(format!("换乘 {}", fmt_duration(wait))).weak());
             ui.add_space(theme::GAP_XS);
         }
-        station_ui(ui, &leg.from_station, &leg.depart, leg.depart_min);
+        station_ui(ui, &leg.from_station, &leg.depart, leg.depart_min, base);
         leg_ui(ui, leg, state, db, opened);
-        station_ui(ui, &leg.to_station, &leg.arrive, leg.arrive_min);
+        station_ui(ui, &leg.to_station, &leg.arrive, leg.arrive_min, base);
     }
 }
 
-/// 上车站 / 下车站那一行：站名（粗体）+ 时刻（等宽）+ 跨天的 `+N天`。
+/// 跨天标记：这个时刻比 `base` 晚几天；当天返回 `None`。
 ///
-/// `minute` 是查询日 00:00 起的分钟，跨天（≥1440）才补一句，免得每条都挂个「+0天」。
-fn station_ui(ui: &mut Ui, station: &str, time: &str, minute: i64) {
+/// `base` 传**本卡首段的发车分钟**（就是查询日的钟点），标出来的是「比第一趟车
+/// 出发那天晚几天」。不能拿绝对分钟直接除：卡片里有好几段上车，除出来的是
+/// 「相对查询日第几天」，跟表格那边「相对本行上车日」的 `+N` 对不上。
+///
+/// 非基准日才标，所以一条路线里 `(+1)` 与 `(+2)` 读起来是同一个基准，跨段可比。
+/// 表格列窄，只写弱化的 `+N`（`app::time_cell`），口径是同一个。
+fn day_offset(minute: i64, base: i64) -> Option<i64> {
+    let days = minute.div_euclid(24 * 60) - base.div_euclid(24 * 60);
+    (days > 0).then_some(days)
+}
+
+/// 上车站 / 下车站那一行：站名（粗体）+ 时刻（等宽）+ 跨天的 `(+N)`。
+///
+/// `minute` 是查询日 00:00 起的分钟，`base` 是本卡首段的发车分钟；时间与标记
+/// 拼在同一个等宽 label 里，窄窗换行时不会与时刻拆开。
+fn station_ui(ui: &mut Ui, station: &str, time: &str, minute: i64, base: i64) {
+    let clock = match day_offset(minute, base) {
+        Some(days) => format!("{time} (+{days})"),
+        None => time.to_owned(),
+    };
     ui.horizontal(|ui| {
         ui.label(bold(station));
         ui.spacing_mut().item_spacing.x = theme::GAP_XS;
-        ui.label(theme::mono(time));
-        if minute >= 24 * 60 {
-            ui.label(meta(format!("+{}天", minute / (24 * 60))).weak());
-        }
+        ui.label(theme::mono(clock));
     });
 }
 
@@ -1084,6 +1105,18 @@ mod tests {
         let kept = pareto_transfers(vec![&quick, &slow]);
         assert_eq!(kept.len(), 1, "慢过两倍的整条去掉");
         assert_eq!(kept[0].arrive_min(), 660);
+    }
+
+    #[test]
+    fn day_offset_counts_days_after_the_first_departure() {
+        let six = 6 * 60;
+        assert_eq!(day_offset(17 * 60, six), None, "当天到不标");
+        assert_eq!(day_offset(24 * 60 + 17 * 60, six), Some(1), "次日到");
+        assert_eq!(day_offset(2 * 24 * 60 + 17 * 60, six), Some(2));
+        // 基准自己就在第 2 天（将来卡片跨日时）：相对基准算，不是拿绝对分钟直接除。
+        assert_eq!(day_offset(2 * 24 * 60 + 17 * 60, 24 * 60 + six), Some(1));
+        // 早于基准（不该出现）按当天处理，不吐负数。
+        assert_eq!(day_offset(60, six), None);
     }
 
     #[test]

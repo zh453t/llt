@@ -5102,6 +5102,11 @@ fn normalize_width(input: &str) -> String {
 /// `offset_days` 是相对该行基准日的天数，为 0 时不画后缀。基准日各表不同：
 /// 车站表是查询日期（即“本站第几天 - 1”），站站查询的到达是**上车日期**——
 /// 出发日期本来就等于查询日期，所以出发列不需要后缀，到达列才用“当天 / 次日到”。
+/// 表格里的一个时刻格子：等宽时间 + 跨天的 `+N`。
+///
+/// `offset_days` 是「比本表的基准日晚几天」，基准各表不同（站站是上车日、车站是查询日），
+/// 由调用方算好；口径和路线卡片的 `(+N)` 是同一条（非基准日才标），只是列窄所以弱化、
+/// 也不写括号（见 `route::day_offset`）。
 fn time_cell(ui: &mut Ui, time: &str, offset_days: i64) {
     ui.spacing_mut().item_spacing.x = 2.0;
     ui.label(RichText::new(time).monospace());

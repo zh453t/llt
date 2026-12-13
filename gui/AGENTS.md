@@ -258,7 +258,10 @@
   `Route.legs` 是 `Vec<Leg>`，视图按长度画、不写死段数：数据侧直达走 `Route::direct`
   （一个 `OdResult` 一段），中转走 `Route::from_plan`（一套 `lltdb::TransferPlan` 一段一段搬，
   换乘等待挂在后一段的 `wait_min` 上）。`LltApp::od_routes` 把两边拼在一起交给
-  `cards_ui`；抬头跨天会补「+N天」。
+  `cards_ui`。**跨天的时刻在时间后面跟 `(+N)`、与时间同格式**（`17:16 (+1)`），
+  抬头与站行都标，基准是本卡首段发车日（`route::day_offset`；别拿绝对分钟直接除——
+  卡片里有多段上车，除出来会和表格「相对本行上车日」的口径对不上）。表格列窄，
+  仍用弱化的 `+N`（`app::time_cell`），口径同一条。
 - **中转候选按需查、只查一次**：`LltApp::refresh_od_transfers` 在切到路线视图时才跑
   `Db::transfer_search`（`max_transfers = OD_TRANSFER_STOPS`、`min_transfers = 1`、
   `depart_after = 0`、`limit = OD_TRANSFER_LIMIT`）。表格视图用不到它，第一次查询还要
