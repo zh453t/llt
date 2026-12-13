@@ -2827,8 +2827,9 @@ impl LltApp {
                         }
                     });
                 } else {
-                    // 出发、到达排进同一条可换行的流：宽屏一行铺得下就并排（两个筛选
-                    // 各占一行会平白多出一行的高度），窄屏自动换行，行数跟以前差不多。
+                    // 出发、到达**各占一行**：合成一条可换行的流时，两组会在窄栏里从
+                    // 同一行中间接上（「…清河 到达 全部…」），分组边界看不出来；
+                    // 各占一行只多一行高度，换来一眼能分清「这组在筛哪一头」。
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = theme::GAP_XS;
                         ui.spacing_mut().item_spacing.y = 3.0;
@@ -2839,7 +2840,10 @@ impl LltApp {
                             &from_available,
                             &mut self.od_filter_from,
                         );
-                        ui.add_space(theme::GAP_M);
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+                        ui.spacing_mut().item_spacing.y = 3.0;
                         Self::filter_chips(
                             ui,
                             "到达",
