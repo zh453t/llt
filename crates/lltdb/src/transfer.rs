@@ -222,6 +222,11 @@ pub struct TransferLeg {
     pub date_to: i64,
     /// `train_rules` 的行号；老数据没有这一列时是 `None`。
     pub rule_index: Option<i64>,
+    /// 席别掩码（`trains.seat_mask`）：判这一趟有没有某个席别，算参考价要用。
+    ///
+    /// 与站站结果行上的 `OdResult::seat_mask` 同源，调用方按同一套位判断，
+    /// 两处才不会对同一趟车给出不同的「最低价」。
+    pub seat_mask: i64,
 }
 
 impl TransferLeg {
@@ -361,6 +366,7 @@ struct TrainRow {
     date_from: i64,
     date_to: i64,
     rule_index: Option<i64>,
+    seat_mask: i64,
 }
 
 /// 一趟车的一个停站。
@@ -413,7 +419,7 @@ impl RideGraph {
         {
             let mut stmt = conn.prepare(
                 "SELECT train_index, train, type, first_station, last_station,
-                        date_from, date_to, rule_index
+                        date_from, date_to, rule_index, seat_mask
                  FROM trains ORDER BY train_index",
             )?;
             let mut rows = stmt.query([])?;
@@ -428,6 +434,7 @@ impl RideGraph {
                     date_from: int(row, 5)?,
                     date_to: int(row, 6)?,
                     rule_index: row.get(7)?,
+                    seat_mask: int(row, 8)?,
                 });
             }
         }
@@ -1304,6 +1311,7 @@ impl<'a> Search<'a> {
                 date_from: train.date_from,
                 date_to: train.date_to,
                 rule_index: train.rule_index,
+                seat_mask: train.seat_mask,
             });
         }
 
@@ -1483,6 +1491,7 @@ mod tests {
                 date_from: spec.from,
                 date_to: spec.to,
                 rule_index: spec.rule.map(|_| position as i64 + 1),
+                seat_mask: 48,
             });
             stops.push(row);
         }
@@ -2187,14 +2196,14 @@ mod tests {
                 "CREATE TABLE stations (station_index INTEGER PRIMARY KEY, station TEXT);
                  CREATE TABLE trains (train_index INTEGER PRIMARY KEY, train TEXT, type TEXT,
                      first_station TEXT, last_station TEXT, date_from INTEGER, date_to INTEGER,
-                     rule_index INTEGER);
+                     rule_index INTEGER, seat_mask INTEGER);
                  CREATE TABLE stops (train_index INTEGER, seq INTEGER, station_index INTEGER,
                      arrive_min INTEGER, depart_min INTEGER, km INTEGER, display_train TEXT);
                  CREATE TABLE train_rules (rule_index INTEGER PRIMARY KEY, period INTEGER, mask INTEGER);
                  INSERT INTO stations VALUES (1, '甲'), (2, '乙'), (3, '丙');
                  INSERT INTO trains VALUES (7, 'G7/G8', '高速动车', '甲', '丙',
-                     20270301, 20271231, 3),
-                    (8, 'G9', '动车', '乙', '丙', 20270301, 20271231, NULL);
+                     20270301, 20271231, 3, 48),
+                    (8, 'G9', '动车', '乙', '丙', 20270301, 20271231, NULL, 32);
                  INSERT INTO train_rules VALUES (3, 2, 1);
                  INSERT INTO stops VALUES (7, 1, 1, 360, 360, 0, ''),
                     (7, 2, 2, 480, 480, 100, 'G8'),
@@ -2221,6 +2230,9 @@ mod tests {
         assert_eq!(plans[0].legs[0].display_train, "G8");
         assert_eq!(plans[1].legs[0].display_train, "G9");
         assert_eq!(plans[1].legs[0].rule_index, None);
+        // 席别掩码跟着车次走，调用方算参考价时不用再查一趟库。
+        assert_eq!(plans[0].legs[0].seat_mask, 48);
+        assert_eq!(plans[1].legs[0].seat_mask, 32);
         assert_eq!(plans[0].legs[0].rule_index, Some(3));
         // 吉日之外的那天：G7 隔日开行，03-02 停开，只剩 G9。
         let mut query = query.clone();
