@@ -65,9 +65,9 @@
 ## 平台差异（Android）
 
 - 平台差异只有**一个入口**：`gui/src/lib.rs` 的 `Platform`（`insets` / `ime` / `pointer` /
-  `bars` / `dirs` / `files` / `control` / `font_dirs` / `gpu`）。桌面用 `Platform::desktop()`，
-  Android 在 `android/src/lib.rs` 里组装。以后再加平台能力（剪贴板、返回键）往这个结构体
-  加字段，不要往 `run_with` / `LltApp::new` 加参数。
+  `bars` / `system_theme` / `dirs` / `files` / `control` / `font_dirs` / `gpu`）。桌面用
+  `Platform::desktop()`，Android 在 `android/src/lib.rs` 里组装。以后再加平台能力
+  （剪贴板、返回键）往这个结构体加字段，不要往 `run_with` / `LltApp::new` 加参数。
 - **wgpu 后端只开一个**（`Platform::gpu = GpuPick::Probe(...)`，`render.backend` 可钉死，
   `WGPU_BACKEND` 优先）：wgpu 默认把 Vulkan / DX12 / GL 一起实例化，三个驱动的堆各占几十 MB，
   而界面只用其中一个（本机实测 365 MB → 264 MB，见 `docs/gui-config.md` §13）。
@@ -77,6 +77,8 @@
   **没有鼠标悬停**（悬停才出现的信息不能是唯一入口，现有悬停提示都是补充说明）。
   另外 **系统栏图标颜色**跟着主题走（`Platform::bars`，见 `sync_system_bars`）：
   浅色主题下不改就是白图标白底，状态栏的时间/信号全看不见。
+  **系统深浅色也自己读**（`Platform::system_theme`，`android/src/theme.rs`）：winit 的
+  Android 后端不报系统主题，不补这一格「跟随系统」就一直停在深色。
 - **不要用 `cfg(target_os = "android")` 在界面里分叉**；需要平台信息就走 `Platform`。
 - **尺寸随指针类型取值**：`theme::control_height()` / `list_row_height()` /
   `detail_row_height()` / `link_hot_pad()` / `scroll_bar_width()`。鼠标 30/28/26、

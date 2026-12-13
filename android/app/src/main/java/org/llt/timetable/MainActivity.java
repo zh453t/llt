@@ -3,6 +3,7 @@ package org.llt.timetable;
 import android.app.Activity;
 import android.app.NativeActivity;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
@@ -110,6 +111,25 @@ public final class MainActivity extends NativeActivity {
     protected void onResume() {
         super.onResume();
         applyLightSystemBars(lightSystemBars);
+    }
+
+    /**
+     * 系统切深浅色（含「跟随日出日落」自动切换）时通知 Rust。
+     *
+     * <p>清单里 {@code configChanges} 带了 {@code uiMode}，所以这里不会被重建，改由
+     * 这个回调报到 Rust（{@code android/src/theme.rs}）。必须报：winit 的 Android 后端
+     * 不提供系统主题，egui 那边只能靠我们自己告诉它（否则「跟随系统」会一直停在深色）。
+     */
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        nativeThemeChanged(isNight(newConfig));
+    }
+
+    /** {@code Configuration.uiMode} 里是不是「夜间」。 */
+    private static boolean isNight(Configuration config) {
+        return (config.uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                == Configuration.UI_MODE_NIGHT_YES;
     }
 
     /** 弹系统选择器挑一份备份，选中后拷进 {@code destDir}。 */
@@ -271,6 +291,9 @@ public final class MainActivity extends NativeActivity {
     private static native void nativeBackupCancelled();
 
     private static native void nativeBackupFailed(String message);
+
+    /** 系统深浅色变了（{@code dark=true} 表示系统切到了深色）。 */
+    private static native void nativeThemeChanged(boolean dark);
 
     /** 供 Rust 侧拿 Activity 自身的辅助：返回应用专属外部目录（没有则 null）。 */
     public String externalFilesPath() {

@@ -429,6 +429,11 @@ pub struct LltApp {
     inset_probe_at: Option<Instant>,
     /// 上一次报给平台的「系统栏图标是否要深色」（浅色主题）；`None` = 还没报过。
     bars_light: Option<bool>,
+    /// 上一次从平台读到的系统深浅色（Android 才用得上）；`None` = 还没读过。
+    ///
+    /// 只在平台提供了 [`crate::SystemTheme`] 时才填：桌面由 winit 每帧报进
+    /// `RawInput::system_theme`，这边不插手。
+    system_dark: Option<bool>,
     /// 上一次从界面状态里读出来的列宽（落盘快照用；`on_exit` 拿不到 `ctx`）。
     column_widths: config::ColumnWidths,
     /// 详情页的身份：每打开一次车次就加一。
@@ -459,6 +464,10 @@ impl LltApp {
         // 输入法上屏发生在别的线程：先把界面句柄交给它，它才催得动帧。
         if let Some(ime) = &platform.ime {
             ime.attach_context(&cc.egui_ctx);
+        }
+        // 系统切深浅色也一样：不催一帧，界面空闲时不会去问新的值。
+        if let Some(system_theme) = &platform.system_theme {
+            system_theme.attach_context(&cc.egui_ctx);
         }
 
         // 配置读取失败只降级，不阻断启动：返回默认值 + 一句提示。
@@ -578,6 +587,7 @@ impl LltApp {
             column_widths: settings.columns.widths.clone(),
             detail_gen: 0,
             bars_light: None,
+            system_dark: None,
             config_path,
             persisted: settings,
             dirty_since: None,
@@ -3903,6 +3913,8 @@ impl eframe::App for LltApp {
         self.resolve_detail_pending();
         self.sync_zoom(ui.ctx());
         self.persist(ui.ctx());
+        // 深浅色先定下来：`跟随系统` 时下面画的每一帧都要用它（见 `sync_system_theme`）。
+        self.sync_system_theme(ui.ctx());
         self.sync_system_bars(ui.ctx());
         if !self.window_fitted {
             self.window_fitted = true;
@@ -3936,6 +3948,34 @@ impl eframe::App for LltApp {
 }
 
 impl LltApp {
+    /// 「跟随系统」在 Android 上得自己问系统。
+    ///
+    /// egui 的深浅色由 `RawInput::system_theme` 决定，而 egui-winit 只在 winit 报得出
+    /// 系统主题时才填它；Android 的 winit 后端 `theme()` 恒为 `None`，于是「跟随系统」退到
+    /// egui 的 `fallback_theme`（默认深色）——系统明明是浅色，界面还是深色（真机实测）。
+    /// 平台给了 [`crate::SystemTheme`] 就把它的值写进 `fallback_theme`：`跟随系统` 时
+    /// egui 取这一份，选了浅/深色时不受影响。
+    ///
+    /// 平台侧缓存了值（系统切换时 `onConfigurationChanged` 报一次并催一帧），这里每帧问
+    /// 一次也只是查一个原子量，不过 JNI。
+    fn sync_system_theme(&mut self, ctx: &egui::Context) {
+        let Some(source) = &self.platform.system_theme else {
+            return;
+        };
+        // winit 已经报了系统主题（桌面）：以它为准，别用兜底值盖住。
+        if ctx.system_theme().is_some() {
+            return;
+        }
+        let Some(dark) = source.dark() else {
+            return;
+        };
+        if self.system_dark == Some(dark) {
+            return;
+        }
+        self.system_dark = Some(dark);
+        apply_system_dark(ctx, dark);
+    }
+
     /// 系统栏图标跟着界面深浅色走。
     ///
     /// 窗口是 edge-to-edge 的，状态栏/导航栏的图标画在界面上面：深色主题下系统默认的
@@ -4894,6 +4934,21 @@ fn query_field(
         select_all_text(ui.ctx(), id, text);
     }
     response
+}
+
+/// 「跟随系统」时 egui 拿不到系统主题（Android 的 winit 后端不报），用平台报的值填
+/// `fallback_theme`。
+///
+/// 只动兜底值，不动偏好：选了「浅色 / 深色」时 egui 根本不会查 `fallback_theme`。
+/// 单独抽出来是因为 `LltApp` 在测试里造不出来（要 `eframe::CreationContext`）。
+fn apply_system_dark(ctx: &egui::Context, dark: bool) {
+    ctx.options_mut(|options| {
+        options.fallback_theme = if dark {
+            egui::Theme::Dark
+        } else {
+            egui::Theme::Light
+        };
+    });
 }
 
 /// 选中某个查询框里的全部文字（下一次输入直接替换它们）。
@@ -10260,6 +10315,45 @@ mod swap_glyph_tests {
             );
             assert!(glyph >= 12.0, "{pointer:?}: 字形太小（{glyph}）");
         }
+    }
+}
+
+#[cfg(test)]
+mod system_theme_tests {
+    use super::*;
+
+    /// 系统是浅色时「跟随系统」必须真画成浅色。
+    ///
+    /// 回归：Android 的 winit 后端不报系统主题，egui 于是一直用 `fallback_theme`
+    /// （默认深色）——系统浅色也画成深色（真机实测）。平台报的值要能顶掉那个默认值。
+    #[test]
+    fn system_preference_follows_the_platform_report() {
+        let ctx = egui::Context::default();
+        ctx.set_theme(egui::ThemePreference::System);
+        apply_system_dark(&ctx, false);
+        assert_eq!(
+            ctx.theme(),
+            egui::Theme::Light,
+            "系统浅色时「跟随系统」应当画浅色"
+        );
+        apply_system_dark(&ctx, true);
+        assert_eq!(
+            ctx.theme(),
+            egui::Theme::Dark,
+            "系统切到深色后「跟随系统」应当跟着变"
+        );
+    }
+
+    /// 明确选了浅色 / 深色时，平台报的系统主题不该插一脚。
+    #[test]
+    fn explicit_choice_ignores_the_platform_report() {
+        let ctx = egui::Context::default();
+        ctx.set_theme(egui::ThemePreference::Dark);
+        apply_system_dark(&ctx, false);
+        assert_eq!(ctx.theme(), egui::Theme::Dark, "选了深色就画深色");
+        ctx.set_theme(egui::ThemePreference::Light);
+        apply_system_dark(&ctx, true);
+        assert_eq!(ctx.theme(), egui::Theme::Light, "选了浅色就画浅色");
     }
 }
 

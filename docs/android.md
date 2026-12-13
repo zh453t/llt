@@ -115,6 +115,17 @@ APPEARANCE_LIGHT_NAVIGATION_BARS)`，更老的系统退回 decorView 的
 UI 遮住的屏幕区域」，只包含状态栏/导航栏/刘海；我们这里还要把软键盘高度算进去，
 而且并不回填 `RawInput`，套一层只会让语义变模糊。
 
+**「跟随系统」的深浅色要自己读**：egui 的深浅色由 `RawInput::system_theme` 决定，而这个值
+由 `egui-winit` 从 winit 的 `Window::theme()` 取——**winit 的 Android 后端恒返回 `None`**
+（0.30 里还是空实现）。于是「跟随系统」退到 egui 的 `fallback_theme`（默认深色）：系统
+明明是浅色，界面还是深色（真机实测）。所以 `android/src/theme.rs` 自己读
+`resources.getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK`，通过
+`Platform::system_theme`（`SystemTheme`）交给界面，界面写进 `fallback_theme`
+（`sync_system_theme`）。系统切深浅色时 `MainActivity.onConfigurationChanged` 调
+`nativeThemeChanged(boolean)`：值存进原子量（界面每帧只查一个原子量，不过 JNI）并催一帧；
+启动时先读一次，所以第一帧就是对的，不会先闪一帧深色。选了「浅色 / 深色」时 egui 不看
+`fallback_theme`，平台报的值不会插一脚。
+
 ### 2.4 中文字体
 
 Android 没有 fontconfig，系统字体都在 `/system/fonts`（中文是 `NotoSansCJK-Regular.ttc`）。

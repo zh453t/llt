@@ -10,6 +10,7 @@ mod bars;
 mod control;
 mod files;
 mod ime;
+mod theme;
 
 use std::fs;
 use std::io;
@@ -90,6 +91,8 @@ fn android_main(app: AndroidApp) {
     let ime = ime::attach(&app);
     // 系统栏图标颜色：浅色主题下状态栏/导航栏要换成深色图标（见 `bars.rs`）。
     let bars = bars::attach(&app);
+    // 系统深浅色：winit 的 Android 后端不报系统主题，自己读一次（见 `theme.rs`）。
+    let system_theme = theme::attach(&app);
     // 文件选择器：导入/导出备份要弹系统的 SAF（见 `files.rs` 与 MainActivity）。
     let picker = files::attach(&app);
 
@@ -106,6 +109,7 @@ fn android_main(app: AndroidApp) {
         files: picker.map(|picker| picker as std::sync::Arc<dyn llt_gui::files::FilePicker>),
         control: Some(control::attach(&app)),
         bars: Some(bars),
+        system_theme: Some(system_theme),
         font_dirs: font_dir.into_iter().collect(),
         // 后端交给 wgpu：设备上能有什么（Vulkan / GLES / SwiftShader）由系统决定，
         // 多做一次探测只会多花启动时间。

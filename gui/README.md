@@ -332,6 +332,11 @@ GUI 读 `trains`、`stops`、`stations` 三张主表；交路 / 车型 / 餐车 
   部分后端的默认值偏高（模拟器的 SwiftShader Vulkan 只给 16 KiB 的 uniform buffer）。
 - 系统栏缩进（状态栏 / 导航栏 / 软键盘 / 刘海）由 `ScreenInsets` 描述，桌面恒为 0；
   Android 传回调，界面最多每 150 ms 问一次，根 `Ui` 的矩形随之缩进。
+- 「跟随系统」的深浅色：桌面由 `egui-winit` 从 winit 的 `Window::theme()` 报进
+  `RawInput::system_theme`；**Android 的 winit 后端不报**（恒为 `None`），所以要平台自己
+  读 `Configuration.uiMode`（`Platform::system_theme`，`android/src/theme.rs`），
+  界面把它写进 egui 的 `fallback_theme`。不补这一格，「跟随系统」就永远停在 egui 默认的
+  深色上（真机实测）。
 - 「数据」页（`gui/src/data.rs`）在两端共用：检查更新、下载重建、备份导入导出。
   耗时动作在后台线程里跑，结果用 channel 回传；Android 的导入导出由
   `files::FilePicker` 转给系统的文件选择器，桌面直接读写可执行文件旁的目录。
@@ -352,8 +357,9 @@ GUI 读 `trains`、`stops`、`stations` 三张主表；交路 / 车型 / 餐车 
   真正加粗靠这个独立字族。eframe 的 `system_fonts` 只剩**最后兜底**的作用（Android 上没它）。
   字体文件是**只读映射**（`memmap2`）而不是整份读进堆：实测映射 16.9 MB 的雅黑 Bold
   只让进程的文件映射多 ≈0.1 MB（只有真正读过的页驻留，且可回收）。
-- 平台差异只有一个入口：`Platform { insets, ime, pointer, bars, … }`（`src/lib.rs`）。
-  桌面与 Android 走同一套界面，差别只在安全区、输入法通道、指针类型与系统栏图标颜色上。
+- 平台差异只有一个入口：`Platform { insets, ime, pointer, bars, system_theme, … }`（`src/lib.rs`）。
+  桌面与 Android 走同一套界面，差别只在安全区、输入法通道、指针类型、系统栏图标颜色与
+  系统深浅色上。
 - 触摸屏上列车详情是**整页**（替换列表，标题栏右侧是「返回」），桌面窄窗仍是底部面板；
   触摸屏还关掉 `selectable_labels`，否则 `Label` 的 click sense 会吃掉「点行打开详情」。
   整页从标题栏往下只有一个两向滚动块（`detail_page_scroll`）：纵向滚整页（手指按在

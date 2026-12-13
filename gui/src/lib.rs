@@ -188,11 +188,34 @@ pub trait SystemBars: Send + Sync {
     fn set_light(&self, light: bool);
 }
 
+/// 系统当前是不是深色（Android 的 `Configuration.uiMode`）。
+///
+/// 桌面不用它：egui-winit 把 winit 报的 `Window::theme()` 填进 `RawInput::system_theme`，
+/// egui 自己就跟着系统走。Android 的 winit 后端 `theme()` 恒为 `None`（0.30 里还是空
+/// 实现），「跟随系统」于是退到 egui 的 `fallback_theme`（默认深色）——系统明明是浅色，
+/// 界面还是深色（真机实测）。Android 侧自己读一次，界面拿它当系统主题（见
+/// `app::LltApp::sync_system_theme`）。
+///
+/// 值由平台侧缓存（系统切换深浅色时 `onConfigurationChanged` 会报一次），界面每帧问
+/// 一次也只是查一个原子量，不过 JNI。桌面传 `None`。
+pub trait SystemTheme: Send + Sync {
+    /// 系统当前是不是深色；读不到时 `None`（界面保持原来的兜底）。
+    fn dark(&self) -> Option<bool>;
+
+    /// 把界面句柄交给平台侧。
+    ///
+    /// 系统切深浅色不会经过 egui：平台侧拿到句柄后要催一帧，界面才会去问新的值。
+    /// 默认空实现——桌面的系统主题由 winit 每帧自己报，没有这条通道。
+    fn attach_context(&self, ctx: &egui::Context) {
+        let _ = ctx;
+    }
+}
+
 /// 平台差异的唯一入口：界面只认这个结构体，不再各自传参。
 ///
 /// 桌面与 Android 的差别全在这里：系统栏缩进、系统输入法、指针类型、数据目录、
-/// 文件选择器、系统栏图标颜色、返回键。以后再加平台能力（剪贴板等）加字段即可，
-/// `run_with` 与 `LltApp::new` 不必再改签名。
+/// 文件选择器、系统栏图标颜色、系统深浅色、返回键。以后再加平台能力（剪贴板等）加字段
+/// 即可，`run_with` 与 `LltApp::new` 不必再改签名。
 pub struct Platform {
     /// 系统栏（状态栏 / 导航栏 / 刘海 / 软键盘）占的像素；桌面恒为 0。
     pub insets: Insets,
@@ -208,6 +231,8 @@ pub struct Platform {
     pub control: Option<Arc<dyn AppControl>>,
     /// 系统栏图标颜色；桌面是 `None`（没有状态栏）。
     pub bars: Option<Arc<dyn SystemBars>>,
+    /// 系统深浅色；桌面是 `None`（winit 每帧把系统主题填进 `RawInput`）。
+    pub system_theme: Option<Arc<dyn SystemTheme>>,
     /// 额外字体目录（Android 把内置的中文粗体解到应用目录，放这里；桌面为空）。
     pub font_dirs: Vec<PathBuf>,
     /// 启动时怎么挑渲染后端（桌面按候选顺序探测，Android 交给 wgpu）。
@@ -233,6 +258,7 @@ impl Platform {
             files: None,
             control: None,
             bars: None,
+            system_theme: None,
             font_dirs: Vec::new(),
             gpu: GpuPick::Probe(DESKTOP_GPU_CANDIDATES),
         }
