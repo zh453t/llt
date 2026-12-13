@@ -331,6 +331,9 @@ pub struct LltApp {
     ///
     /// 由 [`LltApp::body`] 每帧算一次，`od_ui` / `od_route_ui` 读它决定哪些控件归自己画。
     side_controls: bool,
+    /// 本帧画的是**桌面左栏**（不是横屏控件列）：左栏要竖着分区摆，横屏那边高度最紧，
+    /// 仍旧紧凑平铺。
+    rail_on: bool,
     /// 结果表按实际出发站/到达站筛选。
     od_filter_from: Option<String>,
     od_filter_to: Option<String>,
@@ -551,6 +554,7 @@ impl LltApp {
             online_enabled: settings.od.online,
             rail_collapsed: false,
             side_controls: false,
+            rail_on: false,
             od_filter_from: None,
             od_filter_to: None,
             od_filter_open: false,
@@ -1575,7 +1579,9 @@ impl LltApp {
                 self.theme_button(ui);
                 // 站站页的「路线 / 表格」切换：换的是这一页下半部分画什么，
                 // 不是另一个标签页；跟在深浅色按钮旁边，不另占一行高度。
-                self.od_view_switch(ui);
+                if !self.rail_on {
+                    self.od_view_switch(ui);
+                }
                 // 桌面竖屏左栏的开关。详情栏打开时左栏自动让位（两块侧栏一起会把
                 // 结果列挤没），那种情况下不画这颗按钮，免得点了没反应。
                 if width >= WIDE_MIN_WIDTH && self.tab != Tab::Data && !self.detail_open() {
@@ -2707,13 +2713,19 @@ impl LltApp {
             self.enter_or_open(ui.ctx(), Tab::Od);
         }
 
-        // 侧栏（桌面左栏 / 横屏控件列）：路线视图的筛选与统计也放这里，
-        // 结果列上方就只剩结果——横屏高度最紧，这一条尤其值。
-        if part == TabPart::Controls && self.od_view == OdView::Route {
+        // 桌面左栏：竖着分区摆（查询 / 视图 / 筛选 / 在线 / 统计），不再把每一件都平铺
+        // 在一行里。横屏控件列不走这里——那边高度最紧，仍旧紧凑平铺。
+        if part == TabPart::Controls && self.rail_on {
+            self.od_rail_sections(ui);
+            if self.od_view == OdView::Route {
+                self.od_rail_route_sections(ui);
+                return;
+            }
+        } else if part == TabPart::Controls && self.od_view == OdView::Route {
+            // 横屏控件列：路线筛选放这里，结果列就只剩结果。
             ui.add_space(theme::GAP_S);
             ui.separator();
             ui.add_space(theme::GAP_XS);
-            // 排序 chips：桌面放左栏；触摸在底栏（`action_bar`），这里不放。
             let sort_here = !self.bottom_bar();
             route::controls_ui(ui, &mut self.route_state, sort_here);
             online_toggle(ui, &mut self.online_enabled, &mut self.online);
@@ -2776,6 +2788,9 @@ impl LltApp {
         }
 
         if from_options.len() > 1 || to_options.len() > 1 {
+            if part == TabPart::Controls && self.rail_on {
+                rail_section(ui, "筛选");
+            }
             let had_filter = self.od_filter_from.is_some() || self.od_filter_to.is_some();
             // 触摸屏上两组 chips 合起来能铺四行（北京 → 天津 + 模糊就是 4 行 ≈ 屏高
             // 的六分之一），把结果表挤得只剩六七行；默认收成一行摘要，点摘要才展开
@@ -2851,12 +2866,56 @@ impl LltApp {
             });
         }
 
-        if part == TabPart::Controls {
+        if part == TabPart::Controls && self.rail_on {
+            rail_section(ui, "在线");
+            online_toggle(ui, &mut self.online_enabled, &mut self.online);
+            if self.online_enabled {
+                online_status(ui, &mut self.online);
+            }
+            rail_section(ui, "统计");
             self.od_rail_stats(ui);
         }
         if part == TabPart::Stacked {
             self.od_results_ui(ui);
         }
+    }
+
+    /// 桌面左栏的分区：视图切换、当前视图的筛选、在线查询、统计。
+    ///
+    /// 竖着排是为了「一件配置一个位置」：左栏高度富余，平铺成一行反而要横向找。
+    fn od_rail_sections(&mut self, ui: &mut Ui) {
+        rail_section(ui, "视图");
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+            for (view, label) in [(OdView::Table, "表格"), (OdView::Route, "路线")] {
+                if ui
+                    .selectable_label(self.od_view == view, meta(label))
+                    .on_hover_text(match view {
+                        OdView::Table => "直达车次表格",
+                        OdView::Route => "按同一个出发站 / 到达站给出走法（含中转）",
+                    })
+                    .clicked()
+                {
+                    self.od_view = view;
+                }
+            }
+        });
+    }
+
+    /// 路线视图在左栏里的下半段：筛选 → 在线 → 统计。
+    ///
+    /// 表格视图的「出发 / 到达」chips 与计数由它自己的路径画，所以只共用前两段。
+    fn od_rail_route_sections(&mut self, ui: &mut Ui) {
+        rail_section(ui, "筛选");
+        let sort_here = !self.bottom_bar();
+        route::controls_ui(ui, &mut self.route_state, sort_here);
+        rail_section(ui, "在线");
+        online_toggle(ui, &mut self.online_enabled, &mut self.online);
+        if self.online_enabled {
+            online_status(ui, &mut self.online);
+        }
+        rail_section(ui, "统计");
+        self.od_rail_stats(ui);
     }
 
     /// 左栏底部的统计：这一页现在有几条结果、折叠掉多少套中转、在线数据的状态。
@@ -2886,11 +2945,6 @@ impl LltApp {
                     ui.label(meta(format!("候选超过 {OD_RESULT_LIMIT} 趟")).weak());
                 }
             }
-        }
-        if self.online_enabled
-            && let Some(status) = self.online.status()
-        {
-            ui.label(meta(status).weak());
         }
     }
 
@@ -3245,10 +3299,13 @@ impl LltApp {
                     ui.add_space(theme::GAP_S);
                 }
                 counts_line(ui, note, running_count, row_count - running_count);
-                ui.add_space(theme::GAP_S);
-                online_toggle(ui, &mut self.online_enabled, &mut self.online);
-                ui.add_space(theme::GAP_XS);
-                online_status(ui, &mut self.online);
+                // 在线开关在左栏里（桌面左栏 / 横屏控件列），这里不重复。
+                if !self.side_controls {
+                    ui.add_space(theme::GAP_S);
+                    online_toggle(ui, &mut self.online_enabled, &mut self.online);
+                    ui.add_space(theme::GAP_XS);
+                    online_status(ui, &mut self.online);
+                }
             });
             ui.add_space(theme::GAP_XS);
         }
@@ -4269,6 +4326,15 @@ impl LltApp {
         // 手机上看整页详情时也不画头部：那一页自己有车次抬头和「返回」，
         // 上面再顶一条「页名 + 查询词」同样是白占一行（竖屏横屏都一样）。
         self.header_visible = !landscape && !touch_page;
+        // 桌面竖屏的左栏：宽够、不是设置页、详情栏没开、用户没收起。
+        // 判断放在 header 之前——左栏里放了「表格 / 路线」切换，顶栏那颗就不画了。
+        let rail = !landscape
+            && !touch_page
+            && !self.detail_open()
+            && self.tab != Tab::Data
+            && ui.available_width() >= WIDE_MIN_WIDTH
+            && !self.rail_collapsed;
+        self.rail_on = rail;
         if !landscape && !touch_page {
             egui::Panel::top("header")
                 .frame(theme::panel_frame(ui))
@@ -4389,14 +4455,7 @@ impl LltApp {
             return;
         }
 
-        // 桌面竖屏：左栏放查询条件 + 当前页筛选 + 统计，右栏是结果（与横屏三栏同构，
-        // 区别只在桌面顶栏已有标签页与版本，左栏不放入口、也不放主题）。
-        // 详情栏打开时收起左栏：两块侧栏一起会把结果列挤到看不清（横屏干脆不画详情栏）。
-        let rail = !touch_page
-            && !self.detail_open()
-            && self.tab != Tab::Data
-            && ui.available_width() >= WIDE_MIN_WIDTH
-            && !self.rail_collapsed;
+        // 桌面竖屏：左栏放查询条件 + 视图切换 + 筛选 + 在线 + 统计，右栏是结果。
         self.side_controls = landscape || rail;
         if rail {
             let width = (ui.available_width() * theme::RAIL_WIDTH_RATIO)
@@ -5401,6 +5460,14 @@ fn normalize_width(input: &str) -> String {
 /// `offset_days` 是相对该行基准日的天数，为 0 时不画后缀。基准日各表不同：
 /// 车站表是查询日期（即“本站第几天 - 1”），站站查询的到达是**上车日期**——
 /// 出发日期本来就等于查询日期，所以出发列不需要后缀，到达列才用“当天 / 次日到”。
+/// 左栏里的一小节：一条细分隔线 + 一个弱化的小标题。
+fn rail_section(ui: &mut Ui, title: &str) {
+    ui.add_space(theme::GAP_S);
+    ui.separator();
+    ui.add_space(theme::GAP_XS);
+    ui.label(meta(title).weak());
+}
+
 /// 表格里的一个时刻格子：等宽时间 + 跨天的 `+N`。
 ///
 /// `offset_days` 是「比本表的基准日晚几天」，基准各表不同（站站是上车日、车站是查询日），
