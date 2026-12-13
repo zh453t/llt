@@ -363,6 +363,15 @@ pub const OD_TOUCH_SCROLL_WIDTH: f32 = 640.0;
 pub const LANDSCAPE_MAX_HEIGHT: f32 = 520.0;
 pub const LANDSCAPE_MIN_WIDTH: f32 = 640.0;
 
+/// 桌面（鼠标）竖屏的左侧控件栏：占窗口宽度的比例与上下限。
+///
+/// 里面放查询条件、当前页筛选与统计。比横屏的控件列（312–400）窄一点：桌面顶栏
+/// 已经有标签页与版本，左栏不用放入口，两个输入框靠 [`INLINE_DATE_MIN_WIDTH`] 那一档
+/// 的宽度也够用。
+pub const RAIL_WIDTH_RATIO: f32 = 0.24;
+pub const RAIL_MIN_WIDTH: f32 = 300.0;
+pub const RAIL_MAX_WIDTH: f32 = 360.0;
+
 /// 横屏最左边那条竖排入口窄栏的宽度（展开 / 折叠都在）。
 ///
 /// 里面只有两个汉字的按钮（站站 / 车次 / 车站 / 设置 / 展开）：[`FONT_BODY`] 的汉字

@@ -352,6 +352,21 @@
 - **宽度阈值集中**在 `theme`：`WIDE_MIN_WIDTH`、`STACKED_DETAIL_MAX_WIDTH`、
   `INLINE_DATE_MIN_WIDTH`、`TRAIN_COLUMNS_MIN_WIDTH`、`STATION_COLUMNS_MIN_WIDTH`、
   `OD_COLUMNS_MIN_WIDTH`。新增响应式列时从这里取，不要写字面量。
+- **桌面竖屏也是左右两栏**（`body` 里的 `rail` 分支）：左栏放「查询条件 + 当前页筛选 +
+  统计」，右栏只放结果。左栏画的是 `tab_ui(ui, TabPart::Controls)`，所以四个页面共用
+  同一套控件代码；`side_controls` 这个每帧标记告诉 `od_ui` / `od_route_ui`「控件已经画过了」，
+  结果列不再重复（`route::CardHeader::None`）。
+  - 出现条件：宽 ≥ `WIDE_MIN_WIDTH`、不是触摸页、不是设置页、**详情栏没开**（两块侧栏一起
+    会把结果列挤到看不清）、用户没点「收起左栏」。
+  - 宽度 `theme::RAIL_WIDTH_RATIO` clamp 到 `RAIL_MIN_WIDTH..RAIL_MAX_WIDTH`（300–360），
+    比横屏控件列窄：桌面顶栏已有标签页与版本，左栏不放入口。
+  - 站站页左栏底部是统计（`od_rail_stats`：直达 / 中转 / 折叠掉多少套、在线状态），
+    其余页只有控件。路线视图的「出发晚于」「排序」「在线查询」也在左栏，卡片上方只剩卡片。
+  - 顶栏那颗「参数 ◀ / ▶」开关折叠/展开左栏（`rail_collapsed`，会话状态、不落盘）；
+    详情栏打开时左栏自动让位，那颗按钮也随之隐藏。
+  - **和横屏的区别**：横屏（触摸）多一条竖排入口窄栏，控件列底部放版本 + 主题 + 折叠 +
+    动作行，排序 chips 在底栏；桌面这些都在顶栏/底栏以外，左栏只有控件与统计，
+    排序 chips 在左栏里。
 - **横屏（触摸、高 < 520、宽 ≥ 640）的入口是竖排窄栏**（`landscape_rail`）：站站 / 车次 /
   车站 / 设置竖着排，宽度 `theme::LANDSCAPE_RAIL_WIDTH`（72 点），**不要再把入口横铺成一行**——
   那是 43 点 `bar_height` 加一条分隔线，横屏最紧的正是高度。控件列底部那行的「折叠」只收起

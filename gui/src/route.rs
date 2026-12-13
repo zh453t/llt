@@ -441,6 +441,42 @@ impl Route {
     }
 }
 
+/// 卡片上方画哪些控件：控件搬到侧栏（桌面左栏 / 横屏控件列）后就什么都不画。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CardHeader {
+    /// 单列桌面：「出发晚于」+ 排序 chips。
+    Full,
+    /// 触摸竖屏：只画「出发晚于」，排序在底栏。
+    WindowOnly,
+    /// 控件在侧栏里。
+    None,
+}
+
+/// 左栏统计：几条直达、几套中转、折叠掉多少套。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Counts {
+    pub direct: usize,
+    pub transfer: usize,
+    pub hidden: usize,
+}
+
+/// 数一数这一页现在有哪些结果（窗口筛之后；`hidden` 是被中转筛选折叠掉的）。
+pub(crate) fn counts(routes: &[Route], state: &RouteState) -> Counts {
+    let visible = routes
+        .iter()
+        .filter(|route| keeps(route, state))
+        .collect::<Vec<_>>();
+    let direct = visible.iter().filter(|route| route.legs.len() == 1).count();
+    let transfers = visible.len() - direct;
+    let listed = pareto_transfers(visible);
+    let transfer = listed.iter().filter(|route| route.legs.len() > 1).count();
+    Counts {
+        direct,
+        transfer,
+        hidden: transfers - transfer,
+    }
+}
+
 /// 列表最终要画的那一批：窗口筛 → 中转去支配 → 排序。
 ///
 /// 卡片视图和「给哪几张卡查在线」都走这一个函数，两边不会对不上。
@@ -542,9 +578,13 @@ pub(crate) fn cards_ui(
     state: &mut RouteState,
     db: Option<&Db>,
     online: Option<OnlineView<'_>>,
-    sort_here: bool,
+    header: CardHeader,
 ) -> Option<i64> {
-    controls_ui(ui, state, sort_here);
+    match header {
+        CardHeader::Full => controls_ui(ui, state, true),
+        CardHeader::WindowOnly => controls_ui(ui, state, false),
+        CardHeader::None => {}
+    }
     let mut opened = None;
     // 先按窗口筛，再删档内被支配的中转，最后才排序：窗口一动，筛的就是新的那一批。
     let listed = listed(routes, state);
@@ -609,7 +649,7 @@ fn time_ui(ui: &mut Ui, after: &mut i64) {
 ///
 /// `sort_here` 决定排序 chips 画在哪：桌面画在这一行下面，触摸屏画在底栏
 /// （`LltApp::action_bar` 调 [`sort_ui`]），列表上方就只剩输入框与时间窗口。
-fn controls_ui(ui: &mut Ui, state: &mut RouteState, sort_here: bool) {
+pub(crate) fn controls_ui(ui: &mut Ui, state: &mut RouteState, sort_here: bool) {
     ui.horizontal_wrapped(|ui| {
         ui.label(meta("出发晚于").weak());
         time_ui(ui, &mut state.after);
@@ -1298,6 +1338,30 @@ mod tests {
 
         route.legs[1].fare = None;
         assert_eq!(route.fare_total(), None, "缺一段就不给合计");
+    }
+
+    /// 左栏统计：折叠掉的 = 窗口筛之后的中转数 − 筛选之后剩的。
+    #[test]
+    fn counts_report_directs_transfers_and_hidden() {
+        // 三张中转（同一小时档里留 3 条以内，全留）+ 一张直达。
+        let routes: Vec<Route> = vec![
+            transfer_card(0, 480),
+            transfer_card(1, 600),
+            transfer_card(2, 720),
+            timed_route(10, 20, 540, 900, 1),
+        ];
+        let first = counts(&routes, &RouteState::default());
+        assert_eq!(first.direct, 1);
+        assert_eq!(first.transfer, 3);
+        assert_eq!(first.hidden, 0, "没被折叠时是 0");
+
+        // 同一小时塞 6 张中转：档内上限 3，剩下的都算折叠。
+        let routes: Vec<Route> = (0..6)
+            .map(|index| transfer_card(index, 480 + index))
+            .collect();
+        let crowded = counts(&routes, &RouteState::default());
+        assert_eq!(crowded.transfer, TRANSFER_PER_BUCKET);
+        assert_eq!(crowded.hidden, 6 - TRANSFER_PER_BUCKET);
     }
 
     /// 在线查询开着、但一段实时价都没拿到时，合计退回本地参考价（不会变成 `—`）。

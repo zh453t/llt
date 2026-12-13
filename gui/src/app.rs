@@ -325,6 +325,12 @@ pub struct LltApp {
     od_fuzzy: bool,
     /// 站站是否查 12306 在线实时票价 / 余票；打开后不再使用本地票价表。
     online_enabled: bool,
+    /// 桌面竖屏的左栏是否被用户收起（会话状态，不落盘）。
+    rail_collapsed: bool,
+    /// 本帧查询控件画在侧栏（桌面左栏 / 横屏控件列）里：结果列不再重复画。
+    ///
+    /// 由 [`LltApp::body`] 每帧算一次，`od_ui` / `od_route_ui` 读它决定哪些控件归自己画。
+    side_controls: bool,
     /// 结果表按实际出发站/到达站筛选。
     od_filter_from: Option<String>,
     od_filter_to: Option<String>,
@@ -543,6 +549,8 @@ impl LltApp {
             od_to: settings.od.to.clone(),
             od_fuzzy: settings.od.fuzzy,
             online_enabled: settings.od.online,
+            rail_collapsed: false,
+            side_controls: false,
             od_filter_from: None,
             od_filter_to: None,
             od_filter_open: false,
@@ -1568,6 +1576,26 @@ impl LltApp {
                 // 站站页的「路线 / 表格」切换：换的是这一页下半部分画什么，
                 // 不是另一个标签页；跟在深浅色按钮旁边，不另占一行高度。
                 self.od_view_switch(ui);
+                // 桌面竖屏左栏的开关。详情栏打开时左栏自动让位（两块侧栏一起会把
+                // 结果列挤没），那种情况下不画这颗按钮，免得点了没反应。
+                if width >= WIDE_MIN_WIDTH && self.tab != Tab::Data && !self.detail_open() {
+                    let label = if self.rail_collapsed {
+                        "参数 ▶"
+                    } else {
+                        "参数 ◀"
+                    };
+                    if ui
+                        .add(egui::Button::new(meta(label)))
+                        .on_hover_text(if self.rail_collapsed {
+                            "展开左栏：查询条件、筛选与统计"
+                        } else {
+                            "收起左栏，结果区占满宽度"
+                        })
+                        .clicked()
+                    {
+                        self.rail_collapsed = !self.rail_collapsed;
+                    }
+                }
                 if width > 980.0 {
                     let file_name = self
                         .db_path
@@ -2679,6 +2707,23 @@ impl LltApp {
             self.enter_or_open(ui.ctx(), Tab::Od);
         }
 
+        // 侧栏（桌面左栏 / 横屏控件列）：路线视图的筛选与统计也放这里，
+        // 结果列上方就只剩结果——横屏高度最紧，这一条尤其值。
+        if part == TabPart::Controls && self.od_view == OdView::Route {
+            ui.add_space(theme::GAP_S);
+            ui.separator();
+            ui.add_space(theme::GAP_XS);
+            // 排序 chips：桌面放左栏；触摸在底栏（`action_bar`），这里不放。
+            let sort_here = !self.bottom_bar();
+            route::controls_ui(ui, &mut self.route_state, sort_here);
+            online_toggle(ui, &mut self.online_enabled, &mut self.online);
+            if self.online_enabled {
+                online_status(ui, &mut self.online);
+            }
+            self.od_rail_stats(ui);
+            return;
+        }
+
         // 「路线」视图和表格互斥：空状态、「出发 / 到达」筛选 chips 都是给表格的，
         // 路线自己管那一半（它有直达也可能有换乘，不能按 `od_results` 判）。
         if self.od_view == OdView::Route {
@@ -2806,8 +2851,46 @@ impl LltApp {
             });
         }
 
+        if part == TabPart::Controls {
+            self.od_rail_stats(ui);
+        }
         if part == TabPart::Stacked {
             self.od_results_ui(ui);
+        }
+    }
+
+    /// 左栏底部的统计：这一页现在有几条结果、折叠掉多少套中转、在线数据的状态。
+    ///
+    /// 只在侧栏里画（桌面左栏 / 横屏控件列）；单列布局没有这块地方，也不该有
+    /// ——那里的结果就在下面，数一眼就知道。
+    fn od_rail_stats(&self, ui: &mut Ui) {
+        ui.add_space(theme::GAP_S);
+        ui.separator();
+        ui.add_space(theme::GAP_XS);
+        match self.od_view {
+            OdView::Route => {
+                let routes = self.od_routes();
+                let counts = route::counts(&routes, &self.route_state);
+                ui.label(meta(format!("直达 {} 条", counts.direct)).weak());
+                ui.label(meta(format!("中转 {} 套", counts.transfer)).weak());
+                if counts.hidden > 0 {
+                    ui.label(meta(format!("已折叠 {} 套中转", counts.hidden)).weak())
+                        .on_hover_text(
+                            "同一发车小时里更慢更绕的、比最快中转慢一倍的，\n以及同一对车换个中转站的重复",
+                        );
+                }
+            }
+            OdView::Table => {
+                ui.label(meta(format!("直达 {} 趟", self.od_results.len())).weak());
+                if self.od_truncated {
+                    ui.label(meta(format!("候选超过 {OD_RESULT_LIMIT} 趟")).weak());
+                }
+            }
+        }
+        if self.online_enabled
+            && let Some(status) = self.online.status()
+        {
+            ui.label(meta(status).weak());
         }
     }
 
@@ -2844,13 +2927,16 @@ impl LltApp {
         self.ensure_od_fares();
         let routes = self.od_routes();
         let date = self.dates.get(Tab::Od);
-        ui.horizontal_wrapped(|ui| {
-            online_toggle(ui, &mut self.online_enabled, &mut self.online);
-            if self.online_enabled {
-                online_status(ui, &mut self.online);
-            }
-        });
-        ui.add_space(theme::GAP_XS);
+        // 侧栏（桌面左栏 / 横屏控件列）已经画过这些控件时，结果列不再重复。
+        if !self.side_controls {
+            ui.horizontal_wrapped(|ui| {
+                online_toggle(ui, &mut self.online_enabled, &mut self.online);
+                if self.online_enabled {
+                    online_status(ui, &mut self.online);
+                }
+            });
+            ui.add_space(theme::GAP_XS);
+        }
         // 在线查询：只查排序前几张中转卡 + 用户点开的卡（`route::online_keys`），
         // 集合不随滚动变化——现有 `sync` 一改集合就作废重发。
         let online_view = if self.online_enabled {
@@ -2887,15 +2973,21 @@ impl LltApp {
             );
             ui.add_space(theme::GAP_XS);
         }
-        // 触摸屏的排序在底栏（`action_bar`），卡片上方不再画一份；桌面留在卡片顶上。
-        let sort_here = !self.bottom_bar();
+        // 控件在侧栏里就什么都不画；触摸屏的排序在底栏（`action_bar`），卡片上方也不画。
+        let header = if self.side_controls {
+            route::CardHeader::None
+        } else if self.bottom_bar() {
+            route::CardHeader::WindowOnly
+        } else {
+            route::CardHeader::Full
+        };
         if let Some(index) = route::cards_ui(
             ui,
             &routes,
             &mut self.route_state,
             self.db.as_ref(),
             online_view,
-            sort_here,
+            header,
         ) {
             self.select_train(index);
         }
@@ -4291,6 +4383,54 @@ impl LltApp {
                             });
                     });
             }
+            egui::CentralPanel::default()
+                .frame(theme::panel_frame(ui))
+                .show(ui, |ui| self.tab_ui(ui, TabPart::Results));
+            return;
+        }
+
+        // 桌面竖屏：左栏放查询条件 + 当前页筛选 + 统计，右栏是结果（与横屏三栏同构，
+        // 区别只在桌面顶栏已有标签页与版本，左栏不放入口、也不放主题）。
+        // 详情栏打开时收起左栏：两块侧栏一起会把结果列挤到看不清（横屏干脆不画详情栏）。
+        let rail = !touch_page
+            && !self.detail_open()
+            && self.tab != Tab::Data
+            && ui.available_width() >= WIDE_MIN_WIDTH
+            && !self.rail_collapsed;
+        self.side_controls = landscape || rail;
+        if rail {
+            let width = (ui.available_width() * theme::RAIL_WIDTH_RATIO)
+                .clamp(theme::RAIL_MIN_WIDTH, theme::RAIL_MAX_WIDTH);
+            egui::Panel::left("query_rail")
+                .resizable(false)
+                .exact_size(width)
+                .frame(theme::panel_frame(ui))
+                .show(ui, |ui| {
+                    egui::Panel::bottom("rail_actions")
+                        .frame(egui::Frame::NONE)
+                        .show(ui, |ui| {
+                            ui.add_space(theme::GAP_XS);
+                            ui.separator();
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .add(egui::Button::new(meta("收起左栏")))
+                                    .on_hover_text(
+                                        "把左栏收起来，结果区占满宽度（顶栏「参数」可以再展开）",
+                                    )
+                                    .clicked()
+                                {
+                                    self.rail_collapsed = true;
+                                }
+                            });
+                        });
+                    egui::ScrollArea::vertical()
+                        .id_salt("rail_controls")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            self.notice_banner(ui);
+                            self.tab_ui(ui, TabPart::Controls);
+                        });
+                });
             egui::CentralPanel::default()
                 .frame(theme::panel_frame(ui))
                 .show(ui, |ui| self.tab_ui(ui, TabPart::Results));
