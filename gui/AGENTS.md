@@ -361,8 +361,11 @@
   - 宽度 `theme::RAIL_WIDTH_RATIO` clamp 到 `RAIL_MIN_WIDTH..RAIL_MAX_WIDTH`（300–360），
     比横屏控件列窄：桌面顶栏已有标签页与版本，左栏不放入口。
   - **左栏竖着分区**（`od_rail_sections` + `rail_section`），不把配置平铺：查询 →
-    视图（表格 / 路线）→ 筛选（表格是出发·到达 chips，路线是出发晚于 + 排序）→ 在线 →
-    统计。横屏控件列不走这套（高度最紧，仍旧紧凑平铺），用 `rail_on` 区分。
+    视图（表格 / 路线）→ 筛选（表格是出发·到达 chips；路线是出发晚于 + **最长中转时间** +
+    排序）→ 在线 → 统计。横屏控件列不走这套（高度最紧，仍旧紧凑平铺），用 `rail_on` 区分。
+  - 「最长中转时间」（`RouteState::max_wait_hours`，默认 24 小时）是**查询参数**：
+    进 `TransferQuery::max_wait`，改了要重查中转，所以走 `params_dirty` →
+    `od_route_ui` 清 `od_transfers_ready` 再跑一次；别当成显示筛选。
   - 站站页左栏底部是统计（`od_rail_stats`：直达 / 中转 / 折叠掉多少套），其余页只有控件。
     **表格 / 路线切换与在线查询都只在左栏**：`rail_on` 时顶栏不画那颗切换按钮
     （`header` 里判 `!self.rail_on`），表格自己那行也不画在线开关（`side_controls`），

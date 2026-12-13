@@ -1216,6 +1216,7 @@ impl LltApp {
                 return;
             };
             let mut request = TransferQuery::new(&plan.from, &plan.to, plan.date);
+            request.max_wait = Some(self.route_state.max_wait_min());
             request.max_transfers = OD_TRANSFER_STOPS;
             // 直达走站站结果那一路，这里只要真的换乘过的方案，别重复也别占 `limit`。
             request.min_transfers = 1;
@@ -2971,6 +2972,10 @@ impl LltApp {
     ///
     /// 数据只有本地库：12306 补录的行没有 `train_index`，摊不成段，不画在这里。
     fn od_route_ui(&mut self, ui: &mut Ui) {
+        // 「最长中转时间」是查询参数：改了要重跑一次中转搜索，不能只重画。
+        if self.route_state.take_params_dirty() {
+            self.od_transfers_ready = false;
+        }
         if !self.od_transfers_ready {
             self.refresh_od_transfers();
         }

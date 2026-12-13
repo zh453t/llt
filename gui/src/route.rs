@@ -291,7 +291,6 @@ struct LegKey {
 ///
 /// 会话内有效、不落盘（和列宽、展开的筛选一样）。换查询时不清理：同一个
 /// 「车次 + 上下车站」再出现时还是展开的，看着不跳。
-#[derive(Default)]
 pub(crate) struct RouteState {
     expanded: BTreeSet<LegKey>,
     /// 展开过的那一段的经停站：点开时查一次库，之后从这里取。
@@ -307,6 +306,29 @@ pub(crate) struct RouteState {
     sort: SortState,
     /// 点开过在线明细的卡片：这些卡即使不在排序前几张，也要查在线。
     online_wanted: BTreeSet<CardKey>,
+    /// 最长中转时间（小时）：换乘时最多等多久，超过的方案不列。
+    ///
+    /// 这是**查询参数**（进 `TransferQuery::max_wait`），不是显示筛选——改了要重查中转，
+    /// 所以由 [`RouteState::params_dirty`] 通知调用方。
+    max_wait_hours: i64,
+    /// 上面那个参数被改过：下一帧 `od_route_ui` 看到就把中转查询重开。
+    params_dirty: bool,
+}
+
+impl Default for RouteState {
+    fn default() -> Self {
+        Self {
+            expanded: BTreeSet::new(),
+            stop_cache: BTreeMap::new(),
+            after: 0,
+            today: false,
+            sort: SortState::default(),
+            online_wanted: BTreeSet::new(),
+            // 和 `lltdb::transfer::DEFAULT_MAX_WAIT`（一天）一致：默认允许过夜。
+            max_wait_hours: 24,
+            params_dirty: false,
+        }
+    }
 }
 
 impl RouteState {
@@ -314,6 +336,16 @@ impl RouteState {
     ///
     /// 换查询（出发 / 到达 / 日期 / 模糊）时调一次。窗口按**钟点**理解，所以查明天
     /// 时不会因为「现在是 21:00」把明天的早班车全滤掉。
+    /// 最长中转时间（分钟），给 `TransferQuery::max_wait` 用。
+    pub(crate) fn max_wait_min(&self) -> i64 {
+        self.max_wait_hours.max(1) * 60
+    }
+
+    /// 查询参数（最长中转时间）改过没有；读到就清掉，调用方据此重查中转。
+    pub(crate) fn take_params_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.params_dirty)
+    }
+
     pub(crate) fn reset_window(&mut self, date_is_today: bool, now_min: i64) {
         self.today = date_is_today;
         self.after = if date_is_today {
@@ -662,6 +694,24 @@ pub(crate) fn controls_ui(ui: &mut Ui, state: &mut RouteState, sort_here: bool) 
             {
                 state.after = next_minute(now_minute());
             }
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label(meta("最长中转时间").weak());
+        let mut hours = state.max_wait_hours;
+        if ui
+            .add(
+                egui::DragValue::new(&mut hours)
+                    .range(1..=24)
+                    .speed(0.25)
+                    .suffix(" 小时"),
+            )
+            .on_hover_text("换乘时最多等多久；超过的方案不列。默认 24 小时（允许过夜）")
+            .changed()
+        {
+            state.max_wait_hours = hours.clamp(1, 24);
+            // 这是查询参数：调用方要重跑一次中转搜索，不能只当显示筛选。
+            state.params_dirty = true;
         }
     });
     if sort_here {
@@ -1338,6 +1388,28 @@ mod tests {
 
         route.legs[1].fare = None;
         assert_eq!(route.fare_total(), None, "缺一段就不给合计");
+    }
+
+    /// 最长中转时间的默认值与换算：24 小时（允许过夜），给 `TransferQuery::max_wait` 用。
+    #[test]
+    fn max_wait_defaults_to_a_day_and_converts_to_minutes() {
+        let mut state = RouteState::default();
+        assert_eq!(state.max_wait_min(), 24 * 60);
+        state.max_wait_hours = 4;
+        assert_eq!(state.max_wait_min(), 4 * 60);
+        // 0 / 负数按 1 小时兜底，别把搜索窗口压成 0。
+        state.max_wait_hours = 0;
+        assert_eq!(state.max_wait_min(), 60);
+    }
+
+    /// 参数改了要能被调用方看到一次（读到就清）。
+    #[test]
+    fn params_dirty_is_taken_once() {
+        let mut state = RouteState::default();
+        assert!(!state.take_params_dirty(), "默认没有改动");
+        state.params_dirty = true;
+        assert!(state.take_params_dirty());
+        assert!(!state.take_params_dirty(), "读过一次就清掉");
     }
 
     /// 左栏统计：折叠掉的 = 窗口筛之后的中转数 − 筛选之后剩的。
