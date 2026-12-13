@@ -568,6 +568,37 @@ impl OnlineQueries {
         })
     }
 
+    /// 中转卡片里的一段：站对 + 车次。
+    ///
+    /// 与 [`OnlineQueries::row`] 同一套容错（同城站归一到代表站、`G532B` / `G532`、
+    /// `Z132/Z133` 两种写法），只是这一段没有 `OdResult`，直接给站名与车次。
+    /// 过期了也返回上一次成功的结果：卡片上写着「截至 HH:MM」，比一会儿有票、
+    /// 一会儿「查余票」地闪要好；`sync` 到点会自己重查。
+    pub fn leg_row(&self, date: Date, from: &str, to: &str, code: &str) -> Option<&OnlineRow> {
+        let key = Key {
+            from: self.alias(from).to_owned(),
+            to: self.alias(to).to_owned(),
+            date,
+        };
+        let rows = match self.entry_rows(&key) {
+            Some(rows) => rows,
+            None => self.entries.get(&key)?.data.as_ref().ok()?,
+        };
+        find_row(rows, code)
+    }
+
+    /// 这个站对最近一次成功查询距今多久：卡片上写「截至 HH:MM」用。
+    pub fn fetched_ago(&self, date: Date, from: &str, to: &str) -> Option<std::time::Duration> {
+        let key = Key {
+            from: self.alias(from).to_owned(),
+            to: self.alias(to).to_owned(),
+            date,
+        };
+        let entry = self.entries.get(&key)?;
+        entry.data.as_ref().ok()?;
+        Some(entry.at.elapsed())
+    }
+
     /// 某个站对的全部在线车次；给「补充本地库没有的车次」用。
     pub fn rows_for(
         &self,

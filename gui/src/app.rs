@@ -2843,6 +2843,40 @@ impl LltApp {
         }
         self.ensure_od_fares();
         let routes = self.od_routes();
+        let date = self.dates.get(Tab::Od);
+        ui.horizontal_wrapped(|ui| {
+            online_toggle(ui, &mut self.online_enabled, &mut self.online);
+            if self.online_enabled {
+                online_status(ui, &mut self.online);
+            }
+        });
+        ui.add_space(theme::GAP_XS);
+        // 在线查询：只查排序前几张中转卡 + 用户点开的卡（`route::online_keys`），
+        // 集合不随滚动变化——现有 `sync` 一改集合就作废重发。
+        let online_view = if self.online_enabled {
+            let listed = route::listed(&routes, &self.route_state);
+            let mut keys: Vec<crate::online::Key> = Vec::new();
+            if let (Some(from), Some(to)) =
+                (self.od_from_stations.first(), self.od_to_stations.first())
+            {
+                keys.push(crate::online::Key {
+                    from: from.clone(),
+                    to: to.clone(),
+                    date,
+                });
+            }
+            keys.extend(route::online_keys(&listed, &self.route_state, date));
+            let aliases = self.od_online_aliases();
+            self.online
+                .sync(ui.ctx(), self.db.as_ref(), true, date, &keys, &aliases);
+            Some(route::OnlineView {
+                queries: &self.online,
+                date,
+            })
+        } else {
+            self.online.cancel();
+            None
+        };
         if self.od_truncated {
             // 与表格上方那句同一口径：截断发生在 `lltdb` 里，开场就交代一声。
             ui.label(
@@ -2860,6 +2894,7 @@ impl LltApp {
             &routes,
             &mut self.route_state,
             self.db.as_ref(),
+            online_view,
             sort_here,
         ) {
             self.select_train(index);
@@ -2879,6 +2914,23 @@ impl LltApp {
                 .map(|plan| route::Route::from_plan(plan, &self.od_fares)),
         );
         routes
+    }
+
+    /// 12306 的余票接口按城市返回，同城各站共用一板车次：同一侧只查一个代表站，
+    /// 其余同城站归到它，缓存键与查询都归一。表格与路线视图共用这一份。
+    fn od_online_aliases(&self) -> HashMap<String, String> {
+        let mut aliases = HashMap::new();
+        if let Some(first) = self.od_from_stations.first() {
+            for name in &self.od_from_stations {
+                aliases.insert(name.clone(), first.clone());
+            }
+        }
+        if let Some(first) = self.od_to_stations.first() {
+            for name in &self.od_to_stations {
+                aliases.insert(name.clone(), first.clone());
+            }
+        }
+        aliases
     }
 
     /// 站站自动列：在线查询关着时不摆余票列，避免空列占地方。
@@ -2962,19 +3014,7 @@ impl LltApp {
             })
             .collect();
         let date = self.dates.get(self.tab);
-        // 12306 的余票接口按城市返回，同城各站共用一板车次；同一侧只查一个
-        // 代表站，其余同城站用 `aliases` 归到代表站，缓存键与查询都归一。
-        let mut aliases = HashMap::new();
-        if let Some(first) = self.od_from_stations.first() {
-            for name in &self.od_from_stations {
-                aliases.insert(name.clone(), first.clone());
-            }
-        }
-        if let Some(first) = self.od_to_stations.first() {
-            for name in &self.od_to_stations {
-                aliases.insert(name.clone(), first.clone());
-            }
-        }
+        let aliases = self.od_online_aliases();
         let online_keys: Vec<crate::online::Key> =
             match (self.od_from_stations.first(), self.od_to_stations.first()) {
                 (Some(from), Some(to)) => vec![crate::online::Key {
@@ -9599,6 +9639,32 @@ fn lowest_local_fare(fare: Option<&Fare>, code: &str, seat_mask: i64) -> Option<
         .and_then(|view| view.lowest())
 }
 
+/// 一段的在线余票摘要：路线卡片用，与结果表「余票」列同一套口径。
+pub(crate) fn leg_ticket_summary(
+    row: Option<&OnlineRow>,
+    code: &str,
+    seat_mask: i64,
+) -> TicketSummary {
+    let mask = SeatMask::for_train(code, seat_mask);
+    ticket_summary(row.map(|row| &row.ticket), mask)
+}
+
+/// 卡片徽标上的短文案：`二等 12` / `无票`；没数据时 `None`（卡片自己写「查余票」）。
+pub(crate) fn ticket_badge(summary: &TicketSummary) -> Option<String> {
+    match summary {
+        TicketSummary::Available(seat, av) => {
+            Some(format!("{} {}", seat.short_label(), ticket_text(*av)))
+        }
+        TicketSummary::SoldOut => Some("无票".to_owned()),
+        TicketSummary::Unknown => None,
+    }
+}
+
+/// 一段的在线最低价（角）：卡片明细用，与结果表票价列同一套席别过滤。
+pub(crate) fn online_lowest_price(row: &OnlineRow, code: &str, seat_mask: i64) -> Option<i64> {
+    FareView::Online(&row.fare, SeatMask::for_train(code, seat_mask)).lowest()
+}
+
 /// 一趟车的席别掩码（`xw.dat` 的 `seatMask`，即 App 里的 `i14`）。
 #[derive(Clone, Copy)]
 struct SeatMask {
@@ -9952,7 +10018,7 @@ fn od_cell(
 }
 
 /// 余票摘要的三种结果：有具体席别、全无票、接口没给。
-enum TicketSummary {
+pub(crate) enum TicketSummary {
     Available(SeatClass, TicketAvailability),
     SoldOut,
     Unknown,
@@ -9995,7 +10061,7 @@ fn ticket_summary(ticket: Option<&OnlineTicket>, mask: SeatMask) -> TicketSummar
 }
 
 /// 余票原文 → 一格短文案。
-fn ticket_text(av: TicketAvailability) -> String {
+pub(crate) fn ticket_text(av: TicketAvailability) -> String {
     match av {
         TicketAvailability::Available => "有".to_owned(),
         TicketAvailability::Count(count) => count.to_string(),

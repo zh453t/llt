@@ -39,16 +39,34 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use eframe::egui::epaint::MarginF32;
 use eframe::egui::{self, RichText, Ui};
+use jiff::civil::Date;
 use lltdb::date::RunState;
 use lltdb::fare::yuan;
 use lltdb::transfer::{TransferLeg, TransferPlan};
 use lltdb::{Db, OdResult, Stop};
 
 use crate::app::{
-    SortKey, SortState, bold, empty_state, fmt_duration, link_cell, meta, now_minute,
-    od_display_code, sort_chips,
+    SortKey, SortState, TicketSummary, bold, empty_state, fmt_duration, leg_ticket_summary,
+    link_cell, meta, now_minute, od_display_code, online_lowest_price, sort_chips, ticket_badge,
 };
+use crate::online::{Key as OnlineKey, OnlineQueries};
 use crate::theme;
+
+/// 画卡片时的在线查询上下文：开关打开才构造。
+///
+/// 带上查询日期——卡片里每段的日历日期由「查询日 + 段内偏移」现算（`leg_date`），
+/// 这样不必给 `Leg` 多存一份日期。
+#[derive(Clone, Copy)]
+pub(crate) struct OnlineView<'a> {
+    pub queries: &'a OnlineQueries,
+    pub date: Date,
+}
+
+/// 自动查在线余票的中转卡张数（按当前排序取前几张）。
+///
+/// 一屏本来只放得下 3–5 张，多查的没人看；而每张中转卡要 2 个站对，
+/// 站对数直接决定 12306 那边的请求量。用户点开的卡片不受这个限制。
+const ONLINE_CARDS: usize = 4;
 
 /// 段票价的预取表：(车次, 上车站, 下车站) → 最低席别价（角）。
 ///
@@ -86,6 +104,8 @@ pub(crate) struct Leg {
     pub running: bool,
     /// 与上一段之间的换乘等待（分钟）：第一段是 `None`。
     pub wait_min: Option<i64>,
+    /// 这一段的席别掩码（判有没有某个席别，算价与余票都要）。
+    pub seat_mask: i64,
     /// 这一段的票价（角）：本地区间表价的最低席别，取不到就是 `None`。
     ///
     /// 口径与结果表的「票价」列一致（同一套席别掩码），在线实时价不参与
@@ -111,6 +131,7 @@ impl Leg {
             duration_min: hit.duration_min(),
             running: hit.state == RunState::Running,
             wait_min: None,
+            seat_mask: hit.seat_mask,
             fare,
         }
     }
@@ -134,6 +155,7 @@ impl Leg {
             duration_min: leg.duration_min(),
             running: true,
             wait_min,
+            seat_mask: leg.seat_mask,
             fare,
         }
     }
@@ -276,6 +298,8 @@ pub(crate) struct RouteState {
     today: bool,
     /// 这一页自己的排序，默认出发时间升序；和表格的 `od_sort` 互不影响。
     sort: SortState,
+    /// 点开过在线明细的卡片：这些卡即使不在排序前几张，也要查在线。
+    online_open: BTreeSet<CardKey>,
 }
 
 impl RouteState {
@@ -387,6 +411,83 @@ fn pareto_transfers(routes: Vec<&Route>) -> Vec<&Route> {
         .collect()
 }
 
+/// 卡片身份：首段与末段的 (车次, 上车站, 下车站)。
+///
+/// 「点开这张查在线」要一个跨帧稳定的键：段数会变，拿 `Vec` 当键不划算。
+/// 首段 + 末段足够区分列表里的两张卡——同首段同末段只可能差中间换乘站，
+/// 那种重复已经被 `lltdb` 的车次串去重合并掉了。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct CardKey {
+    first: (i64, i64, i64),
+    last: (i64, i64, i64),
+}
+
+impl Route {
+    /// 卡片身份，见 [`CardKey`]。
+    fn card_key(&self) -> Option<CardKey> {
+        let first = self.legs.first()?;
+        let last = self.legs.last()?;
+        Some(CardKey {
+            first: (first.train_index, first.from_index, first.to_index),
+            last: (last.train_index, last.from_index, last.to_index),
+        })
+    }
+}
+
+/// 列表最终要画的那一批：窗口筛 → 中转去支配 → 排序。
+///
+/// 卡片视图和「给哪几张卡查在线」都走这一个函数，两边不会对不上。
+pub(crate) fn listed<'a>(routes: &'a [Route], state: &RouteState) -> Vec<&'a Route> {
+    let visible = routes
+        .iter()
+        .filter(|route| keeps(route, state))
+        .collect::<Vec<_>>();
+    sorted(pareto_transfers(visible), state.sort)
+}
+
+/// 这次要给哪些站对查在线：排序前 [`ONLINE_CARDS`] 张**中转**卡 + 用户点开的卡。
+///
+/// 直达不用单独列：它们全在查询那一板（同城归一后的 1 个站对）里，零额外请求。
+/// 集合只随「查询 / 日期 / 排序 / 开关」变化，**不随滚动变化**——现有
+/// `OnlineQueries::sync` 一改集合就作废重发（`generation` 换代，飞行中的结果丢弃），
+/// 拿视口当触发条件会把请求全废在滚动里。
+pub(crate) fn online_keys(listed: &[&Route], state: &RouteState, date: Date) -> Vec<OnlineKey> {
+    let mut keys: Vec<OnlineKey> = Vec::new();
+    let mut transfers = 0;
+    for route in listed {
+        let opened = route
+            .card_key()
+            .is_some_and(|key| state.online_open.contains(&key));
+        if route.legs.len() > 1 {
+            if !opened && transfers >= ONLINE_CARDS {
+                continue;
+            }
+            transfers += 1;
+        } else if !opened {
+            // 直达的那一板已经在查了，不必再排。
+            continue;
+        }
+        for leg in &route.legs {
+            let key = OnlineKey {
+                from: leg.from_station.clone(),
+                to: leg.to_station.clone(),
+                date: leg_date(date, leg),
+            };
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+    }
+    keys
+}
+
+/// 一段的出发日期：`depart_min` 是相对查询日 00:00 的分钟，跨天就是 +N 天。
+fn leg_date(date: Date, leg: &Leg) -> Date {
+    let days = leg.depart_min.div_euclid(24 * 60);
+    date.checked_add(jiff::Span::new().days(days))
+        .unwrap_or(date)
+}
+
 /// 路线自己的排序键（都是查询日 00:00 起算的分钟数）。
 fn route_sort_key(route: &Route, key: SortKey) -> (bool, i64) {
     match key {
@@ -433,16 +534,13 @@ pub(crate) fn cards_ui(
     routes: &[Route],
     state: &mut RouteState,
     db: Option<&Db>,
+    online: Option<OnlineView<'_>>,
     sort_here: bool,
 ) -> Option<i64> {
     controls_ui(ui, state, sort_here);
     let mut opened = None;
     // 先按窗口筛，再删档内被支配的中转，最后才排序：窗口一动，筛的就是新的那一批。
-    let visible = routes
-        .iter()
-        .filter(|route| keeps(route, state))
-        .collect::<Vec<_>>();
-    let listed = sorted(pareto_transfers(visible), state.sort);
+    let listed = listed(routes, state);
     if listed.is_empty() {
         empty_state(
             ui,
@@ -462,7 +560,7 @@ pub(crate) fn cards_ui(
                     ui.separator();
                     ui.add_space(theme::GAP_S);
                 }
-                card_ui(ui, route, state, db, &mut opened);
+                card_ui(ui, route, state, db, online, &mut opened);
             }
         });
     opened
@@ -538,6 +636,7 @@ fn card_ui(
     route: &Route,
     state: &mut RouteState,
     db: Option<&Db>,
+    online: Option<OnlineView<'_>>,
     opened: &mut Option<i64>,
 ) {
     let (Some(first), Some(last)) = (route.legs.first(), route.legs.last()) else {
@@ -557,7 +656,17 @@ fn card_ui(
         if !route.running() {
             ui.label(meta("当日不开行").weak());
         }
+        if let Some(view) = online {
+            online_badge_ui(ui, route, state, view);
+        }
     });
+    if online.is_some()
+        && route
+            .card_key()
+            .is_some_and(|key| state.online_open.contains(&key))
+    {
+        online_detail_ui(ui, route, online);
+    }
     ui.add_space(theme::GAP_XS);
     for leg in &route.legs {
         if let Some(wait) = leg.wait_min {
@@ -602,6 +711,166 @@ fn fare_ui(ui: &mut Ui, fare: Option<i64>, tip: &str) {
         .size(theme::FONT_META)
         .weak();
     ui.label(text).on_hover_text(tip);
+}
+
+/// 一枚卡片的在线余票徽标：`二等 12` / `无票` / `查余票`，点一下展开明细。
+///
+/// 只在「在线查询」打开时画。点开等于两件事：把这套方案排进查询队列（不在
+/// 排序前几张的也查），以及展开每段的席别 / 价 / 取数时刻。
+fn online_badge_ui(ui: &mut Ui, route: &Route, state: &mut RouteState, view: OnlineView<'_>) {
+    let Some(key) = route.card_key() else {
+        return;
+    };
+    let summary = card_ticket(view, route);
+    let open = state.online_open.contains(&key);
+    let text = match (&summary, open) {
+        (_, true) => "收起".to_owned(),
+        (CardTicket::Known(badge), false) => badge.clone(),
+        (CardTicket::Unknown, false) => "查余票".to_owned(),
+    };
+    let response = ui
+        .add(egui::Button::new(meta(text).weak()).frame(false))
+        .on_hover_text(online_hover(view, route, &summary));
+    if response.clicked() {
+        if open {
+            state.online_open.remove(&key);
+        } else {
+            state.online_open.insert(key);
+        }
+    }
+}
+
+/// 徽标背后的一行汇总：要么是「最紧的那一段」的余票，要么是未知。
+enum CardTicket {
+    /// 每段都有票：带上最紧那一段的席别与余量（`二等 12`）。
+    Known(String),
+    /// 有段没数据 / 卖完 / 12306 没返回这趟车。
+    Unknown,
+}
+
+/// 汇总一套方案的在线余票：任一段没票就是「无票」，任一段没数据就是「未知」。
+fn card_ticket(view: OnlineView<'_>, route: &Route) -> CardTicket {
+    let mut worst: Option<(String, i64)> = None;
+    let mut sold_out = false;
+    for leg in &route.legs {
+        let row = view.queries.leg_row(
+            leg_date(view.date, leg),
+            &leg.from_station,
+            &leg.to_station,
+            &leg.train,
+        );
+        match leg_ticket_summary(row, &leg.train, leg.seat_mask) {
+            summary @ TicketSummary::Available(_, av) => {
+                let count = match av {
+                    lltnet::TicketAvailability::Count(count) => i64::from(count),
+                    _ => i64::MAX,
+                };
+                // 取最紧的那一段：中转要两段都买得到，少的那边才作数。
+                let text = ticket_badge(&summary).unwrap_or_default();
+                if worst.as_ref().is_none_or(|(_, best)| count < *best) {
+                    worst = Some((text, count));
+                }
+            }
+            TicketSummary::SoldOut => sold_out = true,
+            TicketSummary::Unknown => return CardTicket::Unknown,
+        }
+    }
+    match (sold_out, worst) {
+        (true, _) => CardTicket::Known("无票".to_owned()),
+        (false, Some((text, _))) => CardTicket::Known(text),
+        (false, None) => CardTicket::Unknown,
+    }
+}
+
+/// 徽标的悬停说明：每段一行，末尾写「截至 HH:MM」。
+fn online_hover(view: OnlineView<'_>, route: &Route, summary: &CardTicket) -> String {
+    let mut lines = Vec::new();
+    for leg in &route.legs {
+        let row = view.queries.leg_row(
+            leg_date(view.date, leg),
+            &leg.from_station,
+            &leg.to_station,
+            &leg.train,
+        );
+        let text = match leg_ticket_summary(row, &leg.train, leg.seat_mask) {
+            TicketSummary::Available(seat, av) => {
+                format!("{} {}", seat.short_label(), crate::app::ticket_text(av))
+            }
+            TicketSummary::SoldOut => "无票".to_owned(),
+            TicketSummary::Unknown => "未查到".to_owned(),
+        };
+        lines.push(format!("{}：{text}", leg.train));
+    }
+    let head = match summary {
+        CardTicket::Known(badge) => format!("12306 余票：{badge}"),
+        CardTicket::Unknown => "还没拿到 12306 的余票".to_owned(),
+    };
+    lines.insert(0, head);
+    if let Some(clock) = online_clock(view, route) {
+        lines.push(format!("截至 {clock}"));
+    }
+    lines.join("\n")
+}
+
+/// 展开后的在线明细：一段一行「车次 上→下 · 余票 · 价」。
+fn online_detail_ui(ui: &mut Ui, route: &Route, online: Option<OnlineView<'_>>) {
+    let Some(view) = online else {
+        return;
+    };
+    ui.add_space(theme::GAP_XS);
+    // 抬头那个 ￥ 是本地表价，这里写的是 12306 实时价：两个来源差得很远（动车那档
+    // 表价只有实价的三四成），不标清楚会被当成算错。
+    let head = match online_clock(view, route) {
+        Some(clock) => format!("12306 实时余票 · 截至 {clock}"),
+        None => "12306 实时余票".to_owned(),
+    };
+    ui.label(meta(head).weak());
+    for leg in &route.legs {
+        let row = view.queries.leg_row(
+            leg_date(view.date, leg),
+            &leg.from_station,
+            &leg.to_station,
+            &leg.train,
+        );
+        let summary = leg_ticket_summary(row, &leg.train, leg.seat_mask);
+        let text = match (&summary, row) {
+            (TicketSummary::Available(seat, av), Some(row)) => {
+                let price = online_lowest_price(row, &leg.train, leg.seat_mask)
+                    .map(|tenths| format!(" · ￥{}", yuan(tenths)))
+                    .unwrap_or_default();
+                format!(
+                    "{} {} {}→{}{price}",
+                    leg.train, leg.depart, leg.from_station, leg.to_station
+                )
+                .to_owned()
+                    + &format!(" · {} {}", seat.short_label(), crate::app::ticket_text(*av))
+            }
+            (TicketSummary::SoldOut, _) => format!(
+                "{} {}→{} · 无票",
+                leg.train, leg.from_station, leg.to_station
+            ),
+            _ => format!(
+                "{} {}→{} · 未查到（点徽标可重查）",
+                leg.train, leg.from_station, leg.to_station
+            ),
+        };
+        ui.label(meta(text).weak());
+    }
+}
+
+/// 这套方案里最早那次取数距今多久 → `HH:MM`；没有数据就是 `None`。
+fn online_clock(view: OnlineView<'_>, route: &Route) -> Option<String> {
+    let oldest = route
+        .legs
+        .iter()
+        .filter_map(|leg| {
+            view.queries
+                .fetched_ago(leg_date(view.date, leg), &leg.from_station, &leg.to_station)
+        })
+        .max()?;
+    let ago = oldest.as_secs() as i64 / 60;
+    let minute = (now_minute() - ago).rem_euclid(24 * 60);
+    Some(format!("{:02}:{:02}", minute / 60, minute % 60))
 }
 
 /// 上车站 / 下车站那一行：站名（粗体）+ 时刻（等宽）+ 跨天的 `(+N)`。
@@ -780,6 +1049,7 @@ mod tests {
             duration_min: 90,
             running: true,
             wait_min: None,
+            seat_mask: 48,
             fare: None,
         }
     }
@@ -811,6 +1081,7 @@ mod tests {
             duration_min: arrive - depart,
             running: true,
             wait_min: None,
+            seat_mask: 48,
             fare: None,
         }
     }
@@ -848,6 +1119,7 @@ mod tests {
                 duration_min,
                 running: true,
                 wait_min: None,
+                seat_mask: 48,
                 fare: None,
             }],
         }
@@ -1243,6 +1515,76 @@ mod tests {
         let kept = pareto_transfers(vec![&quick, &slow]);
         assert_eq!(kept.len(), 1, "慢过两倍的整条去掉");
         assert_eq!(kept[0].arrive_min(), 660);
+    }
+
+    /// 一张两段的中转卡：甲→中`index`→乙，方便造互不相同的站对。
+    fn transfer_card(index: i64, depart: i64) -> Route {
+        let mid = 100 + index;
+        Route {
+            legs: vec![
+                timed_leg(1, 10, mid, depart, depart + 60),
+                timed_leg(2, mid, 20, depart + 90, depart + 200),
+            ],
+        }
+    }
+
+    /// 测试用的查询日。
+    fn test_date() -> Date {
+        Date::new(2027, 3, 1).unwrap()
+    }
+
+    #[test]
+    fn online_keys_take_the_first_cards_and_opened_ones() {
+        // 一张一小时档，免得被档内上限（`TRANSFER_PER_BUCKET`）先筛掉。
+        let mut routes: Vec<Route> = (0..6)
+            .map(|index| transfer_card(index, 480 + index * 60))
+            .collect();
+        routes.push(timed_route(10, 20, 600, 900, 1)); // 一张直达
+        let mut state = RouteState::default();
+        let date = test_date();
+
+        let shown = listed(&routes, &state);
+        let keys = online_keys(&shown, &state, date);
+        // 前 4 张中转 × 2 段；直达不单独排（它已经在查询那一板里）。
+        assert_eq!(keys.len(), ONLINE_CARDS * 2, "只查前几张中转");
+        // 第 5、6 张（中转站 站104 / 站105）不在前几张里。
+        assert!(
+            !keys
+                .iter()
+                .any(|key| key.from == "站104" || key.to == "站104")
+        );
+        assert!(
+            !keys
+                .iter()
+                .any(|key| key.from == "站105" || key.to == "站105")
+        );
+
+        // 点开第 6 张：它即使排在后面也要查。
+        let opened = routes[5].card_key().unwrap();
+        state.online_open.insert(opened);
+        let shown = listed(&routes, &state);
+        let keys = online_keys(&shown, &state, date);
+        assert_eq!(keys.len(), ONLINE_CARDS * 2 + 2, "点开的那张也排进去");
+        assert!(keys.iter().any(|key| key.from == "站105"));
+    }
+
+    /// 跨天的那一段要按它自己的出发日期查（不是查询日）。
+    #[test]
+    fn online_keys_use_each_leg_date() {
+        let route = Route {
+            legs: vec![
+                timed_leg(1, 10, 100, 480, 540),
+                // 第二段是次日 07:30 出发。
+                timed_leg(2, 100, 20, 24 * 60 + 450, 24 * 60 + 600),
+            ],
+        };
+        let state = RouteState::default();
+        let date = test_date();
+        let shown = listed(std::slice::from_ref(&route), &state);
+        let keys = online_keys(&shown, &state, date);
+        assert_eq!(keys.len(), 2);
+        assert_eq!(keys[0].date, date);
+        assert_eq!(keys[1].date, date.tomorrow().unwrap(), "次日那一段按次日查");
     }
 
     #[test]
