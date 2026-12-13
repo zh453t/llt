@@ -257,8 +257,19 @@
   下面一段一块：上车站 → 车次（段历时 + 「展开」经停站）→ 下车站，段间画「换乘 x 分」）。
   `Route.legs` 是 `Vec<Leg>`，视图按长度画、不写死段数：数据侧直达走 `Route::direct`
   （一个 `OdResult` 一段），中转走 `Route::from_plan`（一套 `lltdb::TransferPlan` 一段一段搬，
-  换乘等待挂在后一段的 `wait_min` 上）。中转查询落地后在 `LltApp::od_routes` 里把方案交给它，
-  `route.rs` 一行不用改。
+  换乘等待挂在后一段的 `wait_min` 上）。`LltApp::od_routes` 把两边拼在一起交给
+  `cards_ui`；抬头跨天会补「+N天」。
+- **中转候选按需查、只查一次**：`LltApp::refresh_od_transfers` 在切到路线视图时才跑
+  `Db::transfer_search`（`max_transfers = OD_TRANSFER_STOPS`、`min_transfers = 1`、
+  `depart_after = 0`、`limit = OD_TRANSFER_LIMIT`）。表格视图用不到它，第一次查询还要
+  建整张停站图（约 140 ms），所以别挪回 `refresh_od` 里跟着每次输入跑。
+  `min_transfers = 1` 是必须的：中转查询本身也会返回 0 次换乘的方案，和 `od_results`
+  重复；窗口（「出发晚于」）不进查询，交给 `keeps` 现筛。
+- **中转要筛，直达一条不删**（`pareto_transfers`，在 `keeps` 之后、`sorted` 之前）：
+  按发车小时分档，档内一条中转若被「发车不更早、到达不更晚、换乘不多于它」的
+  （直达也算）支配就删；再按这条线上最快中转的 `TRANSFER_MAX_SLOWDOWN` 倍砍掉过慢的；
+  每档最多留 `TRANSFER_PER_BUCKET` 条。**票价不参与**：本地票价是按里程分档的普速表价，
+  不是真钱（动车二等座差 4 倍以上），拿它当门槛会把动车按硬座算。
 - **路线的「筛 / 排」在 `cards_ui` 里现做，不在 `od_routes`**：`RouteState` 存
   「出发晚于」窗口（`after`，查询日的第几分钟）和自己的 `sort`（默认出发升序）。
   `keeps` 只放**当日开行**且出发不早于窗口的——当日不开行的车没有开关，一律不列

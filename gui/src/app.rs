@@ -18,10 +18,15 @@ use crate::{columns, config, fonts, theme};
 use lltdb::date::{date_window, date_ymd, from_ymd, today, weekday_cn, ymd};
 use lltdb::extras::{DiningCar, Duty, DutySegment, ViaPoint};
 use lltdb::fare::{Fare, FareQuery, yuan};
+use lltdb::transfer::{TransferPlan, TransferQuery};
 use lltdb::{Db, OdResult, StationStop, Stop, TrainDetail, TrainSummary};
 use lltnet::{FareSlot, OnlineTicket, SeatClass, TicketAvailability, TrainTimetable};
 
 const OD_RESULT_LIMIT: usize = 500;
+/// 路线视图里接几次中转：一次（与 12306 同口径）；核心支持更多，见 `lltdb::transfer`。
+const OD_TRANSFER_STOPS: usize = 1;
+/// 中转候选取多少套：结果按发车时间截，取小了会把下午的车全切掉。
+const OD_TRANSFER_LIMIT: usize = 500;
 /// 输入/点击停止多久之后才落盘：逐键写盘既浪费，也会把半截输入写进配置。
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
 /// 触摸屏上按住列分隔线多久才开始调整列宽（秒）。
@@ -174,7 +179,7 @@ enum OdField {
 enum OdView {
     /// 直达车次表格（原有行为）。
     Table,
-    /// 路线视图：还没实现，见 [`LltApp::od_route_ui`]。
+    /// 路线视图（直达 + 中转的行程卡片），见 [`LltApp::od_route_ui`]。
     Route,
 }
 
@@ -194,6 +199,17 @@ impl OdView {
             OdView::Route => "表格",
         }
     }
+}
+
+/// 站站查询解析出来的站集合与日期。
+///
+/// 中转候选不跟着每次输入就跑（建图 + 一次中转查询是几十毫秒），切到路线视图时
+/// 按这份计划现查一次，见 [`LltApp::refresh_od_transfers`]。
+#[derive(Clone)]
+struct OdPlanQuery {
+    from: Vec<i64>,
+    to: Vec<i64>,
+    date: Date,
 }
 
 /// 同城查询/车站筛选里的一个车站。
@@ -321,6 +337,12 @@ pub struct LltApp {
     od_missing: Option<OdField>,
     od_suggestions: Vec<String>,
     od_results: Vec<OdResult>,
+    /// 这次查询解析出的站集合与日期：路线视图按需再查中转时用。
+    od_plan_query: Option<OdPlanQuery>,
+    /// 中转方案（`lltdb` 的结果，还没摊成 [`route::Route`]）。
+    od_transfers: Vec<TransferPlan>,
+    /// 中转方案是否已与当前查询同步：切到路线视图时才现查，表格视图不查。
+    od_transfers_ready: bool,
     /// 路线视图的界面状态（哪几段展开了、展开的段的经停站）。
     route_state: route::RouteState,
     /// 当前查询选中的实际出发站 / 到达站名；本地一条直达都没有时，用它们
@@ -516,6 +538,9 @@ impl LltApp {
             od_missing: None,
             od_suggestions: Vec::new(),
             od_results: Vec::new(),
+            od_plan_query: None,
+            od_transfers: Vec::new(),
+            od_transfers_ready: false,
             route_state: route::RouteState::default(),
             od_from_stations: Vec::new(),
             od_to_stations: Vec::new(),
@@ -1021,6 +1046,9 @@ impl LltApp {
         self.error = None;
         self.online.cancel();
         self.od_results.clear();
+        self.od_transfers.clear();
+        self.od_transfers_ready = false;
+        self.od_plan_query = None;
         self.od_from_stations.clear();
         self.od_to_stations.clear();
         self.od_truncated = false;
@@ -1128,6 +1156,11 @@ impl LltApp {
         }
 
         let date = self.dates.get(Tab::Od);
+        self.od_plan_query = Some(OdPlanQuery {
+            from: from_indices.clone(),
+            to: to_indices.clone(),
+            date,
+        });
         match db.od_search_multi_on(&from_indices, &to_indices, date, OD_RESULT_LIMIT) {
             Ok((rows, truncated)) => {
                 self.od_results = rows;
@@ -1139,6 +1172,33 @@ impl LltApp {
                 }
             }
             Err(err) => self.error = Some(format!("站站查询失败：{err}")),
+        }
+    }
+
+    /// 中转候选：只在要看路线视图时查一次。
+    ///
+    /// 表格视图用不到它，而第一次查询要建整张停站图（约 140 ms），后面每次几十毫秒，
+    /// 所以不跟着每次输入跑；`refresh_od` 会把 `od_transfers_ready` 清掉，
+    /// 下一次画路线视图时现查。窗口（「出发晚于」）不进查询：那是视图里可调的，
+    /// 交给 `route::keeps` 现筛，改了窗口不用重查。
+    fn refresh_od_transfers(&mut self) {
+        self.od_transfers_ready = true;
+        self.od_transfers.clear();
+        let outcome = {
+            let (Some(db), Some(plan)) = (self.db.as_ref(), self.od_plan_query.as_ref()) else {
+                return;
+            };
+            let mut request = TransferQuery::new(&plan.from, &plan.to, plan.date);
+            request.max_transfers = OD_TRANSFER_STOPS;
+            // 直达走站站结果那一路，这里只要真的换乘过的方案，别重复也别占 `limit`。
+            request.min_transfers = 1;
+            request.depart_after = 0;
+            request.limit = OD_TRANSFER_LIMIT;
+            db.transfer_search(&request)
+        };
+        match outcome {
+            Ok((plans, _)) => self.od_transfers = plans,
+            Err(err) => self.error = Some(format!("中转查询失败：{err}")),
         }
     }
 
@@ -2701,7 +2761,10 @@ impl LltApp {
     ///
     /// 数据只有本地库：12306 补录的行没有 `train_index`，摊不成段，不画在这里。
     fn od_route_ui(&mut self, ui: &mut Ui) {
-        if self.od_results.is_empty() {
+        if !self.od_transfers_ready {
+            self.refresh_od_transfers();
+        }
+        if self.od_results.is_empty() && self.od_transfers.is_empty() {
             ui.add_space(theme::GAP_XS);
             match self.od_message.as_deref() {
                 Some(message) => empty_state(ui, "站站", message),
@@ -2714,7 +2777,7 @@ impl LltApp {
             // 与表格上方那句同一口径：截断发生在 `lltdb` 里，开场就交代一声。
             ui.label(
                 meta(format!(
-                    "候选超过 {OD_RESULT_LIMIT} 趟，只显示前 {OD_RESULT_LIMIT} 趟"
+                    "直达车次超过 {OD_RESULT_LIMIT} 趟，只显示前 {OD_RESULT_LIMIT} 趟"
                 ))
                 .weak(),
             );
@@ -2733,13 +2796,15 @@ impl LltApp {
         }
     }
 
-    /// 路线视图的数据：站站结果 → 路线清单。
+    /// 路线视图的数据：站站结果 + 中转方案 → 路线清单。
     ///
     /// 顺序与表格一致（开行的在前，两组各自按当前排序），所以表格 ↔ 路线切来切去
-    /// 不会洗牌。含中转的接口在这里：`lltdb` 的中转方案落地后，每套交给
-    /// [`route::Route::from_plan`] 加进这个 `Vec` 即可（段数跟着方案走），视图那边不用改。
+    /// 不会洗牌。直达与中转混在一起交给 [`route::cards_ui`]：那里按窗口筛，
+    /// 直达一条不删，中转只留同一发车档内不受支配的（见 `route::pareto_transfers`）。
     fn od_routes(&self) -> Vec<route::Route> {
-        route::from_od_results(&self.od_results)
+        let mut routes = route::from_od_results(&self.od_results);
+        routes.extend(self.od_transfers.iter().map(route::Route::from_plan));
+        routes
     }
 
     /// 站站自动列：在线查询关着时不摆余票列，避免空列占地方。

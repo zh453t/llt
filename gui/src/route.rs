@@ -21,7 +21,9 @@
 //! 列表顶上那行是这一页自己的条件：**「出发晚于」时间窗口**（默认取当前时刻，见
 //! [`RouteState::reset_window`]），排序在桌面跟着这一行、在触摸屏落在底栏（见 [`sort_ui`]）。
 //! 只列当天真能走的：当日不开行的一律不列，出发早于窗口的也排出去——列出来却走不了的
-//! 路线比空列表更糟。
+//! 路线比空列表更糟。**直达一条不删**（这是时刻表视图，用户按发车挑）；中转只留
+//! 「同一发车档内不受支配」的（见 [`pareto_transfers`]），否则同一对车换个中转站、
+//! 或同一小时里又慢又绕的那几条会把列表占满。
 //!
 //! 时间窗口用**小时 / 分钟两个 `DragValue`**，不用「288 项的下拉列表」：`DragValue` 既能
 //! 拖也能点开直接敲数字（键盘输入），也是 egui 作者在 Q&A 里给的做法（emilk/egui#4379）。
@@ -146,9 +148,7 @@ impl Route {
 
     /// 含中转的路线：段数与等待都按 `lltdb` 的方案走，不写死两段。
     ///
-    /// 现在界面还没接中转查询（`LltApp::od_routes` 只摊直达），所以只有测试在用；
-    /// 接上以后把每套 [`TransferPlan`] 交给它，视图不用改。
-    #[allow(dead_code)]
+    /// 调用方把每套 [`TransferPlan`] 交给它，段数跟着方案走，视图不用改。
     pub(crate) fn from_plan(plan: &TransferPlan) -> Self {
         let mut legs = Vec::with_capacity(plan.legs.len());
         for (index, leg) in plan.legs.iter().enumerate() {
@@ -259,6 +259,85 @@ fn keeps(route: &Route, state: &RouteState) -> bool {
     route.running() && route.depart_min() >= state.after
 }
 
+/// 中转候选按发车小时分档：档内比一比，档与档之间不比。
+///
+/// 列表本来就是按发车时间排的菜单，10 点出发不是 8 点出发的替代品：拿全天的
+/// 最优当标尺会把一天里除了最早那几条以外的全删掉。
+const TRANSFER_BUCKET_MIN: i64 = 60;
+
+/// 每个发车小时最多摆几条中转：多了就是同一小时里「差十几分钟」的同款卡片。
+const TRANSFER_PER_BUCKET: usize = 3;
+
+/// 耗时超过「这条线上最快的中转」几倍就不要了。
+///
+/// 相对口径：长线（两三天才到、车又稀）自动放宽，短线（高铁一天几十趟）收得紧。
+/// 用来兜住「等 7 小时换一趟车」那种虽然合法、但不该当推荐摆出来的方案。
+const TRANSFER_MAX_SLOWDOWN: i64 = 2;
+
+/// 中转只留同一发车小时里「不输给同档任何走法」的那几条，直达车次**一条不删**。
+///
+/// 同一小时里，若有一条发车不更早、到达不更晚、换乘次数不多于它的（直达也算），
+/// 这条中转就没有留的理由——「晚走还早到」的那条已经把它的价值包圆了。另外，
+/// 耗时超过这条线上最快中转 [`TRANSFER_MAX_SLOWDOWN`] 倍的也一并去掉。比的是
+/// 到达 / 出发 / 换乘次数 / 历时，**不比票价**：本地票价是按里程分档的普速表价，
+/// 不是真钱，拿它当门槛会把动车按硬座算，反而误删。
+///
+/// 跨小时不比较（晚一小时出发是用户的选择，不是这条路线的毛病），最后每个小时按到达取前
+/// [`TRANSFER_PER_BUCKET`] 条，档内按到达、再按出发定序，保证同一输入同一结果。
+fn pareto_transfers(routes: Vec<&Route>) -> Vec<&Route> {
+    let mut keep = vec![false; routes.len()];
+    let mut hours: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
+    for (index, route) in routes.iter().enumerate() {
+        if route.legs.len() == 1 {
+            // 直达一条不删，但它也是这一小时里的「更优走法」。
+            keep[index] = true;
+        }
+        let slot = route.depart_min().div_euclid(TRANSFER_BUCKET_MIN);
+        hours.entry(slot).or_default().push(index);
+    }
+    let fastest_transfer = routes
+        .iter()
+        .filter(|route| route.legs.len() > 1)
+        .map(|route| route.total_min())
+        .min()
+        .unwrap_or(0);
+    for (_, group) in hours {
+        let mut survivors: Vec<usize> = group
+            .iter()
+            .copied()
+            .filter(|&index| {
+                routes[index].legs.len() > 1
+                    && routes[index].total_min() <= fastest_transfer * TRANSFER_MAX_SLOWDOWN
+                    && !group.iter().any(|&other| {
+                        other != index
+                            && routes[other].depart_min() >= routes[index].depart_min()
+                            && routes[other].arrive_min() <= routes[index].arrive_min()
+                            && routes[other].legs.len() <= routes[index].legs.len()
+                            && (routes[other].depart_min() > routes[index].depart_min()
+                                || routes[other].arrive_min() < routes[index].arrive_min()
+                                || routes[other].legs.len() < routes[index].legs.len())
+                    })
+            })
+            .collect();
+        survivors.sort_by_key(|&index| {
+            (
+                routes[index].arrive_min(),
+                routes[index].depart_min(),
+                routes[index].legs.len(),
+            )
+        });
+        for &index in survivors.iter().take(TRANSFER_PER_BUCKET) {
+            keep[index] = true;
+        }
+    }
+    routes
+        .into_iter()
+        .enumerate()
+        .filter(|(index, _)| keep[*index])
+        .map(|(_, route)| route)
+        .collect()
+}
+
 /// 路线自己的排序键（都是查询日 00:00 起算的分钟数）。
 fn route_sort_key(route: &Route, key: SortKey) -> i64 {
     match key {
@@ -300,13 +379,12 @@ pub(crate) fn cards_ui(
 ) -> Option<i64> {
     controls_ui(ui, state, sort_here);
     let mut opened = None;
-    let listed = sorted(
-        routes
-            .iter()
-            .filter(|route| keeps(route, state))
-            .collect::<Vec<_>>(),
-        state.sort,
-    );
+    // 先按窗口筛，再删档内被支配的中转，最后才排序：窗口一动，筛的就是新的那一批。
+    let visible = routes
+        .iter()
+        .filter(|route| keeps(route, state))
+        .collect::<Vec<_>>();
+    let listed = sorted(pareto_transfers(visible), state.sort);
     if listed.is_empty() {
         empty_state(
             ui,
@@ -410,6 +488,10 @@ fn card_ui(
     let total = route.total_min();
     ui.horizontal_wrapped(|ui| {
         ui.label(bold(format!("{} → {}", first.depart, last.arrive)));
+        // 中转可能跨天：抬头也要标出来，不然「06:34 → 17:16」会被当成当天到。
+        if route.arrive_min() >= 24 * 60 {
+            ui.label(meta(format!("+{}天", route.arrive_min() / (24 * 60))).weak());
+        }
         ui.label(meta(fmt_duration(total)).weak());
         if !route.running() {
             ui.label(meta("当日不开行").weak());
@@ -608,6 +690,45 @@ mod tests {
     fn clock_min(text: &str) -> i64 {
         let (hour, minute) = text.split_once(':').expect("测试时刻写 HH:MM");
         hour.parse::<i64>().expect("小时") * 60 + minute.parse::<i64>().expect("分钟")
+    }
+
+    /// `395` → `06:35`（造多段用例时用）。
+    fn hhmm(minutes: i64) -> String {
+        format!("{:02}:{:02}", minutes.div_euclid(60) % 24, minutes % 60)
+    }
+
+    /// 按绝对分钟造一段（筛选只看发车 / 到达，段内时刻按分钟给）。
+    fn timed_leg(train: i64, from: i64, to: i64, depart: i64, arrive: i64) -> Leg {
+        Leg {
+            train_index: train,
+            train: format!("G{train}"),
+            from_station: format!("站{from}"),
+            from_index: from,
+            to_station: format!("站{to}"),
+            to_index: to,
+            depart: hhmm(depart),
+            arrive: hhmm(arrive),
+            depart_min: depart,
+            arrive_min: arrive,
+            duration_min: arrive - depart,
+            running: true,
+            wait_min: None,
+        }
+    }
+
+    /// 造一条 `legs` 段、发车 `depart`、到达 `arrive` 的路线（中途站在 9000 号，互不影响）。
+    fn timed_route(from: i64, to: i64, depart: i64, arrive: i64, legs: usize) -> Route {
+        let legs = legs.max(1);
+        let span = arrive - depart;
+        let mut built = Vec::with_capacity(legs);
+        for index in 0..legs {
+            let leg_from = if index == 0 { from } else { 9000 };
+            let leg_to = if index + 1 == legs { to } else { 9000 };
+            let start = depart + span * index as i64 / legs as i64;
+            let end = depart + span * (index as i64 + 1) / legs as i64;
+            built.push(timed_leg(index as i64 + 1, leg_from, leg_to, start, end));
+        }
+        Route { legs: built }
     }
 
     /// 一条直达路线（一段）：出发钟点 + 历时，到达钟点现算。
@@ -904,5 +1025,87 @@ mod tests {
         // 下车站不在这趟车的停站表里：宁可不画经停站，也不要画错。
         let leg = leg(1, 10, 99, "06:00", "07:30");
         assert!(between(&stops, &leg).is_empty(), "站对不上时返回空");
+    }
+
+    #[test]
+    fn direct_routes_are_never_filtered() {
+        // 直达是时刻表视图：同一小时里又慢又晚的也照画，用户按发车挑。
+        let early = timed_route(1, 2, 480, 780, 1);
+        let slow = timed_route(1, 2, 500, 900, 1);
+        let slowest = timed_route(1, 2, 520, 1000, 1);
+        let kept = pareto_transfers(vec![&early, &slow, &slowest]);
+        assert_eq!(kept.len(), 3, "直达一条都不该被筛掉");
+    }
+
+    #[test]
+    fn dominated_transfer_is_dropped() {
+        // 同一发车档（08:xx）里：05 分后开发、20 分后到，没有任何理由留它。
+        let good = timed_route(1, 2, 500, 780, 2);
+        let bad = timed_route(1, 2, 480, 800, 2);
+        let kept = pareto_transfers(vec![&bad, &good]);
+        assert_eq!(kept.len(), 1);
+        assert!(std::ptr::eq(kept[0], &good), "留更晚出发、更早到的那条");
+    }
+
+    #[test]
+    fn later_departure_with_the_same_arrival_wins() {
+        // 同样 13:00 到：08:00 走的要在中转站多等 40 分钟，留 08:40 那条。
+        let early = timed_route(1, 2, 480, 780, 2);
+        let late = timed_route(1, 2, 520, 780, 2);
+        let kept = pareto_transfers(vec![&early, &late]);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].depart_min(), 520);
+    }
+
+    #[test]
+    fn different_departure_buckets_are_not_compared() {
+        // 07:xx 出发的哪怕更慢，也不是 08:xx 那条的替代品。
+        let earlier = timed_route(1, 2, 470, 900, 2);
+        let later = timed_route(1, 2, 480, 780, 2);
+        let kept = pareto_transfers(vec![&earlier, &later]);
+        assert_eq!(kept.len(), 2, "跨档不互相比");
+    }
+
+    #[test]
+    fn same_hour_direct_beats_the_transfer() {
+        // 同一小时里直达 08:40 发、13:00 到：08:00 发、13:10 到的中转没有理由留着。
+        let direct = timed_route(1, 2, 520, 780, 1);
+        let transfer = timed_route(1, 2, 480, 790, 2);
+        let kept = pareto_transfers(vec![&transfer, &direct]);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].legs.len(), 1, "留下的应当是直达");
+    }
+
+    /// 比这条线上最快中转慢一倍以上的不留：等 7 小时那种方案不该当推荐摆出来。
+    #[test]
+    fn transfers_far_slower_than_the_best_are_dropped() {
+        let quick = timed_route(1, 2, 480, 660, 2); // 3 小时
+        let slow = timed_route(1, 2, 700, 1300, 2); // 10 小时，另一个小时档
+        let kept = pareto_transfers(vec![&quick, &slow]);
+        assert_eq!(kept.len(), 1, "慢过两倍的整条去掉");
+        assert_eq!(kept[0].arrive_min(), 660);
+    }
+
+    #[test]
+    fn each_departure_hour_keeps_at_most_three() {
+        // 同一小时里 5 条互不支配（到达越来越早）的中转：只摆到得最早的 3 条。
+        let routes: Vec<Route> = (0..5)
+            .map(|index| timed_route(1, 2, 480 + index * 5, 900 + index * 10, 2))
+            .collect();
+        let kept = pareto_transfers(routes.iter().collect());
+        assert_eq!(kept.len(), TRANSFER_PER_BUCKET, "同一小时最多摆三条");
+        // 留下的是到达最早的那三条。
+        let arrives: Vec<i64> = kept.iter().map(|route| route.arrive_min()).collect();
+        assert_eq!(arrives, vec![900, 910, 920]);
+    }
+
+    #[test]
+    fn more_transfers_with_a_later_arrival_is_dropped() {
+        // 两段就到的，比三段还晚到的那条更值得留。
+        let two = timed_route(1, 2, 500, 780, 2);
+        let three = timed_route(1, 2, 480, 820, 3);
+        let kept = pareto_transfers(vec![&three, &two]);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].legs.len(), 2);
     }
 }
