@@ -4400,6 +4400,9 @@ impl LltApp {
         set_side_panels_width(ui, side_panels);
 
         // 横屏：改成左右三栏——竖排入口窄栏 + 控件列 + 结果表。
+        // `side_controls` 要先置位：横屏下面没有机会再赋值（分支末尾就 return 了），
+        // 沿用上一帧的值会让路线视图把控件在结果列里再画一遍。
+        self.side_controls = landscape || rail;
         if landscape && !touch_page {
             // 入口横着铺成一行要吃掉一整行（43 点 + 分隔线 = 横屏高度的七分之一），
             // 所以这里跟折叠后一样竖排：入口常驻，折叠只收起右边的控件列。
@@ -4465,7 +4468,6 @@ impl LltApp {
         }
 
         // 桌面竖屏：左栏放查询条件 + 视图切换 + 筛选 + 在线 + 统计，右栏是结果。
-        self.side_controls = landscape || rail;
         if rail {
             let width = (ui.available_width() * theme::RAIL_WIDTH_RATIO)
                 .clamp(theme::RAIL_MIN_WIDTH, theme::RAIL_MAX_WIDTH);
