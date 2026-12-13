@@ -116,6 +116,11 @@ pub struct TransferQuery {
     pub depart_after: i64,
     /// 最大换乘次数：`0` 只查直达，`1` 查一次换乘，……上限见 [`MAX_TRANSFERS`]。
     pub max_transfers: usize,
+    /// 最少换乘几次才收进结果（默认 `0`，即直达也要）。
+    ///
+    /// 只想看「真的换乘」的方案时设为 `1`：直达已经有站站查询那一路，重复收进来
+    /// 既会跟那边打架，也会把 `limit` 占掉。
+    pub min_transfers: usize,
     /// 最短换乘时间（分钟，含边界）。
     pub min_wait: i64,
     /// 最长换乘时间（分钟，含边界）；`None` 用 [`DEFAULT_MAX_WAIT`]。
@@ -156,6 +161,7 @@ impl TransferQuery {
             date,
             depart_after: 0,
             max_transfers: 1,
+            min_transfers: 0,
             min_wait: DEFAULT_MIN_WAIT,
             max_wait: None,
             max_total: None,
@@ -591,6 +597,8 @@ struct Search<'a> {
     max_total: i64,
     /// 最多乘几段（换乘次数 + 1）。
     max_legs: usize,
+    /// 最少乘几段才收进结果。
+    min_legs: u8,
     from_slots: Vec<u32>,
     from_set: Vec<bool>,
     to_set: Vec<bool>,
@@ -715,6 +723,7 @@ impl<'a> Search<'a> {
             max_wait,
             max_total,
             max_legs: query.max_transfers.min(MAX_TRANSFERS) + 1,
+            min_legs: (query.min_transfers.min(query.max_transfers) + 1) as u8,
             from_slots,
             from_set,
             to_set,
@@ -1108,8 +1117,10 @@ impl<'a> Search<'a> {
                 parent: parent.unwrap_or(u32::MAX),
             };
             if self.to_set[station as usize] {
-                let id = self.push(label);
-                self.results.push(id);
+                if legs >= self.min_legs {
+                    let id = self.push(label);
+                    self.results.push(id);
+                }
                 continue;
             }
             if self.visited(parent, station) {
@@ -1750,6 +1761,23 @@ mod tests {
         assert_eq!(two[0].legs[1].code, "G2");
         assert_eq!(two[1].transfers(), 2);
         assert_eq!(two[1].legs[2].code, "G5");
+    }
+
+    /// 只要「真的换乘过」的方案：直达已经有站站查询那一路，别在这里重复收一份。
+    #[test]
+    fn min_transfers_can_drop_direct_plans() {
+        let fixture = two_legs();
+        let mut query = TransferQuery::new(&[], &[], date());
+        query.min_transfers = 1;
+        let direct = fixture.search(&["甲"], &["乙"], query.clone());
+        assert!(
+            direct.is_empty(),
+            "min_transfers=1 时 0 次换乘的方案不该出现"
+        );
+
+        let plans = fixture.search(&["甲"], &["丙"], query);
+        assert_eq!(plans.len(), 1);
+        assert_eq!(plans[0].transfers(), 1, "换乘过的方案照常返回");
     }
 
     #[test]
