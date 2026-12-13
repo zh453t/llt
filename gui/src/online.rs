@@ -587,18 +587,6 @@ impl OnlineQueries {
         find_row(rows, code)
     }
 
-    /// 这个站对最近一次成功查询距今多久：卡片上写「截至 HH:MM」用。
-    pub fn fetched_ago(&self, date: Date, from: &str, to: &str) -> Option<std::time::Duration> {
-        let key = Key {
-            from: self.alias(from).to_owned(),
-            to: self.alias(to).to_owned(),
-            date,
-        };
-        let entry = self.entries.get(&key)?;
-        entry.data.as_ref().ok()?;
-        Some(entry.at.elapsed())
-    }
-
     /// 某个站对的全部在线车次；给「补充本地库没有的车次」用。
     pub fn rows_for(
         &self,

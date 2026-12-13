@@ -46,8 +46,8 @@ use lltdb::transfer::{TransferLeg, TransferPlan};
 use lltdb::{Db, OdResult, Stop};
 
 use crate::app::{
-    SortKey, SortState, TicketSummary, bold, empty_state, fmt_duration, leg_ticket_summary,
-    link_cell, meta, now_minute, od_display_code, online_lowest_price, sort_chips, ticket_badge,
+    SortKey, SortState, bold, empty_state, fmt_duration, leg_ticket_summary, link_cell, meta,
+    now_minute, od_display_code, online_lowest_price, sort_chips, ticket_badge,
 };
 use crate::online::{Key as OnlineKey, OnlineQueries};
 use crate::theme;
@@ -236,9 +236,16 @@ impl Route {
     /// 整条路线的票价（角）：各段之和；**任何一段没有价就是 `None`**
     /// ——宁可不显示，也不给一个少算了某段的数。
     fn fare_total(&self) -> Option<i64> {
+        self.fare_total_of(None)
+    }
+
+    /// 抬头那个合计：在线开着时按每段**实际显示的**价（实时价优先、缺了退回本地
+    /// 参考价）加起来，所以合计永远等于下面各段之和。
+    fn fare_total_of(&self, online: Option<OnlineView<'_>>) -> Option<i64> {
         let mut total = 0;
         for leg in &self.legs {
-            total += leg.fare?;
+            let (price, _) = leg_online(online, leg);
+            total += price.or(leg.fare)?;
         }
         Some(total)
     }
@@ -299,7 +306,7 @@ pub(crate) struct RouteState {
     /// 这一页自己的排序，默认出发时间升序；和表格的 `od_sort` 互不影响。
     sort: SortState,
     /// 点开过在线明细的卡片：这些卡即使不在排序前几张，也要查在线。
-    online_open: BTreeSet<CardKey>,
+    online_wanted: BTreeSet<CardKey>,
 }
 
 impl RouteState {
@@ -457,7 +464,7 @@ pub(crate) fn online_keys(listed: &[&Route], state: &RouteState, date: Date) -> 
     for route in listed {
         let opened = route
             .card_key()
-            .is_some_and(|key| state.online_open.contains(&key));
+            .is_some_and(|key| state.online_wanted.contains(&key));
         if route.legs.len() > 1 {
             if !opened && transfers >= ONLINE_CARDS {
                 continue;
@@ -652,22 +659,23 @@ fn card_ui(
     ui.horizontal_wrapped(|ui| {
         ui.label(bold(arrival));
         ui.label(meta(fmt_duration(total)).weak());
-        fare_ui(ui, route.fare_total(), FARE_TOTAL_TIP);
+        // 开关打开就用 12306 实时价（缺哪段就退回那段的本地参考价），合计始终等于
+        // 下面各段显示的数之和——用户能对着加。
+        fare_ui(
+            ui,
+            route.fare_total_of(online),
+            if online.is_some() {
+                FARE_ONLINE_TOTAL_TIP
+            } else {
+                FARE_TOTAL_TIP
+            },
+        );
         if !route.running() {
             ui.label(meta("当日不开行").weak());
         }
-        if let Some(view) = online {
-            online_badge_ui(ui, route, state, view);
-        }
     });
-    if online.is_some()
-        && route
-            .card_key()
-            .is_some_and(|key| state.online_open.contains(&key))
-    {
-        online_detail_ui(ui, route, online);
-    }
     ui.add_space(theme::GAP_XS);
+    let card = route.card_key();
     for leg in &route.legs {
         if let Some(wait) = leg.wait_min {
             ui.add_space(theme::GAP_XS);
@@ -675,7 +683,7 @@ fn card_ui(
             ui.add_space(theme::GAP_XS);
         }
         station_ui(ui, &leg.from_station, &leg.depart, leg.depart_min, base);
-        leg_ui(ui, leg, state, db, opened);
+        leg_ui(ui, leg, card, state, db, online, opened);
         station_ui(ui, &leg.to_station, &leg.arrive, leg.arrive_min, base);
     }
 }
@@ -695,8 +703,31 @@ fn day_offset(minute: i64, base: i64) -> Option<i64> {
 
 /// 一段票价的角注：这是本地参考价，别当成 12306 实价。
 const FARE_LEG_TIP: &str = "本地参考价：区间票价表里的最低席别，不含在线实时价";
+/// 同一处，在线查询打开且拿到了实时价。
+const FARE_ONLINE_LEG_TIP: &str = "12306 实时价（最低席别）";
+/// 抬头的合计：在线查询打开时按实时价加。
+const FARE_ONLINE_TOTAL_TIP: &str = "12306 实时价；各段分别计价，和同里程直达票不同价";
 /// 整条路线的票价是各段**分别买票**之和。
 const FARE_TOTAL_TIP: &str = "各段分别计价的合计；中转不在通票里，和同里程直达票不同价";
+
+/// 一段的在线数据：`(最低价, 余票文案)`；没查到就是 `(None, None)`。
+///
+/// 余票文案与结果表「余票」列同一套口径（`leg_ticket_summary` + `ticket_badge`），
+/// 多段不在这里合并——每段各自显示，缺哪段一眼看得出来。
+fn leg_online(view: Option<OnlineView<'_>>, leg: &Leg) -> (Option<i64>, Option<String>) {
+    let Some(view) = view else {
+        return (None, None);
+    };
+    let row = view.queries.leg_row(
+        leg_date(view.date, leg),
+        &leg.from_station,
+        &leg.to_station,
+        &leg.train,
+    );
+    let summary = leg_ticket_summary(row, &leg.train, leg.seat_mask);
+    let price = row.and_then(|row| online_lowest_price(row, &leg.train, leg.seat_mask));
+    (price, ticket_badge(&summary))
+}
 
 /// 票价：`￥123.5`；没有价就 `—`（和结果表的票价列一个写法）。
 ///
@@ -711,166 +742,6 @@ fn fare_ui(ui: &mut Ui, fare: Option<i64>, tip: &str) {
         .size(theme::FONT_META)
         .weak();
     ui.label(text).on_hover_text(tip);
-}
-
-/// 一枚卡片的在线余票徽标：`二等 12` / `无票` / `查余票`，点一下展开明细。
-///
-/// 只在「在线查询」打开时画。点开等于两件事：把这套方案排进查询队列（不在
-/// 排序前几张的也查），以及展开每段的席别 / 价 / 取数时刻。
-fn online_badge_ui(ui: &mut Ui, route: &Route, state: &mut RouteState, view: OnlineView<'_>) {
-    let Some(key) = route.card_key() else {
-        return;
-    };
-    let summary = card_ticket(view, route);
-    let open = state.online_open.contains(&key);
-    let text = match (&summary, open) {
-        (_, true) => "收起".to_owned(),
-        (CardTicket::Known(badge), false) => badge.clone(),
-        (CardTicket::Unknown, false) => "查余票".to_owned(),
-    };
-    let response = ui
-        .add(egui::Button::new(meta(text).weak()).frame(false))
-        .on_hover_text(online_hover(view, route, &summary));
-    if response.clicked() {
-        if open {
-            state.online_open.remove(&key);
-        } else {
-            state.online_open.insert(key);
-        }
-    }
-}
-
-/// 徽标背后的一行汇总：要么是「最紧的那一段」的余票，要么是未知。
-enum CardTicket {
-    /// 每段都有票：带上最紧那一段的席别与余量（`二等 12`）。
-    Known(String),
-    /// 有段没数据 / 卖完 / 12306 没返回这趟车。
-    Unknown,
-}
-
-/// 汇总一套方案的在线余票：任一段没票就是「无票」，任一段没数据就是「未知」。
-fn card_ticket(view: OnlineView<'_>, route: &Route) -> CardTicket {
-    let mut worst: Option<(String, i64)> = None;
-    let mut sold_out = false;
-    for leg in &route.legs {
-        let row = view.queries.leg_row(
-            leg_date(view.date, leg),
-            &leg.from_station,
-            &leg.to_station,
-            &leg.train,
-        );
-        match leg_ticket_summary(row, &leg.train, leg.seat_mask) {
-            summary @ TicketSummary::Available(_, av) => {
-                let count = match av {
-                    lltnet::TicketAvailability::Count(count) => i64::from(count),
-                    _ => i64::MAX,
-                };
-                // 取最紧的那一段：中转要两段都买得到，少的那边才作数。
-                let text = ticket_badge(&summary).unwrap_or_default();
-                if worst.as_ref().is_none_or(|(_, best)| count < *best) {
-                    worst = Some((text, count));
-                }
-            }
-            TicketSummary::SoldOut => sold_out = true,
-            TicketSummary::Unknown => return CardTicket::Unknown,
-        }
-    }
-    match (sold_out, worst) {
-        (true, _) => CardTicket::Known("无票".to_owned()),
-        (false, Some((text, _))) => CardTicket::Known(text),
-        (false, None) => CardTicket::Unknown,
-    }
-}
-
-/// 徽标的悬停说明：每段一行，末尾写「截至 HH:MM」。
-fn online_hover(view: OnlineView<'_>, route: &Route, summary: &CardTicket) -> String {
-    let mut lines = Vec::new();
-    for leg in &route.legs {
-        let row = view.queries.leg_row(
-            leg_date(view.date, leg),
-            &leg.from_station,
-            &leg.to_station,
-            &leg.train,
-        );
-        let text = match leg_ticket_summary(row, &leg.train, leg.seat_mask) {
-            TicketSummary::Available(seat, av) => {
-                format!("{} {}", seat.short_label(), crate::app::ticket_text(av))
-            }
-            TicketSummary::SoldOut => "无票".to_owned(),
-            TicketSummary::Unknown => "未查到".to_owned(),
-        };
-        lines.push(format!("{}：{text}", leg.train));
-    }
-    let head = match summary {
-        CardTicket::Known(badge) => format!("12306 余票：{badge}"),
-        CardTicket::Unknown => "还没拿到 12306 的余票".to_owned(),
-    };
-    lines.insert(0, head);
-    if let Some(clock) = online_clock(view, route) {
-        lines.push(format!("截至 {clock}"));
-    }
-    lines.join("\n")
-}
-
-/// 展开后的在线明细：一段一行「车次 上→下 · 余票 · 价」。
-fn online_detail_ui(ui: &mut Ui, route: &Route, online: Option<OnlineView<'_>>) {
-    let Some(view) = online else {
-        return;
-    };
-    ui.add_space(theme::GAP_XS);
-    // 抬头那个 ￥ 是本地表价，这里写的是 12306 实时价：两个来源差得很远（动车那档
-    // 表价只有实价的三四成），不标清楚会被当成算错。
-    let head = match online_clock(view, route) {
-        Some(clock) => format!("12306 实时余票 · 截至 {clock}"),
-        None => "12306 实时余票".to_owned(),
-    };
-    ui.label(meta(head).weak());
-    for leg in &route.legs {
-        let row = view.queries.leg_row(
-            leg_date(view.date, leg),
-            &leg.from_station,
-            &leg.to_station,
-            &leg.train,
-        );
-        let summary = leg_ticket_summary(row, &leg.train, leg.seat_mask);
-        let text = match (&summary, row) {
-            (TicketSummary::Available(seat, av), Some(row)) => {
-                let price = online_lowest_price(row, &leg.train, leg.seat_mask)
-                    .map(|tenths| format!(" · ￥{}", yuan(tenths)))
-                    .unwrap_or_default();
-                format!(
-                    "{} {} {}→{}{price}",
-                    leg.train, leg.depart, leg.from_station, leg.to_station
-                )
-                .to_owned()
-                    + &format!(" · {} {}", seat.short_label(), crate::app::ticket_text(*av))
-            }
-            (TicketSummary::SoldOut, _) => format!(
-                "{} {}→{} · 无票",
-                leg.train, leg.from_station, leg.to_station
-            ),
-            _ => format!(
-                "{} {}→{} · 未查到（点徽标可重查）",
-                leg.train, leg.from_station, leg.to_station
-            ),
-        };
-        ui.label(meta(text).weak());
-    }
-}
-
-/// 这套方案里最早那次取数距今多久 → `HH:MM`；没有数据就是 `None`。
-fn online_clock(view: OnlineView<'_>, route: &Route) -> Option<String> {
-    let oldest = route
-        .legs
-        .iter()
-        .filter_map(|leg| {
-            view.queries
-                .fetched_ago(leg_date(view.date, leg), &leg.from_station, &leg.to_station)
-        })
-        .max()?;
-    let ago = oldest.as_secs() as i64 / 60;
-    let minute = (now_minute() - ago).rem_euclid(24 * 60);
-    Some(format!("{:02}:{:02}", minute / 60, minute % 60))
 }
 
 /// 上车站 / 下车站那一行：站名（粗体）+ 时刻（等宽）+ 跨天的 `(+N)`。
@@ -896,8 +767,10 @@ fn station_ui(ui: &mut Ui, station: &str, time: &str, minute: i64, base: i64) {
 fn leg_ui(
     ui: &mut Ui,
     leg: &Leg,
+    card: Option<CardKey>,
     state: &mut RouteState,
     db: Option<&Db>,
+    online: Option<OnlineView<'_>>,
     opened: &mut Option<i64>,
 ) {
     let key = leg.key();
@@ -923,7 +796,34 @@ fn leg_ui(
                 }
             });
             ui.label(meta(fmt_duration(leg.duration_min)).weak());
-            fare_ui(ui, leg.fare, FARE_LEG_TIP);
+            let (online_price, ticket) = leg_online(online, leg);
+            fare_ui(
+                ui,
+                online_price.or(leg.fare),
+                if online_price.is_some() {
+                    FARE_ONLINE_LEG_TIP
+                } else {
+                    FARE_LEG_TIP
+                },
+            );
+            match ticket {
+                // 余票紧跟这一段的价：挑走法时「这一趟还有没有票」和时刻一样是硬信息。
+                Some(text) => {
+                    ui.label(meta(text).weak());
+                }
+                // 在线开着但这段还没查到：点一下把这张卡排进查询队列。
+                None if online.is_some() => {
+                    if ui
+                        .add(egui::Button::new(meta("查余票").weak()).frame(false))
+                        .on_hover_text("查这一段 12306 的实时票价与余票")
+                        .clicked()
+                        && let Some(key) = card
+                    {
+                        state.online_wanted.insert(key);
+                    }
+                }
+                None => {}
+            }
             // 按钮紧跟车次信息，不靠右边：一行的重点就是「这趟车、多久、能不能看停站」。
             let text = if open { "收起" } else { "展开" };
             if ui.add(egui::Button::new(meta(text))).clicked() {
@@ -1400,6 +1300,33 @@ mod tests {
         assert_eq!(route.fare_total(), None, "缺一段就不给合计");
     }
 
+    /// 在线查询开着、但一段实时价都没拿到时，合计退回本地参考价（不会变成 `—`）。
+    #[test]
+    fn fare_total_falls_back_to_local_when_online_is_empty() {
+        let mut route = Route::from_plan(
+            &plan(
+                vec![
+                    plan_leg(1, 10, 20, "06:00", "07:30", 360, 450),
+                    plan_leg(2, 20, 30, "08:05", "09:35", 485, 575),
+                ],
+                &[35],
+            ),
+            &FareTable::new(),
+        );
+        route.legs[0].fare = Some(1235);
+        route.legs[1].fare = Some(505);
+        let online = OnlineQueries::default();
+        let view = OnlineView {
+            queries: &online,
+            date: test_date(),
+        };
+        assert_eq!(
+            route.fare_total_of(Some(view)),
+            Some(1740),
+            "没有实时价就用本地价"
+        );
+    }
+
     /// 按票价排序：便宜的在前，缺价的恒排最后（升序降序都一样）。
     #[test]
     fn sorting_by_fare_puts_missing_last() {
@@ -1561,7 +1488,7 @@ mod tests {
 
         // 点开第 6 张：它即使排在后面也要查。
         let opened = routes[5].card_key().unwrap();
-        state.online_open.insert(opened);
+        state.online_wanted.insert(opened);
         let shown = listed(&routes, &state);
         let keys = online_keys(&shown, &state, date);
         assert_eq!(keys.len(), ONLINE_CARDS * 2 + 2, "点开的那张也排进去");
