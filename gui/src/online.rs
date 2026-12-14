@@ -8,6 +8,10 @@
 //! 普通失败按 `FAIL_TTL` 自动重试，12306 明确拒绝的那一天（超出预售期，
 //! `lltnet::Error::deterministic`）不重试，只留手动「重试」。
 //!
+//! 同一日期内站对集合是**增量生效**的：切视图 / 切排序只会多排几个站对，
+//! 不会把已到的结果和飞行中的请求作废（只有换日期才换代）——路线视图按票价排时
+//! 会随数据到达调整候选卡，靠的就是这条。
+//!
 //! 数据源统一为 `lltnet::Client::tickets`：它返回的 `yp_info_new` 是实时
 //! 票价，`*_num` 是余票，票价不再走公布价接口。二者口径一致，悬停里直接显示价格。
 
@@ -278,9 +282,8 @@ pub struct OnlineQueries {
     /// 北京各站→上海各站的整板车次），所以同一组站只查一次，缓存键用代表站。
     aliases: HashMap<String, String>,
     active_date: Option<Date>,
+    /// 这一轮要查的站对（已去重）；与 `requested` / `entries` 一起决定排哪些。
     active_keys: Vec<Key>,
-    /// 与 `active_keys` 同内容，只用于判断「站对集合没变」，不受行序影响。
-    active_set: HashSet<Key>,
     overflow: usize,
     last_success: Option<Instant>,
     last_error: Option<Failure>,
@@ -298,7 +301,6 @@ impl OnlineQueries {
         self.aliases.clear();
         self.active_date = None;
         self.active_keys.clear();
-        self.active_set.clear();
         self.overflow = 0;
         self.last_success = None;
         self.last_error = None;
@@ -309,7 +311,6 @@ impl OnlineQueries {
     pub fn cancel(&mut self) {
         if self.active_date.is_none()
             && self.active_keys.is_empty()
-            && self.active_set.is_empty()
             && self.requested.is_empty()
             && self.status_requested.is_empty()
         {
@@ -319,7 +320,6 @@ impl OnlineQueries {
         self.status_requested.clear();
         self.active_date = None;
         self.active_keys.clear();
-        self.active_set.clear();
         self.overflow = 0;
         self.next_generation();
     }
@@ -398,7 +398,9 @@ impl OnlineQueries {
 
     /// 根据当前结果表同步请求队列。
     ///
-    /// `keys` 只用来决定要查哪些站对；排序变化不会改变键集合，因此不会重复请求。
+    /// `keys` 决定这一轮要查哪些站对；同一日期内**只做增量**：已查到的不重查，
+    /// 已排队的不重发，多出来的排到队尾（见 [`OnlineQueries::adopt_keys`]）。
+    /// 所以切排序 / 切视图不会把飞行中的结果全废掉。
     /// `aliases` 把同城各站归到组内代表站：12306 余票板按城市返回，同城只需查一次。
     pub fn sync(
         &mut self,
@@ -427,21 +429,53 @@ impl OnlineQueries {
                 unique.push(key.clone());
             }
         }
-        if self.active_date != Some(date) || self.active_set != seen {
-            self.cancel();
-            self.active_date = Some(date);
-            self.active_keys = unique;
-            self.active_set = seen;
-        }
+        self.adopt_keys(date, unique);
 
         if !self.ensure_worker(ctx, db) {
             return;
         }
 
         // 余票只查所选日期；今天查不到就按默认值显示，不再自动改查明天。
-        let now = Instant::now();
-        self.overflow = 0;
-        let mut enqueued = 0;
+        let (jobs, overflow) = self.plan_jobs(Instant::now());
+        self.overflow = overflow;
+        for key in jobs {
+            let Some(tx) = &self.tx else { break };
+            if tx
+                .send(Job::Pair {
+                    generation: self.current,
+                    key: key.clone(),
+                })
+                .is_ok()
+            {
+                self.requested.insert(key);
+            } else {
+                self.tx = None;
+                self.rx = None;
+                self.last_error = Some(Failure::local("在线查询线程已退出"));
+                break;
+            }
+        }
+    }
+
+    /// 按这一轮的键更新查询身份：**只有日期变才换代**（清在飞请求 + `generation`），
+    /// 集合本身只做增量替换。
+    ///
+    /// 集合跟着排序 / 视图变（路线视图按票价排时还会跟着数据变），如果跟日期一样触发
+    /// `cancel()`，等于每次多排几个站对就把刚发出、刚回来的结果全部丢掉。换日期才是真的
+    /// 换了查询，旧结果对新日期没用。
+    fn adopt_keys(&mut self, date: Date, unique: Vec<Key>) {
+        if self.active_date != Some(date) {
+            self.cancel();
+            self.active_date = Some(date);
+        }
+        self.active_keys = unique;
+    }
+
+    /// 这一轮真正要排队的键：已在排队的不重发、未到期的不重查、超 `MAX_PAIRS`
+    /// 的计入 `overflow`。不改任何状态，`sync` 拿到之后才把发出去的写进 `requested`。
+    fn plan_jobs(&self, now: Instant) -> (Vec<Key>, usize) {
+        let mut jobs = Vec::new();
+        let mut overflow = 0;
         for key in &self.active_keys {
             if self.requested.contains(key) {
                 continue;
@@ -451,27 +485,13 @@ impl OnlineQueries {
             {
                 continue;
             }
-            if enqueued >= MAX_PAIRS {
-                self.overflow += 1;
+            if jobs.len() >= MAX_PAIRS {
+                overflow += 1;
                 continue;
             }
-            let Some(tx) = &self.tx else { break };
-            if tx
-                .send(Job::Pair {
-                    generation: self.current,
-                    key: key.clone(),
-                })
-                .is_ok()
-            {
-                self.requested.insert(key.clone());
-                enqueued += 1;
-            } else {
-                self.tx = None;
-                self.rx = None;
-                self.last_error = Some(Failure::local("在线查询线程已退出"));
-                break;
-            }
+            jobs.push(key.clone());
         }
+        (jobs, overflow)
     }
 
     /// 对 leftTicket 没返回的本地车次补查列车状态。
@@ -896,6 +916,88 @@ mod tests {
         assert_eq!(online.alias("北京南"), "北京南");
         // 没有配置的站原样返回。
         assert_eq!(online.alias("上海"), "上海");
+    }
+
+    fn pair(from: &str, to: &str, date: Date) -> Key {
+        Key {
+            from: from.to_owned(),
+            to: to.to_owned(),
+            date,
+        }
+    }
+
+    /// 刚查到的结果（拿一板空车次就够：`plan_jobs` 只看得到没得到）。
+    fn fresh() -> Entry {
+        Entry {
+            at: Instant::now(),
+            data: Ok(HashMap::new()),
+        }
+    }
+
+    /// 同一日期内集合变大（切视图、换排序、多要几张卡）不能换代：
+    /// 已经拿到的结果留着，只补新键。
+    #[test]
+    fn adding_station_pairs_keeps_generation_and_results() {
+        let date = Date::new(2026, 12, 10).unwrap();
+        let mut online = OnlineQueries::default();
+        let first = pair("北京南", "上海虹桥", date);
+        let second = pair("北京南", "济南西", date);
+        online.adopt_keys(date, vec![first.clone()]);
+        let generation = online.current;
+        online.entries.insert(first.clone(), fresh());
+
+        online.adopt_keys(date, vec![first.clone(), second.clone()]);
+        assert_eq!(online.current, generation, "同一日期内集合变化不换代");
+        assert!(
+            online.entries.contains_key(&first),
+            "已经查到的结果不能因为多排了几个站对就没了"
+        );
+        let (jobs, overflow) = online.plan_jobs(Instant::now());
+        assert_eq!(jobs, vec![second], "只补没查过的那个");
+        assert_eq!(overflow, 0);
+    }
+
+    /// 换日期才是真的换了查询：换代、丢掉旧日期的在飞请求。
+    #[test]
+    fn changing_the_date_starts_a_new_generation() {
+        let monday = Date::new(2026, 12, 10).unwrap();
+        let tuesday = Date::new(2026, 12, 11).unwrap();
+        let mut online = OnlineQueries::default();
+        online.adopt_keys(monday, vec![pair("北京南", "上海虹桥", monday)]);
+        online.requested.insert(pair("北京南", "上海虹桥", monday));
+        let generation = online.current;
+
+        online.adopt_keys(tuesday, vec![pair("北京南", "上海虹桥", tuesday)]);
+        assert_ne!(online.current, generation, "换日期要换代");
+        assert!(online.requested.is_empty(), "旧日期的在飞请求作废");
+        let (jobs, _) = online.plan_jobs(Instant::now());
+        assert_eq!(jobs, vec![pair("北京南", "上海虹桥", tuesday)]);
+    }
+
+    /// 刚查到的不重查，过期的要重查，一轮最多 `MAX_PAIRS` 个，多出来的计入 `overflow`。
+    #[test]
+    fn plan_skips_fresh_results_and_caps_the_batch() {
+        let date = Date::new(2026, 12, 10).unwrap();
+        let mut online = OnlineQueries::default();
+        let keys = (0..MAX_PAIRS + 2)
+            .map(|index| pair(&format!("站{index}"), "上海虹桥", date))
+            .collect::<Vec<_>>();
+        online.adopt_keys(date, keys.clone());
+        let now = Instant::now();
+        online.entries.insert(keys[0].clone(), fresh());
+        online.entries.insert(
+            keys[1].clone(),
+            Entry {
+                at: now - CACHE_TTL - Duration::from_secs(1),
+                data: Ok(HashMap::new()),
+            },
+        );
+
+        let (jobs, overflow) = online.plan_jobs(now);
+        assert!(!jobs.contains(&keys[0]), "刚查到的不重查");
+        assert!(jobs.contains(&keys[1]), "过期的要重查");
+        assert_eq!(jobs.len(), MAX_PAIRS, "一轮最多排 MAX_PAIRS 个站对");
+        assert_eq!(overflow, 1, "多出来的一个计入 overflow，不静默丢掉");
     }
 
     #[test]

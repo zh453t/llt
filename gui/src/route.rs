@@ -70,6 +70,12 @@ pub(crate) struct OnlineView<'a> {
 /// 站对数直接决定 12306 那边的请求量。用户点开的卡片不受这个限制。
 const ONLINE_CARDS: usize = 4;
 
+/// 按「票价」排序时的额度：要凑够足够多的实时价，才能按真价挑最便宜的那几张。
+///
+/// 挑卡片用的是不含在线价的排序（`listed(…, None)`），按票价排时就是「本地参考价前 8 张」；
+/// 去重后通常 10–12 个站对，刚好顶到 `online::MAX_PAIRS`。
+const ONLINE_CARDS_FARE: usize = 8;
+
 /// 段票价的预取表：(车次, 上车站, 下车站) → 最低席别价（角）。
 ///
 /// 画卡片是逐帧的，那一层不能查库：票价在查询时一次算好放进这里，视图只查表
@@ -541,17 +547,21 @@ pub(crate) fn listed<'a>(
     sorted(pareto_transfers(visible), state.sort, online)
 }
 
-/// 这次要给哪些站对查在线：排序前 [`ONLINE_CARDS`] 张**中转**卡 + 用户点开的卡。
+/// 这次要给哪些站对查在线：[`ONLINE_CARDS`] 张**中转**卡（按票价排时
+/// [`ONLINE_CARDS_FARE`] 张）+ 用户点开的卡。
 ///
 /// 直达不用单独列：它们全在查询那一板（同城归一后的 1 个站对）里，零额外请求。
-/// 集合只随「查询 / 日期 / 排序 / 开关」变化，**不随滚动变化**——现有
-/// `OnlineQueries::sync` 一改集合就作废重发（`generation` 换代，飞行中的结果丢弃），
-/// 拿视口当触发条件会把请求全废在滚动里。
+/// 集合**不随滚动变化**——拿视口当触发条件会让请求全废在滚动里。
 ///
 /// 传进来的 `listed` 必须是不含在线价的排序（`listed(…, None)`）：票价排序键里有
-/// 实时价，拿它挑卡片会形成「排序 → 要查的卡 → 新数据 → 换排序」的回环，每转一圈
-/// 都把在飞的那批请求作废掉。按本地参考价挑，集合就是稳定的。
+/// 实时价，拿它挑卡片会形成「排序 → 要查的卡 → 新数据 → 换排序」的回环；
+/// 按本地参考价挑，集合就是稳定的（按票价排时它正好是「本地价最便宜的几张」）。
 pub(crate) fn online_keys(listed: &[&Route], state: &RouteState, date: Date) -> Vec<OnlineKey> {
+    let quota = if state.sort.key == SortKey::Fare {
+        ONLINE_CARDS_FARE
+    } else {
+        ONLINE_CARDS
+    };
     let mut keys: Vec<OnlineKey> = Vec::new();
     let mut transfers = 0;
     for route in listed {
@@ -559,7 +569,7 @@ pub(crate) fn online_keys(listed: &[&Route], state: &RouteState, date: Date) -> 
             .card_key()
             .is_some_and(|key| state.online_wanted.contains(&key));
         if route.legs.len() > 1 {
-            if !opened && transfers >= ONLINE_CARDS {
+            if !opened && transfers >= quota {
                 continue;
             }
             transfers += 1;
@@ -662,6 +672,27 @@ pub(crate) fn cards_ui(
             "这个时间之后没有当天开行的车了，把「出发晚于」调早一点看看。",
         );
         return opened;
+    }
+    // 按票价排时会多要几张卡的实时价（`ONLINE_CARDS_FARE`），价格陆续到达、顺序跟着调；
+    // 把「已经全是实时价」的数摆出来，那次重排才有解释。
+    if let Some(view) = online
+        && state.sort.key == SortKey::Fare
+    {
+        let transfers = listed
+            .iter()
+            .filter(|route| route.legs.len() > 1)
+            .collect::<Vec<_>>();
+        let target = transfers.len().min(ONLINE_CARDS_FARE);
+        let filled = transfers
+            .iter()
+            .take(target)
+            .filter(|route| route.priced_all_online(view))
+            .count();
+        if filled < target {
+            ui.label(meta(format!("票价补全 {filled}/{target}")).weak())
+                .on_hover_text(FARE_FILL_TIP);
+            ui.add_space(theme::GAP_XS);
+        }
     }
     egui::ScrollArea::vertical()
         .id_salt("od_routes")
@@ -911,7 +942,10 @@ const FARE_MIXED_TOTAL_TIP: &str = "这张卡里有的段还没查到 12306 实�
 const FARE_MIXED_MARK: &str = "估";
 /// 「票价」排序 chip 的说明：排的就是卡上那个合计。
 const FARE_SORT_TIP: &str = "按卡片抬头那个价排：实时价优先，没查到的段用本地参考价\
-（合计后面标「估」的就是这种）；还只给排序靠前的几张中转卡查了实时价";
+（合计后面标「估」的就是这种）；按票价排时会给本地价最低的几张中转卡查实时价";
+/// 票价补全进度那一行的悬停说明。
+const FARE_FILL_TIP: &str = "按票价排时会给本地价最低的几张中转卡查实时价：\
+刚打开时还没查到的卡标着「估」，它们的位置会随实时价到达调整，查完就稳了";
 /// 整条路线的票价是各段**分别买票**之和。
 const FARE_TOTAL_TIP: &str = "各段分别计价的合计；中转不在通票里，和同里程直达票不同价";
 
@@ -1786,10 +1820,12 @@ mod tests {
         Date::new(2027, 3, 1).unwrap()
     }
 
+    /// 中转卡的额度：默认 `ONLINE_CARDS`，按「票价」排时提到 `ONLINE_CARDS_FARE`；
+    /// 用户点开的卡始终在里面。
     #[test]
     fn online_keys_take_the_first_cards_and_opened_ones() {
         // 一张一小时档，免得被档内上限（`TRANSFER_PER_BUCKET`）先筛掉。
-        let mut routes: Vec<Route> = (0..6)
+        let mut routes: Vec<Route> = (0..10)
             .map(|index| transfer_card(index, 480 + index * 60))
             .collect();
         routes.push(timed_route(10, 20, 600, 900, 1)); // 一张直达
@@ -1812,13 +1848,28 @@ mod tests {
                 .any(|key| key.from == "站105" || key.to == "站105")
         );
 
-        // 点开第 6 张：它即使排在后面也要查。
-        let opened = routes[5].card_key().unwrap();
+        // 按票价排时多查几张：本地价就差不小，只看 4 张挑不出最便宜的。
+        state.sort = SortState {
+            key: SortKey::Fare,
+            desc: false,
+        };
+        let shown = listed(&routes, &state, None);
+        let keys = online_keys(&shown, &state, date);
+        assert_eq!(
+            keys.len(),
+            ONLINE_CARDS_FARE * 2,
+            "按票价排时额度提到 ONLINE_CARDS_FARE 张"
+        );
+        assert!(keys.iter().any(|key| key.from == "站107"), "第 8 张也要查");
+        assert!(!keys.iter().any(|key| key.from == "站108"), "第 9 张起不查");
+
+        // 点开第 10 张：它即使排在后面也要查。
+        let opened = routes[9].card_key().unwrap();
         state.online_wanted.insert(opened);
         let shown = listed(&routes, &state, None);
         let keys = online_keys(&shown, &state, date);
-        assert_eq!(keys.len(), ONLINE_CARDS * 2 + 2, "点开的那张也排进去");
-        assert!(keys.iter().any(|key| key.from == "站105"));
+        assert_eq!(keys.len(), ONLINE_CARDS_FARE * 2 + 2, "点开的那张也排进去");
+        assert!(keys.iter().any(|key| key.from == "站109"));
     }
 
     /// 跨天的那一段要按它自己的出发日期查（不是查询日）。
