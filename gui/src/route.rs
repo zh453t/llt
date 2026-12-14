@@ -76,6 +76,12 @@ const ONLINE_CARDS: usize = 4;
 /// 去重后通常 10–12 个站对，刚好顶到 `online::MAX_PAIRS`。
 const ONLINE_CARDS_FARE: usize = 8;
 
+/// 非本日查询时「出发晚于」的默认钟点（小时）：六点以前的车默认不列。
+///
+/// 查**今天**不用它：那时默认从现在之后开始（见 `RouteState::reset_window`）。
+/// 想看红眼车就把两颗 `DragValue` 调回 00:00。
+const DEFAULT_AFTER_HOURS: i64 = 6;
+
 /// 段票价的预取表：(车次, 上车站, 下车站) → 最低席别价（角）。
 ///
 /// 画卡片是逐帧的，那一层不能查库：票价在查询时一次算好放进这里，视图只查表
@@ -257,7 +263,7 @@ impl Route {
 
     /// 每一段都拿到了 12306 实时价（合计里没混本地参考价）。
     ///
-    /// 只在在线查询打开时有意义：没拿到的那几段是本地表价，卡上会标「估」。
+    /// 只在在线查询打开时有意义：没拿到的那几段是本地表价，卡上会标 `(估)`。
     fn priced_all_online(&self, online: OnlineView<'_>) -> bool {
         self.legs
             .iter()
@@ -311,8 +317,8 @@ pub(crate) struct RouteState {
     stop_cache: BTreeMap<LegKey, Vec<Stop>>,
     /// 「出发晚于」窗口：查询日当天的第几分钟（`0..=1439`）。
     ///
-    /// 只比钟点，不比绝对时刻：查今天时它默认是现在，查别的日期时是 `0`（白天夜里都算）。
-    /// 换查询就重开，见 [`RouteState::reset_window`]。
+    /// 只比钟点，不比绝对时刻：查今天时它默认是现在（过了就过滤），查别的日期时
+    /// 默认从 `DEFAULT_AFTER_HOURS` 起。换查询就重开，见 [`RouteState::reset_window`]。
     after: i64,
     /// 这次查询查的是不是今天：「现在」那颗按钮只有查今天才有意义。
     today: bool,
@@ -343,8 +349,8 @@ impl Default for RouteState {
             today: false,
             sort: SortState::default(),
             online_wanted: BTreeSet::new(),
-            // 和 `lltdb::transfer::DEFAULT_MAX_WAIT`（一天）一致：默认允许过夜。
-            max_wait_hours: 24,
+            // 14 小时：不过夜（`lltdb::transfer::DEFAULT_MAX_WAIT` 是一天，这里显式收窄）。
+            max_wait_hours: 14,
             params_dirty: false,
             params_open: false,
         }
@@ -352,10 +358,11 @@ impl Default for RouteState {
 }
 
 impl RouteState {
-    /// 重开「出发晚于」窗口：查的是今天就取现在，别的日期整天都算。
+    /// 重开「出发晚于」窗口：查的是今天就取现在，别的日期默认从早上六点起。
     ///
     /// 换查询（出发 / 到达 / 日期 / 模糊）时调一次。窗口按**钟点**理解，所以查明天
-    /// 时不会因为「现在是 21:00」把明天的早班车全滤掉。
+    /// 时不会因为「现在是 21:00」把明天的早班车全滤掉；六点以前的车默认不看（红眼车
+    /// 很少是首选），想看就把两颗 `DragValue` 调回 00:00。
     /// 换乘等待上限（分钟），给 `TransferQuery::max_wait` 用。
     pub(crate) fn max_wait_min(&self) -> i64 {
         self.max_wait_hours.max(1) * 60
@@ -373,7 +380,7 @@ impl RouteState {
         self.after = if date_is_today {
             next_minute(now_min)
         } else {
-            0
+            DEFAULT_AFTER_HOURS * 60
         };
     }
 }
@@ -892,7 +899,7 @@ fn card_ui(
                 (false, false) => FARE_TOTAL_TIP,
             },
         );
-        // 混了本地参考价就标一个「估」：「按票价排」比的就是这个数，不标出来，
+        // 混了本地参考价就标一个 (估)：「按票价排」比的就是这个数，不标出来，
         // 用户会以为它和旁边的实时价是同一把尺子。
         if mixed {
             ui.label(meta(FARE_MIXED_MARK).weak())
@@ -938,14 +945,14 @@ const FARE_ONLINE_TOTAL_TIP: &str = "12306 实时价；各段分别计价，和�
 /// 合计里还有没查到实时价的段（那几段用的是本地参考价）。
 const FARE_MIXED_TOTAL_TIP: &str = "这张卡里有的段还没查到 12306 实时价，合计用本地参考价补齐；\
 各段那个价后面是不是「查余票」就看得出来";
-/// 合计里混了本地参考价时那个小标记。
-const FARE_MIXED_MARK: &str = "估";
+/// 合计里混了本地参考价时那个小标记：半角括号，和跨天的 `(+1)` 同一形式。
+const FARE_MIXED_MARK: &str = "(估)";
 /// 「票价」排序 chip 的说明：排的就是卡上那个合计。
 const FARE_SORT_TIP: &str = "按卡片抬头那个价排：实时价优先，没查到的段用本地参考价\
-（合计后面标「估」的就是这种）；按票价排时会给本地价最低的几张中转卡查实时价";
+（合计后面标 (估) 的就是这种）；按票价排时会给本地价最低的几张中转卡查实时价";
 /// 票价补全进度那一行的悬停说明。
 const FARE_FILL_TIP: &str = "按票价排时会给本地价最低的几张中转卡查实时价：\
-刚打开时还没查到的卡标着「估」，它们的位置会随实时价到达调整，查完就稳了";
+刚打开时还没查到的卡标着 (估)，它们的位置会随实时价到达调整，查完就稳了";
 /// 整条路线的票价是各段**分别买票**之和。
 const FARE_TOTAL_TIP: &str = "各段分别计价的合计；中转不在通票里，和同里程直达票不同价";
 
@@ -1442,7 +1449,11 @@ mod tests {
         assert_eq!(state.after, 6 * 60 + 3, "查今天：默认从现在之后开始");
         assert!(state.today, "「现在」按钮只在查今天时画");
         state.reset_window(false, 21 * 60);
-        assert_eq!(state.after, 0, "查别的日期：整天都算，别把明天的早班滤掉");
+        assert_eq!(
+            state.after,
+            DEFAULT_AFTER_HOURS * 60,
+            "查别的日期：默认从六点起（不看红眼车，也不把明天的早班滤掉）"
+        );
         assert!(!state.today, "查别的日期不画「现在」");
     }
 
@@ -1526,11 +1537,11 @@ mod tests {
         assert_eq!(route.fare_total_of(None), None, "缺一段就不给合计");
     }
 
-    /// 换乘等待上限的默认值与换算：24 小时（允许过夜），给 `TransferQuery::max_wait` 用。
+    /// 换乘等待上限的默认值与换算：14 小时（不过夜），给 `TransferQuery::max_wait` 用。
     #[test]
-    fn max_wait_defaults_to_a_day_and_converts_to_minutes() {
+    fn max_wait_defaults_to_fourteen_hours_and_converts_to_minutes() {
         let mut state = RouteState::default();
-        assert_eq!(state.max_wait_min(), 24 * 60);
+        assert_eq!(state.max_wait_min(), 14 * 60);
         state.max_wait_hours = 4;
         assert_eq!(state.max_wait_min(), 4 * 60);
         // 0 / 负数按 1 小时兜底，别把搜索窗口压成 0。
@@ -1660,7 +1671,7 @@ mod tests {
         assert_eq!(online_route.fare_total_of(Some(view)), Some(500));
         assert!(
             online_route.priced_all_online(view),
-            "一段都查到实时价：合计不标「估」"
+            "一段都查到实时价：合计不标 (估)"
         );
         assert_eq!(
             local_route.fare_total_of(Some(view)),
@@ -1669,7 +1680,7 @@ mod tests {
         );
         assert!(
             !local_route.priced_all_online(view),
-            "合计里混了本地参考价：要标「估」"
+            "合计里混了本地参考价：要标 (估)"
         );
 
         let shown = sorted(vec![&local_route, &online_route], sort, Some(view));
