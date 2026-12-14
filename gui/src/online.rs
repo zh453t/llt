@@ -27,6 +27,8 @@ use lltdb::OdResult;
 use lltdb::date::{from_ymd, origin_ymd};
 use lltnet::{FareSlot, OnlineTicket, SeatClass, StationCodes, TicketBoard, TrainStatus};
 
+use crate::fares::{self, StalePair};
+
 /// 在线查询的缓存时间。
 const CACHE_TTL: Duration = Duration::from_secs(60);
 /// 列车状态缓存时间（状态变化不频繁，避免每次刷新都补查）。
@@ -37,6 +39,13 @@ const FAIL_TTL: Duration = Duration::from_secs(30);
 const MAX_PAIRS: usize = 12;
 /// worker 两次请求之间的间隔。
 const REQUEST_GAP: Duration = Duration::from_millis(400);
+/// 默认并发 worker 数：2 个能把网络等待叠起来（请求速率不变）；再多收益递减。
+const DEFAULT_WORKERS: usize = 2;
+/// 最多几个 worker：再多只是在等闸，还占连接。
+const MAX_WORKERS: usize = 4;
+
+/// 落盘的节流间隔：填充过程中不必每查到几个站对就往盘上写一次。
+const FLUSH_EVERY: Duration = Duration::from_secs(3);
 
 /// 在线查询的缓存键。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -192,6 +201,8 @@ fn status_date(date: Date, hit: &OdResult) -> Date {
 
 struct Entry {
     at: Instant,
+    /// 查到这一份的墙钟时间（unix 秒）：盘上记录用，`Instant` 跨进程没意义。
+    fetched_at: i64,
     data: Result<HashMap<String, OnlineRow>, Failure>,
 }
 
@@ -251,6 +262,38 @@ enum Job {
     Status { generation: u64, key: StatusKey },
 }
 
+impl Job {
+    /// 这个 job 是在哪一代排进去的。
+    fn generation(&self) -> u64 {
+        match self {
+            Self::Pair { generation, .. } | Self::Status { generation, .. } => *generation,
+        }
+    }
+}
+
+/// 一次在线查询的身份：起终站 + 日期。
+///
+/// **换它才换代**。键集合的增减（切视图、切排序、按票价排时多要几张卡）只做增量，
+/// 已到的结果和飞行中的请求都不作废；换了起终站 / 日期，旧结果对新查询没有意义，
+/// 换代后 worker 连排队中的旧 job 都直接跳过（连请求都不发）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueryId {
+    /// 查询的出发站（同城组内的实际站名）。
+    pub from: String,
+    /// 查询的到达站。
+    pub to: String,
+    /// 查询日期。
+    pub date: Date,
+}
+
+/// 这个 job 是不是已经被淘汰了（排进去之后又换了一轮查询）。
+///
+/// 淘汰的 job 不再发请求、也不占 `REQUEST_GAP`：换了起终站之后旧的 12 个站对如果还
+/// 一个个跑完，新查询要干等十来秒。
+fn stale_job(generation: u64, current: u64) -> bool {
+    generation != current
+}
+
 enum Msg {
     Pair {
         generation: u64,
@@ -281,9 +324,17 @@ pub struct OnlineQueries {
     /// 12306 的余票接口按**城市**返回（查北京丰台→上海松江，返回的仍是
     /// 北京各站→上海各站的整板车次），所以同一组站只查一次，缓存键用代表站。
     aliases: HashMap<String, String>,
-    active_date: Option<Date>,
+    /// 当前这一轮查询（起终站 + 日期）；`None` 表示还没查过。
+    query: Option<QueryId>,
     /// 这一轮要查的站对（已去重）；与 `requested` / `entries` 一起决定排哪些。
     active_keys: Vec<Key>,
+    /// 盘上的陈旧站对（这一轮还没查到的才能用）；见 `fares` 子模块。
+    stale: HashMap<Key, StalePair>,
+    /// 有新的查询结果还没落盘；以及上次落盘的时间（节流）。
+    dirty: bool,
+    flushed_at: Option<Instant>,
+    /// 落盘失败只说一次（与配置写失败同一个口径）。
+    fares_warning: Option<String>,
     overflow: usize,
     last_success: Option<Instant>,
     last_error: Option<Failure>,
@@ -299,7 +350,7 @@ impl OnlineQueries {
         self.status_entries.clear();
         self.status_requested.clear();
         self.aliases.clear();
-        self.active_date = None;
+        self.query = None;
         self.active_keys.clear();
         self.overflow = 0;
         self.last_success = None;
@@ -309,7 +360,7 @@ impl OnlineQueries {
 
     /// 查询条件变了：旧结果作废，但保留已缓存的数据。
     pub fn cancel(&mut self) {
-        if self.active_date.is_none()
+        if self.query.is_none()
             && self.active_keys.is_empty()
             && self.requested.is_empty()
             && self.status_requested.is_empty()
@@ -318,7 +369,7 @@ impl OnlineQueries {
         }
         self.requested.clear();
         self.status_requested.clear();
-        self.active_date = None;
+        self.query = None;
         self.active_keys.clear();
         self.overflow = 0;
         self.next_generation();
@@ -353,10 +404,13 @@ impl OnlineQueries {
                                 Ok(board) => {
                                     self.last_success = Some(at);
                                     self.last_error = None;
+                                    // 空板（该站对那天一趟车都没有）不落盘，只算「查过了」。
+                                    self.dirty |= board.values().any(|row| row.fare.has_price());
                                     self.entries.insert(
                                         key,
                                         Entry {
                                             at,
+                                            fetched_at: fares::now_seconds(),
                                             data: Ok(board),
                                         },
                                     );
@@ -367,6 +421,7 @@ impl OnlineQueries {
                                         key,
                                         Entry {
                                             at,
+                                            fetched_at: fares::now_seconds(),
                                             data: Err(error),
                                         },
                                     );
@@ -398,16 +453,17 @@ impl OnlineQueries {
 
     /// 根据当前结果表同步请求队列。
     ///
-    /// `keys` 决定这一轮要查哪些站对；同一日期内**只做增量**：已查到的不重查，
-    /// 已排队的不重发，多出来的排到队尾（见 [`OnlineQueries::adopt_keys`]）。
-    /// 所以切排序 / 切视图不会把飞行中的结果全废掉。
+    /// `query` 是这一轮查询的身份（起终站 + 日期）：**换它才换代**，换代时 worker 连
+    /// 排队中的旧 job 都跳过。`keys` 只决定这一轮要查哪些站对，集合增减（切视图、
+    /// 切排序、按票价排时多要几张卡）只做增量——已查到的不重查、已排队的不重发、
+    /// 多出来的排到队尾（见 [`OnlineQueries::adopt_keys`]）。
     /// `aliases` 把同城各站归到组内代表站：12306 余票板按城市返回，同城只需查一次。
     pub fn sync(
         &mut self,
         ctx: &egui::Context,
         db: Option<&lltdb::Db>,
         enabled: bool,
-        date: Date,
+        query: QueryId,
         keys: &[Key],
         aliases: &HashMap<String, String>,
     ) {
@@ -429,7 +485,7 @@ impl OnlineQueries {
                 unique.push(key.clone());
             }
         }
-        self.adopt_keys(date, unique);
+        self.adopt_keys(query, unique);
 
         if !self.ensure_worker(ctx, db) {
             return;
@@ -457,16 +513,16 @@ impl OnlineQueries {
         }
     }
 
-    /// 按这一轮的键更新查询身份：**只有日期变才换代**（清在飞请求 + `generation`），
-    /// 集合本身只做增量替换。
+    /// 按这一轮的查询身份更新状态：**身份（起终站 + 日期）变了才换代**
+    /// （清在飞请求 + `generation`），集合本身只做增量替换。
     ///
-    /// 集合跟着排序 / 视图变（路线视图按票价排时还会跟着数据变），如果跟日期一样触发
-    /// `cancel()`，等于每次多排几个站对就把刚发出、刚回来的结果全部丢掉。换日期才是真的
-    /// 换了查询，旧结果对新日期没用。
-    fn adopt_keys(&mut self, date: Date, unique: Vec<Key>) {
-        if self.active_date != Some(date) {
+    /// 集合跟着排序 / 视图变（路线视图按票价排时还会跟着数据变），如果跟身份一样触发
+    /// `cancel()`，等于每次多排几个站对就把刚发出、刚回来的结果全部丢掉。
+    /// 换起终站 / 日期才是真的换了查询，旧结果对新查询没用。
+    fn adopt_keys(&mut self, query: QueryId, unique: Vec<Key>) {
+        if self.query.as_ref() != Some(&query) {
             self.cancel();
-            self.active_date = Some(date);
+            self.query = Some(query);
         }
         self.active_keys = unique;
     }
@@ -575,12 +631,8 @@ impl OnlineQueries {
 
     /// 当前日期 + 结果行的在线票价与余票。
     pub fn row(&self, date: Date, hit: &OdResult) -> Option<&OnlineRow> {
-        let key = Key {
-            from: self.alias(&hit.from_station).to_owned(),
-            to: self.alias(&hit.to_station).to_owned(),
-            date,
-        };
-        let rows = self.entry_rows(&key)?;
+        let key = self.key(date, &hit.from_station, &hit.to_station);
+        let rows = self.rows_for_display(&key)?;
         find_row(rows, &hit.display_train).or_else(|| {
             hit.code
                 .split('/')
@@ -595,30 +647,51 @@ impl OnlineQueries {
     /// 过期了也返回上一次成功的结果：卡片上写着「截至 HH:MM」，比一会儿有票、
     /// 一会儿「查余票」地闪要好；`sync` 到点会自己重查。
     pub fn leg_row(&self, date: Date, from: &str, to: &str, code: &str) -> Option<&OnlineRow> {
-        let key = Key {
-            from: self.alias(from).to_owned(),
-            to: self.alias(to).to_owned(),
-            date,
-        };
-        let rows = match self.entry_rows(&key) {
-            Some(rows) => rows,
-            None => self.entries.get(&key)?.data.as_ref().ok()?,
-        };
+        let rows = self.rows_for_display(&self.key(date, from, to))?;
         find_row(rows, code)
     }
 
+    /// 这一对站现在显示的是不是盘上的旧数据；是就给上次查到的时间（unix 秒）。
+    ///
+    /// 界面据此在合计后面标 `(旧)`、悬停写「12-19 查询的旧价格」。这一轮只要已经有
+    /// 结果（成功或失败）就返回 `None`：失败说明刚试过，拿旧价冒充会掩盖「这一天查不到」。
+    pub fn stale_at(&self, date: Date, from: &str, to: &str) -> Option<i64> {
+        let key = self.key(date, from, to);
+        if self.entries.contains_key(&key) {
+            return None;
+        }
+        self.stale.get(&key).map(|pair| pair.fetched_at)
+    }
+
+    /// 展示用的行：新鲜的 → 查到过但过期了 → 盘上的旧数据。
+    ///
+    /// 远端数据不会因为过期就变得可疑，所以过期的那份继续用；只有这一轮都没查过时才
+    /// 退到盘上（标 `(旧)`）。
+    fn rows_for_display(&self, key: &Key) -> Option<&HashMap<String, OnlineRow>> {
+        self.entry_rows(key)
+            .or_else(|| self.entries.get(key)?.data.as_ref().ok())
+            .or_else(|| self.stale.get(key).map(|pair| &pair.rows))
+    }
+
+    fn key(&self, date: Date, from: &str, to: &str) -> Key {
+        Key {
+            from: self.alias(from).to_owned(),
+            to: self.alias(to).to_owned(),
+            date,
+        }
+    }
+
     /// 某个站对的全部在线车次；给「补充本地库没有的车次」用。
+    ///
+    /// **只读内存里的新鲜结果**：盘上的旧数据不能拿来补录（那会把上次在线才有、
+    /// 这次没有的车次重新摆回表里）。
     pub fn rows_for(
         &self,
         date: Date,
         from: &str,
         to: &str,
     ) -> Option<&HashMap<String, OnlineRow>> {
-        self.entry_rows(&Key {
-            from: self.alias(from).to_owned(),
-            to: self.alias(to).to_owned(),
-            date,
-        })
+        self.entry_rows(&self.key(date, from, to))
     }
 
     /// 测试用：假装某个站对已经查到一板余票（只塞缓存，不发请求）。
@@ -636,9 +709,75 @@ impl OnlineQueries {
             },
             Entry {
                 at: Instant::now(),
+                fetched_at: fares::now_seconds(),
                 data: Ok(rows),
             },
         );
+    }
+
+    /// 测试用：把内存里查到的站对挪进「盘上」那一层，假装这一轮还没查过它。
+    #[cfg(test)]
+    pub(crate) fn move_to_stale_for_test(
+        &mut self,
+        date: Date,
+        from: &str,
+        to: &str,
+        fetched_at: i64,
+    ) {
+        let key = self.key(date, from, to);
+        let Some(entry) = self.entries.remove(&key) else {
+            return;
+        };
+        if let Ok(rows) = entry.data {
+            self.stale = HashMap::from([(key, StalePair { fetched_at, rows })]);
+        }
+    }
+
+    /// 读盘上的旧票价（启动时一次）。文件坏了也不报错，只是没有旧价可用。
+    pub fn load_fares(&mut self, path: &std::path::Path, today: Date) {
+        self.stale = fares::load(path, today);
+    }
+
+    /// 把新查到的站对写回盘上（节流：最多每 [`FLUSH_EVERY`] 一次）。
+    ///
+    /// 只写成功的站对（`has_price`），并且与盘中已有的合并——这样一次查询不会把
+    /// 其他日期 / 其他线路的缓存冲掉。写失败只记一条提示，**不清 dirty**：
+    /// 下次节流到期再试，用户不会因为一次磁盘错误就丢掉缓存。
+    pub fn flush_fares(&mut self, path: &std::path::Path, today: Date) {
+        if !self.dirty {
+            return;
+        }
+        if self.flushed_at.is_some_and(|at| at.elapsed() < FLUSH_EVERY) {
+            return;
+        }
+        self.flushed_at = Some(Instant::now());
+        let fresh = self
+            .entries
+            .iter()
+            .filter_map(|(key, entry)| match &entry.data {
+                Ok(rows) if rows.values().any(|row| row.fare.has_price()) => {
+                    Some((key.clone(), entry.fetched_at, rows))
+                }
+                _ => None,
+            });
+        match fares::save(path, fresh, &self.stale, today) {
+            Ok(()) => {
+                self.dirty = false;
+                self.fares_warning = None;
+            }
+            Err(error) => {
+                self.fares_warning = Some(format!(
+                    "在线票价缓存写不进去（{}）：{}",
+                    path.display(),
+                    error
+                ));
+            }
+        }
+    }
+
+    /// 落盘失败的提示（只取一次）。
+    pub fn take_fares_warning(&mut self) -> Option<String> {
+        self.fares_warning.take()
     }
 
     /// 缓存条目的有效行；过期 / 失败都返回 `None`。
@@ -656,7 +795,7 @@ impl OnlineQueries {
     }
     /// 状态栏文案。开关自己已经写着「在线查询」，这里只写状态。
     pub fn status(&self) -> Option<String> {
-        self.active_date?;
+        self.query.as_ref()?;
         if !self.requested.is_empty() || !self.status_requested.is_empty() {
             return Some("查询中…".to_owned());
         }
@@ -712,49 +851,173 @@ impl OnlineQueries {
         let (job_tx, job_rx) = channel::<Job>();
         let (msg_tx, msg_rx) = channel::<Msg>();
         let ctx = ctx.clone();
+        // 换代后不要再跑排队中的旧 job：那些请求发了也白发，还会把新查询拖在后面。
+        let current = Arc::clone(&self.generation);
+        let queue = Arc::new(JobQueue::default());
+        // 分发：把 UI 发来的 job 放进共享队列（队列满了不阻塞 UI，线程间同步只在这里）。
+        let dispatch_queue = Arc::clone(&queue);
+        let dispatch_current = Arc::clone(&current);
         std::thread::spawn(move || {
-            let mut config = lltnet::Config::default();
-            // 本地调试 / 镜像：与 CLI 共用同一个环境变量。
-            if let Ok(base) = std::env::var("LLT_ONLINE_BASE") {
-                config.base_url = base;
-            }
-            let client = lltnet::Client::new(config, stations);
             while let Ok(job) = job_rx.recv() {
-                let msg = match job {
-                    Job::Pair { generation, key } => {
-                        // 空数组也算成功：该站对当天确实可能一趟车都没有（如南通→哈尔滨西），
-                        // 后面的列车状态补查还要靠这份「查过了、没有」的结论；预售期外接口
-                        // 返回 HTML 页面，`lltnet` 会把它们分类成 `Rejected`。
-                        let result = match client.tickets(&key.from, &key.to, key.date) {
-                            Ok(board) => Ok(rows_from_board(board)),
-                            Err(error) => Err(Failure::new(error)),
-                        };
-                        Msg::Pair {
-                            generation,
-                            key,
-                            result,
-                        }
-                    }
-                    Job::Status { generation, key } => {
-                        let result = client
-                            .train_status(&key.code, &key.from, &key.to, key.date)
-                            .map_err(|error| error.to_string());
-                        Msg::Status {
-                            generation,
-                            key,
-                            result,
-                        }
-                    }
-                };
-                if msg_tx.send(msg).is_err() {
-                    break;
+                if stale_job(job.generation(), dispatch_current.load(Ordering::Relaxed)) {
+                    continue;
                 }
-                ctx.request_repaint();
-                std::thread::sleep(REQUEST_GAP);
+                dispatch_queue.push(job);
             }
+            dispatch_queue.close();
         });
+
+        // 全局发请求的节奏：多个 worker 并发**不等**于多发请求——每个请求的发起时刻仍
+        // 按 `REQUEST_GAP` 排队（间隔由 `Gate` 统一计），并发只是把网络等待叠起来：
+        // 12 个站对从 ~12 s 降到 ~7 s，而对 12306 的请求速率与单 worker 完全一样。
+        let gate = Arc::new(Gate::new(REQUEST_GAP));
+        for _ in 0..worker_count() {
+            let queue = Arc::clone(&queue);
+            let gate = Arc::clone(&gate);
+            let current = Arc::clone(&current);
+            let ctx = ctx.clone();
+            let msg_tx = msg_tx.clone();
+            // 每个 worker 自己的 `Client`（各自一个连接池）：TLS 会话不复用也无妨。
+            let stations = stations.clone();
+            std::thread::spawn(move || {
+                let mut config = lltnet::Config::default();
+                // 本地调试 / 镜像：与 CLI 共用同一个环境变量。
+                if let Ok(base) = std::env::var("LLT_ONLINE_BASE") {
+                    config.base_url = base;
+                }
+                let client = lltnet::Client::new(config, stations);
+                while let Some(job) = queue.pop() {
+                    // 换代了就直接扔：不请求、也不占发请求的节奏。
+                    if stale_job(job.generation(), current.load(Ordering::Relaxed)) {
+                        continue;
+                    }
+                    gate.wait_turn();
+                    // 等节奏的当口可能又换了查询：再判一次，别为旧查询发请求。
+                    if stale_job(job.generation(), current.load(Ordering::Relaxed)) {
+                        continue;
+                    }
+                    let msg = match job {
+                        Job::Pair { generation, key } => {
+                            // 空数组也算成功：该站对当天确实可能一趟车都没有（如南通→哈尔滨西），
+                            // 后面的列车状态补查还要靠这份「查过了、没有」的结论；预售期外接口
+                            // 返回 HTML 页面，`lltnet` 会把它们分类成 `Rejected`。
+                            let result = match client.tickets(&key.from, &key.to, key.date) {
+                                Ok(board) => Ok(rows_from_board(board)),
+                                Err(error) => Err(Failure::new(error)),
+                            };
+                            Msg::Pair {
+                                generation,
+                                key,
+                                result,
+                            }
+                        }
+                        Job::Status { generation, key } => {
+                            let result = client
+                                .train_status(&key.code, &key.from, &key.to, key.date)
+                                .map_err(|error| error.to_string());
+                            Msg::Status {
+                                generation,
+                                key,
+                                result,
+                            }
+                        }
+                    };
+                    if msg_tx.send(msg).is_err() {
+                        break;
+                    }
+                    ctx.request_repaint();
+                }
+            });
+        }
         self.tx = Some(job_tx);
         self.rx = Some(msg_rx);
+    }
+}
+
+/// 在线查询的并发 worker 数：默认 2（叠网络等待，请求速率不变）。
+///
+/// 环境变量 `LLT_ONLINE_WORKERS` 可调（1..=4）：本地排查频控时设 1 就退回单线程。
+fn worker_count() -> usize {
+    std::env::var("LLT_ONLINE_WORKERS")
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .map(|count| count.clamp(1, MAX_WORKERS))
+        .unwrap_or(DEFAULT_WORKERS)
+}
+
+/// worker 之间共享的 job 队列（`std::sync::mpsc` 的 `Receiver` 不能多线程分）。
+#[derive(Default)]
+struct JobQueue {
+    jobs: std::sync::Mutex<(std::collections::VecDeque<Job>, bool)>,
+    wake: std::sync::Condvar,
+}
+
+impl JobQueue {
+    fn push(&self, job: Job) {
+        let mut guard = self.jobs.lock().expect("job 队列锁");
+        guard.0.push_back(job);
+        drop(guard);
+        self.wake.notify_one();
+    }
+
+    /// 上游关了：正在等的 worker 都退出。
+    fn close(&self) {
+        self.jobs.lock().expect("job 队列锁").1 = true;
+        self.wake.notify_all();
+    }
+
+    fn pop(&self) -> Option<Job> {
+        let mut guard = self.jobs.lock().expect("job 队列锁");
+        loop {
+            if let Some(job) = guard.0.pop_front() {
+                return Some(job);
+            }
+            if guard.1 {
+                return None;
+            }
+            guard = self.wake.wait(guard).expect("job 队列锁");
+        }
+    }
+}
+
+/// 发请求的全局节奏闸：不管有几个 worker，两次请求的**发起时刻**至少隔 `gap`。
+///
+/// 排队方式是「取号」——先等下一个可发时刻，再把它往后推 `gap`；后面的 worker 拿到的
+/// 就是更晚的时刻。网络等待不占这个预算，所以并发只缩短总耗时，不提高请求速率。
+struct Gate {
+    gap: Duration,
+    next_start: std::sync::Mutex<Instant>,
+}
+
+impl Gate {
+    fn new(gap: Duration) -> Self {
+        Self {
+            gap,
+            next_start: std::sync::Mutex::new(Instant::now()),
+        }
+    }
+
+    /// 等到轮到再走，并把下一次可发时刻推后 `gap`（加一点抖动，避免整点对齐）。
+    fn wait_turn(&self) {
+        let slot = {
+            let mut next = self.next_start.lock().expect("节奏闸锁");
+            let now = Instant::now();
+            let slot = (*next).max(now);
+            // 抖动 0–80 ms：确定性序列对服务器更「像机器人」。
+            let jitter = Duration::from_millis(
+                (std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.subsec_nanos())
+                    .unwrap_or(0) as u64)
+                    % 80,
+            );
+            *next = slot + self.gap + jitter;
+            slot
+        };
+        let now = Instant::now();
+        if slot > now {
+            std::thread::sleep(slot - now);
+        }
     }
 }
 
@@ -842,6 +1105,7 @@ mod tests {
     fn entry(data: Result<HashMap<String, OnlineRow>, Failure>, age: Duration) -> Entry {
         Entry {
             at: Instant::now() - age,
+            fetched_at: fares::now_seconds(),
             data,
         }
     }
@@ -883,7 +1147,11 @@ mod tests {
     fn rejected_status_does_not_claim_the_whole_feature_is_broken() {
         let status_of = |error: Failure| {
             let online = OnlineQueries {
-                active_date: Some(Date::new(2026, 12, 10).unwrap()),
+                query: Some(QueryId {
+                    from: "北京南".to_owned(),
+                    to: "上海虹桥".to_owned(),
+                    date: Date::new(2026, 12, 10).unwrap(),
+                }),
                 last_error: Some(error),
                 ..OnlineQueries::default()
             };
@@ -918,6 +1186,14 @@ mod tests {
         assert_eq!(online.alias("上海"), "上海");
     }
 
+    fn query(from: &str, to: &str, date: Date) -> QueryId {
+        QueryId {
+            from: from.to_owned(),
+            to: to.to_owned(),
+            date,
+        }
+    }
+
     fn pair(from: &str, to: &str, date: Date) -> Key {
         Key {
             from: from.to_owned(),
@@ -930,23 +1206,25 @@ mod tests {
     fn fresh() -> Entry {
         Entry {
             at: Instant::now(),
+            fetched_at: fares::now_seconds(),
             data: Ok(HashMap::new()),
         }
     }
 
-    /// 同一日期内集合变大（切视图、换排序、多要几张卡）不能换代：
+    /// 同一轮查询里集合变大（切视图、换排序、多要几张卡）不能换代：
     /// 已经拿到的结果留着，只补新键。
     #[test]
     fn adding_station_pairs_keeps_generation_and_results() {
         let date = Date::new(2026, 12, 10).unwrap();
         let mut online = OnlineQueries::default();
+        let id = query("北京南", "上海虹桥", date);
         let first = pair("北京南", "上海虹桥", date);
         let second = pair("北京南", "济南西", date);
-        online.adopt_keys(date, vec![first.clone()]);
+        online.adopt_keys(id.clone(), vec![first.clone()]);
         let generation = online.current;
         online.entries.insert(first.clone(), fresh());
 
-        online.adopt_keys(date, vec![first.clone(), second.clone()]);
+        online.adopt_keys(id, vec![first.clone(), second.clone()]);
         assert_eq!(online.current, generation, "同一日期内集合变化不换代");
         assert!(
             online.entries.contains_key(&first),
@@ -957,24 +1235,128 @@ mod tests {
         assert_eq!(overflow, 0);
     }
 
-    /// 换日期才是真的换了查询：换代、丢掉旧日期的在飞请求。
+    /// 换了起终站或日期才是真的换了查询：换代、丢掉旧查询的在飞请求。
     #[test]
-    fn changing_the_date_starts_a_new_generation() {
+    fn changing_the_query_starts_a_new_generation() {
         let monday = Date::new(2026, 12, 10).unwrap();
         let tuesday = Date::new(2026, 12, 11).unwrap();
         let mut online = OnlineQueries::default();
-        online.adopt_keys(monday, vec![pair("北京南", "上海虹桥", monday)]);
+        online.adopt_keys(
+            query("北京南", "上海虹桥", monday),
+            vec![pair("北京南", "上海虹桥", monday)],
+        );
         online.requested.insert(pair("北京南", "上海虹桥", monday));
         let generation = online.current;
 
-        online.adopt_keys(tuesday, vec![pair("北京南", "上海虹桥", tuesday)]);
+        online.adopt_keys(
+            query("北京南", "上海虹桥", tuesday),
+            vec![pair("北京南", "上海虹桥", tuesday)],
+        );
         assert_ne!(online.current, generation, "换日期要换代");
         assert!(online.requested.is_empty(), "旧日期的在飞请求作废");
         let (jobs, _) = online.plan_jobs(Instant::now());
         assert_eq!(jobs, vec![pair("北京南", "上海虹桥", tuesday)]);
+
+        // 同一天换到达站也是换查询：旧的在飞请求同样作废。
+        let generation = online.current;
+        online.adopt_keys(
+            query("北京南", "杭州东", tuesday),
+            vec![pair("北京南", "杭州东", tuesday)],
+        );
+        assert_ne!(online.current, generation, "换站对要换代");
+        assert!(online.requested.is_empty());
     }
 
     /// 刚查到的不重查，过期的要重查，一轮最多 `MAX_PAIRS` 个，多出来的计入 `overflow`。
+    /// 被淘汰的 job 直接跳过（不发请求、不进结果），新代际的照常跑。
+    #[test]
+    fn stale_jobs_are_skipped_without_a_request() {
+        assert!(stale_job(1, 2), "上一代的 job 不该再跑");
+        assert!(!stale_job(2, 2), "当前代的正常跑");
+        assert!(!stale_job(u64::MAX, u64::MAX));
+    }
+
+    /// 盘上旧价的取用顺序：内存里的结果优先，哪怕是过期的；这一轮完全没查过才用盘上的；
+    /// 而且失败（刚试过、这一天查不到）不能拿旧价冒充。
+    #[test]
+    fn stale_rows_only_fill_in_when_this_round_has_nothing() {
+        let date = Date::new(2026, 12, 10).unwrap();
+        let key = pair("北京南", "上海虹桥", date);
+        let deadline = Date::new(2026, 12, 10).unwrap();
+        let path =
+            std::env::temp_dir().join(format!("llt-online-stale-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+
+        // 盘上先放一板：只有 G1。
+        let mut online = OnlineQueries::default();
+        online.entries.insert(
+            key.clone(),
+            Entry {
+                at: Instant::now(),
+                fetched_at: fares::now_seconds(),
+                data: Ok(HashMap::from([(
+                    "G1".to_owned(),
+                    OnlineRow {
+                        fare: OnlineFare {
+                            hard: Some(SeatFare {
+                                seat: SeatClass::Ze,
+                                price: 100,
+                                count: None,
+                            }),
+                            ..OnlineFare::default()
+                        },
+                        ticket: OnlineTicket {
+                            code: "G1".to_owned(),
+                            ..Default::default()
+                        },
+                    },
+                )])),
+            },
+        );
+        online.dirty = true;
+        online.flush_fares(&path, deadline);
+        assert!(path.exists(), "落盘该写出文件");
+
+        // 新开一轮：这一轮没查过，盘上的价先顶上，并能给出旧价时间。
+        let mut fresh = OnlineQueries::default();
+        fresh.load_fares(&path, deadline);
+        assert!(
+            fresh.leg_row(date, "北京南", "上海虹桥", "G1").is_some(),
+            "首帧就能用旧价"
+        );
+        assert!(
+            fresh.stale_at(date, "北京南", "上海虹桥").is_some(),
+            "要标出这是旧价"
+        );
+        assert!(
+            fresh.rows_for(date, "北京南", "上海虹桥").is_none(),
+            "补录逻辑只读内存：旧数据不能拿来补录"
+        );
+
+        // 这一轮查过了（哪怕过期）：用这一轮的，不再标旧价。
+        fresh.entries.insert(
+            key,
+            Entry {
+                at: Instant::now() - CACHE_TTL - Duration::from_secs(1),
+                fetched_at: fares::now_seconds(),
+                data: Ok(HashMap::new()),
+            },
+        );
+        assert!(fresh.stale_at(date, "北京南", "上海虹桥").is_none());
+
+        // 这一轮查失败（12306 说查不到）：不能用旧价冒充「有价」。
+        fresh.entries.insert(
+            pair("北京南", "上海虹桥", date),
+            Entry {
+                at: Instant::now(),
+                fetched_at: fares::now_seconds(),
+                data: Err(Failure::local("在线查询网络错误：timed out")),
+            },
+        );
+        assert!(fresh.stale_at(date, "北京南", "上海虹桥").is_none());
+        let _ = std::fs::remove_file(&path);
+    }
+
     #[test]
     fn plan_skips_fresh_results_and_caps_the_batch() {
         let date = Date::new(2026, 12, 10).unwrap();
@@ -982,13 +1364,14 @@ mod tests {
         let keys = (0..MAX_PAIRS + 2)
             .map(|index| pair(&format!("站{index}"), "上海虹桥", date))
             .collect::<Vec<_>>();
-        online.adopt_keys(date, keys.clone());
+        online.adopt_keys(query("北京南", "上海虹桥", date), keys.clone());
         let now = Instant::now();
         online.entries.insert(keys[0].clone(), fresh());
         online.entries.insert(
             keys[1].clone(),
             Entry {
                 at: now - CACHE_TTL - Duration::from_secs(1),
+                fetched_at: fares::now_seconds(),
                 data: Ok(HashMap::new()),
             },
         );

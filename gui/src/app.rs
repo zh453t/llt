@@ -457,6 +457,8 @@ pub struct LltApp {
 
     /// 配置文件路径：默认紧挨可执行文件，见 [`config::resolve`]。
     config_path: PathBuf,
+    /// 在线票价的盘上缓存：与配置同级，启动时读一次、查询过程中节流写回。
+    fares_path: PathBuf,
     /// 上一次交给写盘的状态；与当前状态不同就会触发一次去抖保存。
     persisted: config::Settings,
     /// 第一次发现改动的时间，用于 [`SAVE_DEBOUNCE`] 去抖。
@@ -485,6 +487,8 @@ impl LltApp {
 
         // 配置读取失败只降级，不阻断启动：返回默认值 + 一句提示。
         let (settings, config_warning) = config::load(&config_path);
+        // 在线票价的盘上缓存（`llt-fares.json`）就放在配置旁边；读不到只是没有旧价可用。
+        let fares_path = config_path.with_file_name("llt-fares.json");
         // 上次选的深浅色（默认跟随系统）。
         cc.egui_ctx.set_theme(settings.ui.theme.preference());
         // 界面缩放：字号与控件尺寸一起缩放（Ctrl +/-/0 也是同一套）。
@@ -605,6 +609,7 @@ impl LltApp {
             detail_gen: 0,
             bars_light: None,
             system_dark: None,
+            fares_path,
             config_path,
             persisted: settings,
             dirty_since: None,
@@ -620,6 +625,7 @@ impl LltApp {
         // 打开就能打字：焦点落在恢复出来的那一页的输入框。
         app.focus_request = Some(app.focus_field(app.tab));
         app.open_db();
+        app.online.load_fares(&app.fares_path, lltdb::date::today());
         // 启动时静默查一次线上数据版本（后台线程，不在首帧里联网）：
         // 有更新的数据会在顶栏下面提示一句，用户不必自己去「设置」里点「检查更新」。
         app.data.check_on_startup(&cc.egui_ctx);
@@ -3002,12 +3008,13 @@ impl LltApp {
             });
             ui.add_space(theme::GAP_XS);
         }
-        // 在线查询：只查排序前几张中转卡 + 用户点开的卡（`route::online_keys`），
-        // 集合不随滚动变化——现有 `sync` 一改集合就作废重发；也不跟在线数据变，
-        // 所以这里传 `None`（按本地参考价排），排序键里的实时价不会反过来改集合。
+        // 在线查询：只查主站对 + 排序前几张中转卡 + 用户点开的卡（`route::online_keys`）。
+        // 集合不随滚动变化；也不跟在线数据变，所以这里传 `None`（按本地参考价排），
+        // 排序键里的实时价不会反过来改集合。身份（起终站 + 日期）变了才换代。
         let online_view = if self.online_enabled {
             let listed = route::listed(&routes, &self.route_state, None);
             let mut keys: Vec<crate::online::Key> = Vec::new();
+            let mut query = None;
             if let (Some(from), Some(to)) =
                 (self.od_from_stations.first(), self.od_to_stations.first())
             {
@@ -3016,11 +3023,21 @@ impl LltApp {
                     to: to.clone(),
                     date,
                 });
+                query = Some(crate::online::QueryId {
+                    from: from.clone(),
+                    to: to.clone(),
+                    date,
+                });
             }
             keys.extend(route::online_keys(&listed, &self.route_state, date));
             let aliases = self.od_online_aliases();
-            self.online
-                .sync(ui.ctx(), self.db.as_ref(), true, date, &keys, &aliases);
+            match query {
+                Some(query) => {
+                    self.online
+                        .sync(ui.ctx(), self.db.as_ref(), true, query, &keys, &aliases);
+                }
+                None => self.online.cancel(),
+            }
             Some(route::OnlineView {
                 queries: &self.online,
                 date,
@@ -3182,11 +3199,24 @@ impl LltApp {
                 }],
                 _ => Vec::new(),
             };
+        let query = match (self.od_from_stations.first(), self.od_to_stations.first()) {
+            (Some(from), Some(to)) => crate::online::QueryId {
+                from: from.clone(),
+                to: to.clone(),
+                date,
+            },
+            // 没有查询就没身份；`sync` 会因空 keys 走 `cancel()`。
+            _ => crate::online::QueryId {
+                from: String::new(),
+                to: String::new(),
+                date,
+            },
+        };
         self.online.sync(
             ui.ctx(),
             self.db.as_ref(),
             self.online_enabled,
-            date,
+            query,
             &online_keys,
             &aliases,
         );
@@ -3353,6 +3383,15 @@ impl LltApp {
         } else {
             Vec::new()
         };
+        let stale_at = self
+            .online_enabled
+            .then(|| {
+                rows.first().and_then(|hit| {
+                    self.online
+                        .stale_at(date, &hit.from_station, &hit.to_station)
+                })
+            })
+            .flatten();
         let clicked = Self::od_rows_table(
             ui,
             &rows,
@@ -3363,6 +3402,8 @@ impl LltApp {
             &mut self.fare_cache,
             &online_rows,
             self.online_enabled,
+            // 盘上旧价是整张表共用的（同一个起终站 + 日期）：取一个值就够了。
+            stale_at,
             "od_results",
             self.od_columns.as_deref(),
         );
@@ -3429,6 +3470,7 @@ impl LltApp {
         fares: &mut FareCache,
         online_rows: &[Option<&OnlineRow>],
         online_enabled: bool,
+        stale_at: Option<i64>,
         salt: &str,
         custom: Option<&[columns::OdColumn]>,
     ) -> Option<i64> {
@@ -3467,7 +3509,7 @@ impl LltApp {
                     None
                 };
                 let online = online_rows.get(index).copied().flatten();
-                od_cell(ui, column, hit, running, fare.as_ref(), online);
+                od_cell(ui, column, hit, running, fare.as_ref(), online, stale_at);
             },
         )
     }
@@ -4176,6 +4218,13 @@ impl eframe::App for LltApp {
         // 否则用户不打开「设置」就永远看不到结果，库也一直不重开。
         self.poll_data(ui.ctx());
         self.online.poll();
+        // 查到的站对节流写回盘上（`FLUSH_EVERY`），下次同一查询首帧就能按真价排。
+        self.online
+            .flush_fares(&self.fares_path, lltdb::date::today());
+        if let Some(warning) = self.online.take_fares_warning() {
+            // 和配置写失败同一个口径：只说一次，不阻断使用。
+            self.error = Some(warning);
+        }
         self.train_online.poll();
         self.detail_lookup.poll();
         // 在等的在线详情到了就换页：要赶在本帧画详情之前换。
@@ -8952,7 +9001,7 @@ fn od_seat_mask(hit: &OdResult) -> SeatMask {
 /// 在线结果里的最低价（硬座 / 软座取低，按席别掩码过滤）。
 fn online_lowest_fare(online: &OnlineQueries, date: Date, hit: &OdResult) -> Option<i64> {
     let row = online.row(date, hit)?;
-    FareView::Online(&row.fare, od_seat_mask(hit)).lowest()
+    FareView::Online(&row.fare, od_seat_mask(hit), None).lowest()
 }
 
 /// 车站结果排序：到达 / 发车 / 里程。
@@ -9886,7 +9935,7 @@ fn od_fare(db: &Db, cache: &mut FareCache, hit: &OdResult) -> Option<Fare> {
 /// 那一层不能查库，所以在查询时先算成数字缓存起来——两处必须用同一个函数，
 /// 否则同一趟车会在表格和卡片上显示两个价。
 fn lowest_local_fare(fare: Option<&Fare>, code: &str, seat_mask: i64) -> Option<i64> {
-    FareView::from_parts(fare, None, SeatMask::for_train(code, seat_mask))
+    FareView::from_parts(fare, None, None, SeatMask::for_train(code, seat_mask))
         .and_then(|view| view.lowest())
 }
 
@@ -9913,7 +9962,7 @@ pub(crate) fn ticket_badge(summary: &TicketSummary) -> Option<String> {
 
 /// 一段的在线最低价（角）：卡片明细用，与结果表票价列同一套席别过滤。
 pub(crate) fn online_lowest_price(row: &OnlineRow, code: &str, seat_mask: i64) -> Option<i64> {
-    FareView::Online(&row.fare, SeatMask::for_train(code, seat_mask)).lowest()
+    FareView::Online(&row.fare, SeatMask::for_train(code, seat_mask), None).lowest()
 }
 
 /// 一趟车的席别掩码（`xw.dat` 的 `seatMask`，即 App 里的 `i14`）。
@@ -9950,18 +9999,20 @@ impl SeatMask {
 #[derive(Clone, Copy)]
 enum FareView<'a> {
     Local(&'a Fare, SeatMask),
-    Online(&'a OnlineFare, SeatMask),
+    /// `Option<i64>` 是「盘上旧价」的查到时间：数是真的，但不是这一轮查的。
+    Online(&'a OnlineFare, SeatMask, Option<i64>),
 }
 
 impl<'a> FareView<'a> {
     fn from_parts(
         fare: Option<&'a Fare>,
         online: Option<&'a OnlineFare>,
+        stale_at: Option<i64>,
         mask: SeatMask,
     ) -> Option<Self> {
         online
             .filter(|online| online.has_price())
-            .map(|online| Self::Online(online, mask))
+            .map(|online| Self::Online(online, mask, stale_at))
             .or_else(|| fare.map(|fare| Self::Local(fare, mask)))
     }
 
@@ -9972,7 +10023,7 @@ impl<'a> FareView<'a> {
     fn hard(self) -> Option<i64> {
         let (value, mask) = match self {
             Self::Local(fare, mask) => (fare.hard, mask),
-            Self::Online(online, mask) => (online.hard_price(), mask),
+            Self::Online(online, mask, _) => (online.hard_price(), mask),
         };
         value.filter(|_| mask.shows(FareSlot::Hard))
     }
@@ -9980,7 +10031,7 @@ impl<'a> FareView<'a> {
     fn soft(self) -> Option<i64> {
         let (value, mask) = match self {
             Self::Local(fare, mask) => (fare.soft, mask),
-            Self::Online(online, mask) => (online.soft_price(), mask),
+            Self::Online(online, mask, _) => (online.soft_price(), mask),
         };
         value.filter(|_| mask.shows(FareSlot::Soft))
     }
@@ -9988,7 +10039,7 @@ impl<'a> FareView<'a> {
     fn hard_sleeper_text(self) -> Option<String> {
         let (values, mask) = match self {
             Self::Local(fare, mask) => (local_sleeper_values(&fare.hard_sleepers), mask),
-            Self::Online(online, mask) => (online.hard_sleeper_price().map(yuan), mask),
+            Self::Online(online, mask, _) => (online.hard_sleeper_price().map(yuan), mask),
         };
         values.filter(|_| mask.shows(FareSlot::HardSleeper))
     }
@@ -9996,7 +10047,7 @@ impl<'a> FareView<'a> {
     fn soft_sleeper_text(self) -> Option<String> {
         let (values, mask) = match self {
             Self::Local(fare, mask) => (local_sleeper_values(&fare.soft_sleepers), mask),
-            Self::Online(online, mask) => (online.soft_sleeper_price().map(yuan), mask),
+            Self::Online(online, mask, _) => (online.soft_sleeper_price().map(yuan), mask),
         };
         values.filter(|_| mask.shows(FareSlot::SoftSleeper))
     }
@@ -10004,7 +10055,18 @@ impl<'a> FareView<'a> {
     fn tip(self) -> String {
         match self {
             Self::Local(fare, mask) => local_fare_tip(fare, mask),
-            Self::Online(online, mask) => online_fare_tip(online, mask),
+            // 旧价：价本身没问题，只是不是这一轮查的，得说清楚。
+            Self::Online(online, mask, stale) => {
+                let mut tip = online_fare_tip(online, mask);
+                if let Some(at) = stale {
+                    tip.push_str(&format!(
+                        "
+{} 查询的旧价格，正在刷新",
+                        crate::fares::stale_label(at)
+                    ));
+                }
+                tip
+            }
         }
     }
 }
@@ -10189,10 +10251,11 @@ fn od_cell(
     running: bool,
     fare: Option<&Fare>,
     online: Option<&OnlineRow>,
+    stale_at: Option<i64>,
 ) {
     use columns::OdColumn as Col;
     let mask = od_seat_mask(hit);
-    let fare_view = FareView::from_parts(fare, online.map(|row| &row.fare), mask);
+    let fare_view = FareView::from_parts(fare, online.map(|row| &row.fare), stale_at, mask);
     let ticket = online.map(|row| &row.ticket);
     match column {
         Col::Status => status_cell(ui, running),

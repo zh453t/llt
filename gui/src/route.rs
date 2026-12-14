@@ -51,6 +51,7 @@ use crate::app::{
     SortKey, SortState, bold, empty_state, fmt_duration, leg_ticket_summary, link_cell, meta,
     now_minute, od_display_code, online_lowest_price, sort_chips, ticket_badge,
 };
+use crate::fares;
 use crate::online::{Key as OnlineKey, OnlineQueries};
 use crate::theme;
 
@@ -255,7 +256,7 @@ impl Route {
     fn fare_total_of(&self, online: Option<OnlineView<'_>>) -> Option<i64> {
         let mut total = 0;
         for leg in &self.legs {
-            let (price, _) = leg_online(online, leg);
+            let price = leg_online(online, leg).price;
             total += price.or(leg.fare)?;
         }
         Some(total)
@@ -267,7 +268,17 @@ impl Route {
     fn priced_all_online(&self, online: OnlineView<'_>) -> bool {
         self.legs
             .iter()
-            .all(|leg| leg_online(Some(online), leg).0.is_some())
+            .all(|leg| leg_online(Some(online), leg).price.is_some())
+    }
+
+    /// 合计里用的是盘上的旧价时，返回最早的那个查到时间（unix 秒）。
+    ///
+    /// 只有每段都有价的时候才算「旧」：缺价是 `(估)`，两种标记互斥。
+    fn stale_at(&self, online: OnlineView<'_>) -> Option<i64> {
+        self.legs
+            .iter()
+            .filter_map(|leg| leg_online(Some(online), leg).stale_at)
+            .min()
     }
 
     /// 每一段都开行才算这条路线开行。
@@ -890,13 +901,19 @@ fn card_ui(
         // 开关打开就用 12306 实时价（缺哪段就退回那段的本地参考价），合计始终等于
         // 下面各段显示的数之和——用户能对着加。
         let mixed = online.is_some_and(|view| !route.priced_all_online(view));
+        // 盘上缓存顶着的那几张卡：价是真的，但是上次查的（`(旧)`）。
+        let stale = match (online, mixed) {
+            (Some(view), false) => route.stale_at(view),
+            _ => None,
+        };
         fare_ui(
             ui,
             route.fare_total_of(online),
-            match (online.is_some(), mixed) {
-                (_, true) => FARE_MIXED_TOTAL_TIP,
-                (true, false) => FARE_ONLINE_TOTAL_TIP,
-                (false, false) => FARE_TOTAL_TIP,
+            match (online.is_some(), mixed, stale) {
+                (_, true, _) => FARE_MIXED_TOTAL_TIP,
+                (true, false, Some(_)) => FARE_STALE_TOTAL_TIP,
+                (true, false, None) => FARE_ONLINE_TOTAL_TIP,
+                (false, false, _) => FARE_TOTAL_TIP,
             },
         );
         // 混了本地参考价就标一个 (估)：「按票价排」比的就是这个数，不标出来，
@@ -904,6 +921,11 @@ fn card_ui(
         if mixed {
             ui.label(meta(FARE_MIXED_MARK).weak())
                 .on_hover_text(FARE_MIXED_TOTAL_TIP);
+        }
+        // 旧价同理：数是 12306 的真价，但不是今天查的，别当成刚查过的。
+        if let Some(at) = stale {
+            ui.label(meta(FARE_STALE_MARK).weak())
+                .on_hover_text(format!("{} 查询的旧价格", fares::stale_label(at)));
         }
         if !route.running() {
             ui.label(meta("当日不开行").weak());
@@ -947,6 +969,10 @@ const FARE_MIXED_TOTAL_TIP: &str = "这张卡里有的段还没查到 12306 实�
 各段那个价后面是不是「查余票」就看得出来";
 /// 合计里混了本地参考价时那个小标记：半角括号，和跨天的 `(+1)` 同一形式。
 const FARE_MIXED_MARK: &str = "(估)";
+/// 合计用的是盘上缓存（上次查到的真价）时那个小标记。
+const FARE_STALE_MARK: &str = "(旧)";
+/// 旧价合计的悬停：只说态度，具体日期由调用处拼。
+const FARE_STALE_TOTAL_TIP: &str = "这张卡用的是上次查到的 12306 价格，正在刷新";
 /// 「票价」排序 chip 的说明：排的就是卡上那个合计。
 const FARE_SORT_TIP: &str = "按卡片抬头那个价排：实时价优先，没查到的段用本地参考价\
 （合计后面标 (估) 的就是这种）；按票价排时会给本地价最低的几张中转卡查实时价";
@@ -956,23 +982,37 @@ const FARE_FILL_TIP: &str = "按票价排时会给本地价最低的几张中转
 /// 整条路线的票价是各段**分别买票**之和。
 const FARE_TOTAL_TIP: &str = "各段分别计价的合计；中转不在通票里，和同里程直达票不同价";
 
-/// 一段的在线数据：`(最低价, 余票文案)`；没查到就是 `(None, None)`。
+/// 一段的在线数据。
+#[derive(Clone, Default)]
+struct LegOnline {
+    /// 最低价（角）。
+    price: Option<i64>,
+    /// 余票徽标文案（`二等 有`）；没数据时 `None`，卡片自己画「查余票」。
+    badge: Option<String>,
+    /// 这一段用的是盘上的旧价时，上次查到的时间（unix 秒）。
+    stale_at: Option<i64>,
+}
+
+/// 一段的在线数据：价、余票徽标、以及「是不是盘上的旧价」。
 ///
 /// 余票文案与结果表「余票」列同一套口径（`leg_ticket_summary` + `ticket_badge`），
 /// 多段不在这里合并——每段各自显示，缺哪段一眼看得出来。
-fn leg_online(view: Option<OnlineView<'_>>, leg: &Leg) -> (Option<i64>, Option<String>) {
+fn leg_online(view: Option<OnlineView<'_>>, leg: &Leg) -> LegOnline {
     let Some(view) = view else {
-        return (None, None);
+        return LegOnline::default();
     };
-    let row = view.queries.leg_row(
-        leg_date(view.date, leg),
-        &leg.from_station,
-        &leg.to_station,
-        &leg.train,
-    );
+    let date = leg_date(view.date, leg);
+    let row = view
+        .queries
+        .leg_row(date, &leg.from_station, &leg.to_station, &leg.train);
     let summary = leg_ticket_summary(row, &leg.train, leg.seat_mask);
-    let price = row.and_then(|row| online_lowest_price(row, &leg.train, leg.seat_mask));
-    (price, ticket_badge(&summary))
+    LegOnline {
+        price: row.and_then(|row| online_lowest_price(row, &leg.train, leg.seat_mask)),
+        badge: ticket_badge(&summary),
+        stale_at: view
+            .queries
+            .stale_at(date, &leg.from_station, &leg.to_station),
+    }
 }
 
 /// 票价：`￥123.5`；没有价就 `—`（和结果表的票价列一个写法）。
@@ -1042,23 +1082,24 @@ fn leg_ui(
                 }
             });
             ui.label(meta(fmt_duration(leg.duration_min)).weak());
-            let (online_price, ticket) = leg_online(online, leg);
+            let step = leg_online(online, leg);
             fare_ui(
                 ui,
-                online_price.or(leg.fare),
-                if online_price.is_some() {
+                step.price.or(leg.fare),
+                if step.price.is_some() {
                     FARE_ONLINE_LEG_TIP
                 } else {
                     FARE_LEG_TIP
                 },
             );
-            match ticket {
+            match step.badge {
                 // 余票紧跟这一段的价：挑走法时「这一趟还有没有票」和时刻一样是硬信息。
                 Some(text) => {
                     ui.label(meta(text).weak());
                 }
                 // 在线开着但这段还没查到：点一下把这张卡排进查询队列。
-                None if online.is_some() => {
+                // 盘上还有旧价的那几段不画这颗按钮：价已经显示了，余票等刷新回来。
+                None if online.is_some() && step.stale_at.is_none() => {
                     if ui
                         .add(egui::Button::new(meta("查余票").weak()).frame(false))
                         .on_hover_text("查这一段 12306 的实时票价与余票")
@@ -1694,6 +1735,41 @@ mod tests {
             local_only[0].legs[0].train, "G2",
             "只看本地价时 800 在前（证明排序键真的用了在线价）"
         );
+    }
+
+    /// 盘上的旧价：首帧就能用它排序，但合计标 `(旧)` 而不是 `(估)`；
+    /// 这一轮查回来之后旧标记消失。
+    #[test]
+    fn stale_fares_fill_the_first_frame_and_are_marked() {
+        let date = test_date();
+        let mut route = Route {
+            legs: vec![timed_leg(1, 10, 20, 480, 540)],
+        };
+        route.legs[0].fare = Some(900);
+        let mut queries = OnlineQueries::default();
+        queries.seed_for_test(date, "站10", "站20", vec![online_row("G1", 500)]);
+        // 把这条结果挪进「盘上」那一层：这一轮还没查过它。
+        queries.move_to_stale_for_test(date, "站10", "站20", 1_797_566_400);
+        let view = OnlineView {
+            queries: &queries,
+            date,
+        };
+
+        assert_eq!(route.fare_total_of(Some(view)), Some(500), "旧价也能排序");
+        assert!(route.priced_all_online(view), "有价，不是 (估)");
+        assert_eq!(
+            route.stale_at(view),
+            Some(1_797_566_400),
+            "要标出是旧价，并带上上次查到的时间"
+        );
+
+        // 这一轮查回来：旧标记消失。
+        queries.seed_for_test(date, "站10", "站20", vec![online_row("G1", 500)]);
+        let view = OnlineView {
+            queries: &queries,
+            date,
+        };
+        assert_eq!(route.stale_at(view), None, "查到了就不标 (旧)");
     }
 
     /// 按票价排序：便宜的在前，缺价的恒排最后（升序降序都一样）。

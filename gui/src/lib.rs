@@ -8,6 +8,7 @@ mod app;
 pub mod columns;
 pub mod config;
 pub mod data;
+mod fares;
 pub mod files;
 pub mod fonts;
 mod online;
