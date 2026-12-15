@@ -1600,7 +1600,7 @@ impl LltApp {
                     if ui
                         .add(egui::Button::new(meta(label)))
                         .on_hover_text(if self.rail_collapsed {
-                            "展开左栏：查询条件、筛选与统计"
+                            "展开左栏：查询条件与筛选"
                         } else {
                             "收起左栏，结果区占满宽度"
                         })
@@ -2739,7 +2739,6 @@ impl LltApp {
             route::controls_ui(ui, &mut self.route_state, sort_here, true);
             // 在线开关不在这里：触摸屏的底栏（`od_bar`）已经有一份，再画一次就是
             // 同一列里两个勾选框（表格视图也只有底栏那一个）。
-            self.od_rail_stats(ui);
             return;
         }
 
@@ -2796,7 +2795,8 @@ impl LltApp {
 
         if from_options.len() > 1 || to_options.len() > 1 {
             if part == TabPart::Controls && self.rail_on {
-                rail_section(ui, "筛选");
+                // 只画分隔线，不再写「筛选」：两组 chip 自己带着「出发 / 到达」。
+                rail_divider(ui);
             }
             let had_filter = self.od_filter_from.is_some() || self.od_filter_to.is_some();
             // 触摸屏上两组 chips 合起来能铺四行（北京 → 天津 + 模糊就是 4 行 ≈ 屏高
@@ -2848,6 +2848,9 @@ impl LltApp {
                             &mut self.od_filter_from,
                         );
                     });
+                    // 两组之间的空隙比一行内的 chip 间距稍大一点：没有「筛选」灰标题后，
+                    // 出发 / 到达两组的边界就靠这一档间距分出来。
+                    ui.add_space(theme::GAP_XS);
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = theme::GAP_XS;
                         ui.spacing_mut().item_spacing.y = 3.0;
@@ -2878,26 +2881,25 @@ impl LltApp {
         }
 
         if part == TabPart::Controls && self.rail_on {
-            rail_section(ui, "在线");
-            online_toggle(ui, &mut self.online_enabled, &mut self.online);
-            if self.online_enabled {
-                online_status(ui, &mut self.online);
-            }
-            rail_section(ui, "统计");
-            self.od_rail_stats(ui);
+            self.od_rail_online(ui);
         }
         if part == TabPart::Stacked {
             self.od_results_ui(ui);
         }
     }
 
-    /// 桌面左栏的分区：视图切换、当前视图的筛选、在线查询、统计。
+    /// 桌面左栏的分区：视图切换、当前视图的筛选、在线查询。
     ///
     /// 竖着排是为了「一件配置一个位置」：左栏高度富余，平铺成一行反而要横向找。
+    /// 灰标题不单独占一行——跟它管的控件并在一行里，省下的高度留给结果表。
     fn od_rail_sections(&mut self, ui: &mut Ui) {
-        rail_section(ui, "视图");
+        ui.add_space(theme::GAP_S);
+        ui.separator();
+        ui.add_space(theme::GAP_XS);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+            ui.label(meta("视图").weak());
+            ui.add_space(theme::GAP_XS);
             for (view, label) in [(OdView::Table, "表格"), (OdView::Route, "路线")] {
                 if ui
                     .selectable_label(self.od_view == view, meta(label))
@@ -2913,51 +2915,30 @@ impl LltApp {
         });
     }
 
-    /// 路线视图在左栏里的下半段：筛选 → 在线 → 统计。
+    /// 路线视图在左栏里的下半段：筛选 → 在线。
     ///
-    /// 表格视图的「出发 / 到达」chips 与计数由它自己的路径画，所以只共用前两段。
+    /// 表格视图的「出发 / 到达」chips 由它自己的路径画，所以只共用后半段。
     fn od_rail_route_sections(&mut self, ui: &mut Ui) {
-        rail_section(ui, "筛选");
+        rail_divider(ui);
         let sort_here = !self.bottom_bar();
         // 桌面左栏高度富余：两行参数铺开，不折叠。
         route::controls_ui(ui, &mut self.route_state, sort_here, false);
-        rail_section(ui, "在线");
-        online_toggle(ui, &mut self.online_enabled, &mut self.online);
-        if self.online_enabled {
-            online_status(ui, &mut self.online);
-        }
-        rail_section(ui, "统计");
-        self.od_rail_stats(ui);
+        self.od_rail_online(ui);
     }
 
-    /// 左栏底部的统计：这一页现在有几条结果、折叠掉多少套中转、在线数据的状态。
+    /// 左栏的「在线查询」：勾选框与状态（更新时刻 / 查询中 / 失败）并在一行。
     ///
-    /// 只在侧栏里画（桌面左栏 / 横屏控件列）；单列布局没有这块地方，也不该有
-    /// ——那里的结果就在下面，数一眼就知道。
-    fn od_rail_stats(&self, ui: &mut Ui) {
-        ui.add_space(theme::GAP_S);
-        ui.separator();
-        ui.add_space(theme::GAP_XS);
-        match self.od_view {
-            OdView::Route => {
-                let routes = self.od_routes();
-                let counts = route::counts(&routes, &self.route_state);
-                ui.label(meta(format!("直达 {} 条", counts.direct)).weak());
-                ui.label(meta(format!("中转 {} 套", counts.transfer)).weak());
-                if counts.hidden > 0 {
-                    ui.label(meta(format!("已折叠 {} 套中转", counts.hidden)).weak())
-                        .on_hover_text(
-                            "同一发车小时里更慢更绕的、比最快中转慢一倍的，\n以及同一对车换个中转站的重复",
-                        );
-                }
+    /// 原来「在线」灰标题单独一行、勾选框一行、状态再一行，左栏最松的一块只是
+    /// 一个开关；现在只有分隔线 + 一行。
+    fn od_rail_online(&mut self, ui: &mut Ui) {
+        rail_divider(ui);
+        ui.horizontal_wrapped(|ui| {
+            online_toggle(ui, &mut self.online_enabled, &mut self.online);
+            if self.online_enabled {
+                ui.add_space(theme::GAP_S);
+                online_status(ui, &mut self.online);
             }
-            OdView::Table => {
-                ui.label(meta(format!("直达 {} 趟", self.od_results.len())).weak());
-                if self.od_truncated {
-                    ui.label(meta(format!("候选超过 {OD_RESULT_LIMIT} 趟")).weak());
-                }
-            }
-        }
+        });
     }
 
     /// 站站页下半部分：按当前视图画直达车次表格或路线。
@@ -4523,7 +4504,7 @@ impl LltApp {
             return;
         }
 
-        // 桌面竖屏：左栏放查询条件 + 视图切换 + 筛选 + 在线 + 统计，右栏是结果。
+        // 桌面竖屏：左栏放查询条件 + 视图切换 + 筛选 + 在线开关，右栏是结果。
         if rail {
             let width = (ui.available_width() * theme::RAIL_WIDTH_RATIO)
                 .clamp(theme::RAIL_MIN_WIDTH, theme::RAIL_MAX_WIDTH);
@@ -5532,12 +5513,11 @@ fn normalize_width(input: &str) -> String {
 /// `offset_days` 是相对该行基准日的天数，为 0 时不画后缀。基准日各表不同：
 /// 车站表是查询日期（即“本站第几天 - 1”），站站查询的到达是**上车日期**——
 /// 出发日期本来就等于查询日期，所以出发列不需要后缀，到达列才用“当天 / 次日到”。
-/// 左栏里的一小节：一条细分隔线 + 一个弱化的小标题。
-fn rail_section(ui: &mut Ui, title: &str) {
+/// 左栏里的一小节之间那条细线（标题不再单独占一行，跟控件并在同一行）。
+fn rail_divider(ui: &mut Ui) {
     ui.add_space(theme::GAP_S);
     ui.separator();
     ui.add_space(theme::GAP_XS);
-    ui.label(meta(title).weak());
 }
 
 /// 表格里的一个时刻格子：等宽时间 + 跨天的 `+N`。

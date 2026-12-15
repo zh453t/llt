@@ -524,31 +524,6 @@ pub(crate) enum CardHeader {
     None,
 }
 
-/// 左栏统计：几条直达、几套中转、折叠掉多少套。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Counts {
-    pub direct: usize,
-    pub transfer: usize,
-    pub hidden: usize,
-}
-
-/// 数一数这一页现在有哪些结果（窗口筛之后；`hidden` 是被中转筛选折叠掉的）。
-pub(crate) fn counts(routes: &[Route], state: &RouteState) -> Counts {
-    let visible = routes
-        .iter()
-        .filter(|route| keeps(route, state))
-        .collect::<Vec<_>>();
-    let direct = visible.iter().filter(|route| route.legs.len() == 1).count();
-    let transfers = visible.len() - direct;
-    let listed = pareto_transfers(visible);
-    let transfer = listed.iter().filter(|route| route.legs.len() > 1).count();
-    Counts {
-        direct,
-        transfer,
-        hidden: transfers - transfer,
-    }
-}
-
 /// 列表最终要画的那一批：窗口筛 → 中转去支配 → 排序。
 ///
 /// 画卡片传当前的在线上下文，排序键就是卡上显示的那个数；**挑「给哪几张卡查在线」
@@ -1616,30 +1591,6 @@ mod tests {
         state.params_open = true;
         state.reset_window(false, 12 * 60);
         assert!(!state.params_open, "reset_window 把参数收回摘要态");
-    }
-
-    /// 左栏统计：折叠掉的 = 窗口筛之后的中转数 − 筛选之后剩的。
-    #[test]
-    fn counts_report_directs_transfers_and_hidden() {
-        // 三张中转（同一小时档里留 3 条以内，全留）+ 一张直达。
-        let routes: Vec<Route> = vec![
-            transfer_card(0, 480),
-            transfer_card(1, 600),
-            transfer_card(2, 720),
-            timed_route(10, 20, 540, 900, 1),
-        ];
-        let first = counts(&routes, &RouteState::default());
-        assert_eq!(first.direct, 1);
-        assert_eq!(first.transfer, 3);
-        assert_eq!(first.hidden, 0, "没被折叠时是 0");
-
-        // 同一小时塞 6 张中转：档内上限 3，剩下的都算折叠。
-        let routes: Vec<Route> = (0..6)
-            .map(|index| transfer_card(index, 480 + index))
-            .collect();
-        let crowded = counts(&routes, &RouteState::default());
-        assert_eq!(crowded.transfer, TRANSFER_PER_BUCKET);
-        assert_eq!(crowded.hidden, 6 - TRANSFER_PER_BUCKET);
     }
 
     /// 在线查询开着、但一段实时价都没拿到时，合计退回本地参考价（不会变成 `—`）。

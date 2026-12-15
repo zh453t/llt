@@ -385,27 +385,29 @@
   `INLINE_DATE_MIN_WIDTH`、`TRAIN_COLUMNS_MIN_WIDTH`、`STATION_COLUMNS_MIN_WIDTH`、
   `OD_COLUMNS_MIN_WIDTH`。新增响应式列时从这里取，不要写字面量。
 - **桌面竖屏也是左右两栏**（`body` 里的 `rail` 分支）：左栏放「查询条件 + 当前页筛选 +
-  统计」，右栏只放结果。左栏画的是 `tab_ui(ui, TabPart::Controls)`，所以四个页面共用
+  在线开关」，右栏只放结果。左栏画的是 `tab_ui(ui, TabPart::Controls)`，所以四个页面共用
   同一套控件代码；`side_controls` 这个每帧标记告诉 `od_ui` / `od_route_ui`「控件已经画过了」，
   结果列不再重复（`route::CardHeader::None`）。
   - 出现条件：宽 ≥ `WIDE_MIN_WIDTH`、不是触摸页、不是设置页、**详情栏没开**（两块侧栏一起
     会把结果列挤到看不清）、用户没点「收起左栏」。
   - 宽度 `theme::RAIL_WIDTH_RATIO` clamp 到 `RAIL_MIN_WIDTH..RAIL_MAX_WIDTH`（300–360），
     比横屏控件列窄：桌面顶栏已有标签页与版本，左栏不放入口。
-  - **左栏竖着分区**（`od_rail_sections` + `rail_section`），不把配置平铺：查询 →
-    视图（表格 / 路线）→ 筛选（表格是出发·到达 chips；路线是出发晚于 + **换乘等待上限** +
-    排序）→ 在线 → 统计。横屏控件列不走这套（高度最紧，仍旧紧凑平铺），用 `rail_on` 区分。
+  - **左栏竖着分区**（`rail_divider` 分隔），不把配置平铺：查询 →
+    视图（`视图 表格 路线` 一行，标题与按钮并排）→ 筛选（表格是出发·到达 chips，两组间
+    留 `GAP_XS`；路线是出发晚于 + **换乘等待上限** + 排序）→ 在线（`od_rail_online`：
+    勾选框与更新时刻 / 查询中 / 失败状态同一行）。灰色分区标题不单独占行，
+    也**不再有统计块**（`od_rail_stats` / `route::counts` 已删）：结果区自己写着条数。
+    横屏控件列不走这套（高度最紧，仍旧紧凑平铺），用 `rail_on` 区分。
   - 「换乘等待上限」（`RouteState::max_wait_hours`，默认 14 小时，不过夜）是**查询参数**：
     进 `TransferQuery::max_wait`，改了要重查中转，所以走 `params_dirty` →
     `od_route_ui` 清 `od_transfers_ready` 再跑一次；别当成显示筛选。
-  - 站站页左栏底部是统计（`od_rail_stats`：直达 / 中转 / 折叠掉多少套），其余页只有控件。
-    **表格 / 路线切换与在线查询都只在左栏**：`rail_on` 时顶栏不画那颗切换按钮
+  - **表格 / 路线切换与在线查询都只在左栏**：`rail_on` 时顶栏不画那颗切换按钮
     （`header` 里判 `!self.rail_on`），表格自己那行也不画在线开关（`side_controls`），
     否则同一件事会出现两次。
   - 顶栏那颗「参数 ◀ / ▶」开关折叠/展开左栏（`rail_collapsed`，会话状态、不落盘）；
     详情栏打开时左栏自动让位，那颗按钮也随之隐藏。
   - **和横屏的区别**：横屏（触摸）多一条竖排入口窄栏，控件列底部放版本 + 主题 + 折叠 +
-    动作行，排序 chips 在底栏；桌面这些都在顶栏/底栏以外，左栏只有控件与统计，
+    动作行，排序 chips 在底栏；桌面这些都在顶栏/底栏以外，左栏只有控件与在线开关，
     排序 chips 在左栏里。
 - **横屏（触摸、高 < 520、宽 ≥ 640）的入口是竖排窄栏**（`landscape_rail`）：站站 / 车次 /
   车站 / 设置竖着排，宽度 `theme::LANDSCAPE_RAIL_WIDTH`（72 点），**不要再把入口横铺成一行**——
