@@ -46,10 +46,13 @@ pub enum FareSlot {
 
 impl FareSlot {
     /// 该列依次尝试的席别；第一个有价的就是这一列的在线价。
+    ///
+    /// 动车席别排在前面：2026-12-28 起 K/T 也是动车组，12306 只给 `M`/`O`/`P`/`D`/`9`
+    /// 这类席别码，不再给 `1`/`2`；普速（Z/N/V）反过来只有 `1`/`3`/`4`，两种顺序都能命中。
     pub fn seats(self) -> &'static [SeatClass] {
         match self {
-            Self::Hard => &[SeatClass::Yz, SeatClass::Ze],
-            Self::Soft => &[SeatClass::Rz, SeatClass::Zy],
+            Self::Hard => &[SeatClass::Ze, SeatClass::Yz],
+            Self::Soft => &[SeatClass::Zy, SeatClass::Rz],
             Self::HardSleeper => &[SeatClass::Yw],
             Self::SoftSleeper => &[SeatClass::Rw, SeatClass::Gr, SeatClass::Srrb],
         }

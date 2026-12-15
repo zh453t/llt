@@ -713,6 +713,38 @@ mod tests {
         assert!(!parse_yp_info_new("M000000021").contains_key(&SeatClass::Zy));
     }
 
+    /// 12/28 后 K/T 属于动车组：12306 只给 M/O/9 席别码，四列要落在二等/一等座上。
+    /// 两种席别同时在时动车席别优先（普速数据仍拿得到硬座 / 软座）。
+    #[test]
+    fn emu_seat_codes_win_over_legacy_seats() {
+        let prices = parse_yp_info_new("M011300021O007100021O007103000");
+        let ticket = OnlineTicket {
+            prices,
+            ..Default::default()
+        };
+        assert_eq!(
+            ticket.price_for_slot(FareSlot::Hard),
+            Some((SeatClass::Ze, 710))
+        );
+        assert_eq!(
+            ticket.price_for_slot(FareSlot::Soft),
+            Some((SeatClass::Zy, 1130))
+        );
+        assert_eq!(ticket.price_for_slot(FareSlot::HardSleeper), None);
+
+        let mut prices = BTreeMap::new();
+        prices.insert(SeatClass::Ze, 710);
+        prices.insert(SeatClass::Yz, 505);
+        let ticket = OnlineTicket {
+            prices,
+            ..Default::default()
+        };
+        assert_eq!(
+            ticket.price_for_slot(FareSlot::Hard),
+            Some((SeatClass::Ze, 710))
+        );
+    }
+
     #[test]
     fn reports_api_errors() {
         let error =

@@ -9956,7 +9956,12 @@ impl SeatMask {
     fn for_train(code: &str, mask: i64) -> Self {
         Self {
             bits: mask as u16,
-            high_speed: matches!(code.chars().next(), Some('G' | 'D' | 'C' | 'S')),
+            // 2026-12-28 车次改革：高速 / 动车组为 X/G/T/K/D/C/S，普速只剩 Z/N/V。
+            // K/T 旧时是普速，现在按动车组的席别位（32/16/64/8）过滤，否则票价列全丢。
+            high_speed: matches!(
+                code.chars().next(),
+                Some('X' | 'G' | 'T' | 'K' | 'D' | 'C' | 'S')
+            ),
         }
     }
 
@@ -11545,6 +11550,20 @@ mod tests {
         assert!(od_matches_code(&hit, "C5228"));
         assert!(od_matches_code(&hit, "C5225"));
         assert!(!od_matches_code(&hit, "C5229"));
+    }
+
+    /// 2026-12-28 车次改革：K/T 晋身动车组，席别掩码要按 32/16/64/8 读。
+    #[test]
+    fn seat_mask_follows_train_code_reform() {
+        let emu = 0x0030; // 二等座 + 一等座
+        assert!(SeatMask::for_train("K1234", emu).shows(FareSlot::Hard));
+        assert!(SeatMask::for_train("T1234", emu).shows(FareSlot::Soft));
+        assert!(SeatMask::for_train("X1", emu).shows(FareSlot::Hard));
+        // 旧判定会把 K/T 当普速，拿 0x0001 去查硬座位——动车掩码里不该有这一位。
+        assert!(!SeatMask::for_train("K1234", 0x0001).shows(FareSlot::Hard));
+        // 普速新字头 V/N 仍按旧位读。
+        assert!(SeatMask::for_train("V1234", 0x0001).shows(FareSlot::Hard));
+        assert!(SeatMask::for_train("N1234", 0x0002).shows(FareSlot::Soft));
     }
 
     #[test]
