@@ -16,8 +16,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      # 仓库不提交时刻表库（out/ 被忽略），CI 里跳过依赖它的 lltdb 测试；
-      # 其余测试在缺夹具时自己跳过。
+      # 测试默认读提交的 fixtures/llt-timetable.sqlite，不依赖 out/ 本机数据。
       - name: cargo check suite
         shell: pwsh
-        run: ./scripts/check.ps1 -SkipDbTests
+        run: pwsh -NoProfile -File ./scripts/check.ps1
