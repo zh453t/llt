@@ -13,8 +13,9 @@
 | `cli` | `llt` | 命令行：`build` / `check` / `query` |
 | `gui` | `llt-gui`（lib `llt_gui`） | egui 界面，桌面可执行 + 给 Android 复用的库 |
 | `android` | `llt-gui-android` | NativeActivity 壳、JNI、Gradle；**独立 Cargo 包，不在 workspace** |
-| `docs` | — | 逆向报告、Android、配置方案 |
-| `scripts` | — | PowerShell 脚本：`check.ps1`（提交前检查）、`installer`（安装包）、`debug`（GUI 调试 / 场景） |
+| `docs` | — | 逆向报告、Android、配置方案、GUI 细节 / 架构 / agent 工作流 |
+| `fixtures` | — | 提交的迷你时刻表库（`lltdb` / CLI 测试默认夹具，由 `scripts/data/make_fixture.py` 生成） |
+| `scripts` | — | PowerShell / Python 脚本：`check.ps1`（提交前检查）、`installer`（安装包）、`debug`（GUI 调试 / 场景）、`data`（数据统计 / 夹具生成） |
 
 依赖方向：`llt` / `llt-gui` → `lltdb`、`lltdata`、`lltnet`；`lltdata → lltdb`。
 `lltdb` 只读离线、不碰 GUI / 网络，`lltnet` 只管网络，`lltdata` 不碰 GUI；`gui` 的平台分叉走
@@ -37,10 +38,10 @@ cargo test -p llt-gui --lib             # 纯逻辑测试，不需要数据库
 
 # 全量
 cargo build --workspace --release       # -> target\release\llt.exe、llt-gui.exe
-cargo test --workspace                  # lltdb 的查询测试需要本机 out/timetable 库，没有会失败
+cargo test --workspace                  # 默认用提交的 fixtures 迷你库；LLT_TEST_DB=… 可切本机完整库
 cargo clippy --workspace --all-targets -- -D warnings   # 目前干净，提交前跑一遍
 cargo doc -p lltdb -p lltdata -p lltnet --no-deps   # 这三个开了 #![warn(missing_docs)]，应零警告
-pwsh -File scripts\check.ps1            # 上面四项一条命令跑完（无本机库时加 -SkipDbTests）
+pwsh -File scripts\check.ps1            # 源码约定 + 上面四项一条命令跑完
 
 # 确定性界面场景：自动挑空闲 inspection 端口、固定日期/钟点、全新配置并截图
 pwsh -File scripts\debug\scenario.ps1 -Scenario smoke -Theme light -Width 1280 -Height 800
@@ -102,10 +103,11 @@ emulator -avd llt -no-window -gpu swiftshader_indirect -no-audio -no-snapshot
 - **修 bug 带回归测试**：写能复现修复前失败的用例，测的是坏掉的那个行为。
 - **确定性**：不联网、不读当前时钟（日期走注入）、不写仓库里的文件；临时文件用
   `std::env::temp_dir()` + `std::process::id()` 命名并在结尾删掉，测试之间与执行顺序无关。
-- **数据库**：`lltdb` 的查询测试读本机 `out/timetable/llt-timetable.sqlite`
-  （`CARGO_MANIFEST_DIR` 拼路径，见 `crates/lltdb/src/lib.rs`），没有库就失败——纯逻辑
-  （日期、路径、同城）不要开库，要造表就照 `data_version_falls_back_to_pragma` 在临时目录建。
-  `gui` 的 `--lib` 测试不许依赖数据库与网络。
+- **数据库**：`lltdb` / CLI / `lltdata::local` 的测试默认读仓库提交的迷你夹具
+  `fixtures/llt-timetable.sqlite`（由 `scripts/data/make_fixture.py` 生成，见 `fixtures/README.md`）；
+  要验证本机完整库就设 `LLT_TEST_DB=out/timetable/llt-timetable.sqlite`。纯逻辑（日期、路径、同城）
+  不要开库，要造表就照 `data_version_falls_back_to_pragma` 在临时目录建。
+  `gui` 的 `--lib` 测试不许依赖数据库与网络；联网客户端的完整请求/解析用回环 mock 测。
 
 ## 4 环境与设备的坑（都踩过）
 
@@ -147,14 +149,18 @@ emulator -avd llt -no-window -gpu swiftshader_indirect -no-audio -no-snapshot
 
 ## 6 文档索引
 
-- `gui/AGENTS.md`：界面实现规范、布局 / 交互约束、平台差异（改动 GUI 前先读）。
+- `gui/AGENTS.md`：界面必须遵守的稳定约束、禁区与验证流程（改动 GUI 前先读）。
+- `docs/gui-architecture.md`：GUI 模块地图、状态归属、「任务 → 改哪里」索引。
+- `docs/gui-notes.md`：从 `gui/AGENTS.md` 抽出的详细规则与历次踩坑原因（改具体功能区时查）。
+- `docs/agent-workflow.md`：单 / 多 agent 工作流、worktree + 独立 target、Android 验证节奏。
 - `docs/llt-format-reverse-engineering.md`：`an.db` 二进制格式与各项判定口径（开行、跨天、同城）。
 - `docs/android.md`：APK 构建、系统栏 / 输入法 / 文件选择器的接入方式，验证记录与已知限制。
 - `docs/gui-config.md`：`llt-gui.json` 的方案、字段、写入时机与取舍。
+- `fixtures/README.md`：测试默认迷你库的来历、生成方式与 `LLT_TEST_DB` 覆盖。
 - `gui/README.md`：界面行为与实现细节（很长，按需查具体章节）。
 - `cli/README.md`：CLI 用法与参数。
 - `scripts/installer/README.md` / `scripts/debug/README.md` / `scripts/release/README.md` /
-  `scripts/data/README.md`：安装包、调试脚本、发版流程与本地数据统计脚本的清单、参数。
+  `scripts/data/README.md`：安装包、调试脚本、发版流程与本地数据 / 夹具脚本的清单、参数。
 - `out/timetable/README.md`：本机数据说明（表结构、数据版本；不在版本库）。
 
 ## 7 脚本（`scripts/`，进版本库）
