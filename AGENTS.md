@@ -14,7 +14,7 @@
 | `gui` | `llt-gui`（lib `llt_gui`） | egui 界面，桌面可执行 + 给 Android 复用的库 |
 | `android` | `llt-gui-android` | NativeActivity 壳、JNI、Gradle；**独立 Cargo 包，不在 workspace** |
 | `docs` | — | 逆向报告、Android、配置方案 |
-| `scripts` | — | PowerShell 脚本：`installer`（安装包）、`debug`（GUI 调试） |
+| `scripts` | — | PowerShell 脚本：`check.ps1`（提交前检查）、`installer`（安装包）、`debug`（GUI 调试 / 场景） |
 
 依赖方向：`llt` / `llt-gui` → `lltdb`、`lltdata`、`lltnet`；`lltdata → lltdb`。
 `lltdb` 只读离线、不碰 GUI / 网络，`lltnet` 只管网络，`lltdata` 不碰 GUI；`gui` 的平台分叉走
@@ -40,6 +40,10 @@ cargo build --workspace --release       # -> target\release\llt.exe、llt-gui.ex
 cargo test --workspace                  # lltdb 的查询测试需要本机 out/timetable 库，没有会失败
 cargo clippy --workspace --all-targets -- -D warnings   # 目前干净，提交前跑一遍
 cargo doc -p lltdb -p lltdata -p lltnet --no-deps   # 这三个开了 #![warn(missing_docs)]，应零警告
+pwsh -File scripts\check.ps1            # 上面四项一条命令跑完（无本机库时加 -SkipDbTests）
+
+# 确定性界面场景：自动挑空闲 inspection 端口、固定日期/钟点、全新配置并截图
+pwsh -File scripts\debug\scenario.ps1 -Scenario smoke -Theme light -Width 1280 -Height 800
 
 # 调试通道：egui-mcp 读界面树 / 注入输入 / 截图 / 按逻辑点改窗口（缺省关，发布包不含）
 $env:EGUI_INSPECTION = '1'
@@ -116,6 +120,9 @@ emulator -avd llt -no-window -gpu swiftshader_indirect -no-audio -no-snapshot
   用 `egui-mcp` 读界面树、按 id / 逻辑点操作并截图（见 `scripts/debug/README.md`）。
   点表格**行**要落在单元格空白处（文字标签会吃掉点击），这是工具限制，不是应用 bug。
   兜底是临时钩子，如 `LLT_DEMO_TRAIN=<车次号>` 直接打开详情。
+  常用界面验证直接跑 `scripts\debug\scenario.ps1`：确定性启动（`LLT_TODAY` / `LLT_NOW` /
+  `LLT_OFFLINE=1`）并用 `inspect_client` 驱动、断言界面树、截图到 `out\agent\`；场景说明
+  和单独用 `inspect_client` 的命令见 `scripts\debug\README.md`。
 - 桌面 / 模拟器 / 真机的 `pixels_per_point` 不同，截图像素不是逻辑点；要精确值就临时
   `eprintln!` 打 `Rect`，验完删掉。桌面窗口比屏幕宽时用 `shot.ps1 -Window` 抓整窗。
 

@@ -170,7 +170,7 @@ pub(crate) fn stale_label(fetched_at: i64) -> String {
 
 /// 当前的 unix 秒：盘上用墙钟（`Instant` 跨进程没有意义）。
 pub(crate) fn now_seconds() -> i64 {
-    jiff::Timestamp::now().as_second()
+    crate::clock::timestamp_secs()
 }
 
 /// 丢掉过期日期与太旧的记录，再按 `fetched_at` 保留最新的 [`MAX_PAIRS`] 个。

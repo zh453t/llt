@@ -445,8 +445,10 @@
 不能仅以编译通过作为 UI 修改完成的标准。
 
 需要按坐标点击、读界面树 / 控件矩形、或以代码的固定尺寸改窗口时，不必依赖 Win32 脚本
-（远程会话里合成鼠标经常不生效）：用 `cargo run -p llt-gui --features inspection` 配合
-`egui-mcp`，用法见 [`../scripts/debug/README.md`](../scripts/debug/README.md)。
+（远程会话里合成鼠标经常不生效）：跑 `pwsh -File scripts\debug\scenario.ps1` 做确定性
+快速验证（自动固定日期 / 钟点 / 全新配置、断言界面树并截图到 `out\agent\`），或自行用
+`cargo run -p llt-gui --features inspection` 配合 `inspect_client` / `egui-mcp`，用法见
+[`../scripts/debug/README.md`](../scripts/debug/README.md)。
 注意点表格**行**要落在单元格的空白处（文字标签会把点击吃掉）。
 
 ## 完成标准

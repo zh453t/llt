@@ -1179,6 +1179,8 @@ fn between(stops: &[Stop], leg: &Leg) -> Vec<Stop> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_ui::ui_harness;
+    use egui_kittest::kittest::Queryable;
     use jiff::civil::Date;
     use lltdb::transfer::TransferPoint;
 
@@ -1554,6 +1556,106 @@ mod tests {
     }
 
     /// 换乘等待上限的默认值与换算：14 小时（不过夜），给 `TransferQuery::max_wait` 用。
+    /// 路线视图的排序 chips：点另一个键切过去（升序），再点当前键翻降序。
+    #[test]
+    fn route_sort_chips_switch_key_and_toggle_direction() {
+        let mut harness = ui_harness(
+            egui::Vec2::new(360.0, 160.0),
+            RouteState::default(),
+            sort_ui,
+        );
+        assert!(harness.query_by_label("出发 ↑").is_some(), "默认出发升序");
+
+        harness.get_by_label("到达").click();
+        harness.run();
+        assert_eq!(harness.state().sort.key, SortKey::Arrive, "点到到达列");
+        assert!(!harness.state().sort.desc, "换键回到升序");
+        assert!(harness.query_by_label("到达 ↑").is_some());
+
+        harness.get_by_label("到达 ↑").click();
+        harness.run();
+        assert!(harness.state().sort.desc, "再点当前键翻成降序");
+        assert!(harness.query_by_label("到达 ↓").is_some());
+
+        harness.get_by_label("票价").click();
+        harness.run();
+        assert_eq!(harness.state().sort.key, SortKey::Fare);
+        assert!(!harness.state().sort.desc, "换到票价时仍是升序");
+    }
+
+    /// 触摸屏的参数折叠：点摘要展开两行，点「收起」回到一行。
+    #[test]
+    fn folded_route_params_expand_and_fold_back() {
+        let state = RouteState {
+            after: 0,
+            ..RouteState::default()
+        };
+        let mut harness = ui_harness(egui::Vec2::new(420.0, 180.0), state, |ui, state| {
+            controls_ui(ui, state, false, true)
+        });
+        assert!(harness.query_by_label("出发：不限").is_some());
+        assert!(
+            harness.query_by_label("出发晚于").is_none(),
+            "折叠态不铺开参数行"
+        );
+
+        harness.get_by_label("出发：不限").click();
+        harness.run();
+        assert!(harness.state().params_open, "点摘要应展开参数");
+        assert!(harness.query_by_label("出发晚于").is_some());
+        assert!(harness.query_by_label("换乘等待上限").is_some());
+
+        harness.get_by_label("收起").click();
+        harness.run();
+        assert!(!harness.state().params_open, "点收起回到摘要态");
+        assert!(harness.query_by_label("出发：不限").is_some());
+        assert!(harness.query_by_label("出发晚于").is_none());
+    }
+
+    /// 路线卡片的跨天标记画在抬头上；点卡片上的车次链接返回那趟车的下标。
+    #[test]
+    fn route_card_marks_cross_day_and_link_opens_train() {
+        struct CardsState {
+            route: RouteState,
+            opened: Option<i64>,
+        }
+        let mut route = Route {
+            legs: vec![timed_leg(7, 10, 20, 23 * 60 + 10, 23 * 60 + 10 + 115)],
+        };
+        route.legs[0].fare = Some(1235);
+        let routes = vec![route];
+        let mut harness = ui_harness(
+            egui::Vec2::new(360.0, 300.0),
+            CardsState {
+                route: RouteState::default(),
+                opened: None,
+            },
+            move |ui, state| {
+                if let Some(id) =
+                    cards_ui(ui, &routes, &mut state.route, None, None, CardHeader::None)
+                {
+                    state.opened = Some(id);
+                }
+            },
+        );
+        assert!(
+            harness.query_by_label("23:10 → 01:05 (+1)").is_some(),
+            "跨天到达应在卡片抬头标 (+1)"
+        );
+        assert!(
+            harness.query_by_label("G7").is_some(),
+            "车次号应作为链接显示在卡片里"
+        );
+
+        harness.get_by_label("G7").click();
+        harness.run();
+        assert_eq!(
+            harness.state().opened,
+            Some(7),
+            "点卡片上的车次链接应打开对应车次"
+        );
+    }
+
     #[test]
     fn max_wait_defaults_to_fourteen_hours_and_converts_to_minutes() {
         let mut state = RouteState::default();

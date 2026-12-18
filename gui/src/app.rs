@@ -9,13 +9,14 @@ use eframe::egui::{self, Align, Color32, Key, Layout, Modifiers, RichText, Sense
 use egui_extras::{Column, DatePickerButton, TableBuilder};
 use jiff::civil::Date;
 
+use crate::clock;
 use crate::columns::ColumnGroup;
 use crate::config::Tab;
 use crate::online::{OnlineFare, OnlineQueries, OnlineRow};
 use crate::route;
 use crate::train_online::{State as OnlineTrainState, TrainLookup};
 use crate::{columns, config, fonts, theme};
-use lltdb::date::{date_window, date_ymd, from_ymd, today, weekday_cn, ymd};
+use lltdb::date::{date_window, date_ymd, from_ymd, weekday_cn, ymd};
 use lltdb::extras::{DiningCar, Duty, DutySegment, ViaPoint};
 use lltdb::fare::{Fare, FareQuery, yuan};
 use lltdb::transfer::{TransferPlan, TransferQuery};
@@ -141,7 +142,7 @@ impl Dates {
 /// 已经反映不了当下的开行情况，视同没有配置，直接回到今天。未来日期不受影响。
 /// 调整后的日期会在第一帧由 `LltApp::persist` 照常写回配置。
 fn startup_date(saved: Option<Date>) -> Date {
-    let today = today();
+    let today = clock::today();
     let Some(date) = saved else { return today };
     match today.checked_sub(jiff::Span::new().days(1)) {
         // 昨天（含）之后的保留原值，更早的一律回到今天。
@@ -625,10 +626,13 @@ impl LltApp {
         // 打开就能打字：焦点落在恢复出来的那一页的输入框。
         app.focus_request = Some(app.focus_field(app.tab));
         app.open_db();
-        app.online.load_fares(&app.fares_path, lltdb::date::today());
+        app.online.load_fares(&app.fares_path, clock::today());
         // 启动时静默查一次线上数据版本（后台线程，不在首帧里联网）：
         // 有更新的数据会在顶栏下面提示一句，用户不必自己去「设置」里点「检查更新」。
-        app.data.check_on_startup(&cc.egui_ctx);
+        // 场景脚本用 LLT_OFFLINE=1 关掉，截图才不会被线上版本变化影响。
+        if std::env::var_os("LLT_OFFLINE").is_none() {
+            app.data.check_on_startup(&cc.egui_ctx);
+        }
         // 提示放在 open_db 之后：恢复查询会先清空 `error`。
         if let Some(warning) = config_warning {
             app.error = Some(warning);
@@ -1094,7 +1098,7 @@ impl LltApp {
         // 路线视图的「出发晚于」跟着查询重开：查今天就从现在（向上取整到步长）开始，
         // 查别的日期整天都算——列出来却已经开走的车比空列表更糟。
         self.route_state
-            .reset_window(self.dates.od == lltdb::date::today(), now_minute());
+            .reset_window(self.dates.od == clock::today(), now_minute());
 
         let from = normalize_station(&self.od_from);
         let to = normalize_station(&self.od_to);
@@ -3206,10 +3210,9 @@ impl LltApp {
             // 开行、且该站对在线结果已经拿到的少量车次，避免对空结果整片补查。
             // 今天已经开走的车不在余票板里，缺行不代表停运；今天只补查还没发车的车次
             // （跨天车按实际出发日期算，仍会查）。
-            let today_query = date == today();
+            let today_query = date == clock::today();
             let now_minutes = if today_query {
-                let now = jiff::ZonedDateTime::now();
-                i64::from(now.hour()) * 60 + i64::from(now.minute())
+                clock::minute_of_day()
             } else {
                 0
             };
@@ -4200,8 +4203,7 @@ impl eframe::App for LltApp {
         self.poll_data(ui.ctx());
         self.online.poll();
         // 查到的站对节流写回盘上（`FLUSH_EVERY`），下次同一查询首帧就能按真价排。
-        self.online
-            .flush_fares(&self.fares_path, lltdb::date::today());
+        self.online.flush_fares(&self.fares_path, clock::today());
         if let Some(warning) = self.online.take_fares_warning() {
             // 和配置写失败同一个口径：只说一次，不阻断使用。
             self.error = Some(warning);
@@ -5188,7 +5190,7 @@ fn date_picker(ui: &mut Ui, date: &mut Date, salt: &'static str) -> bool {
         .changed();
     // 日期后面固定跟星期：只看「12-03」看不出是周几，排行程时要现算。
     ui.label(meta(weekday_cn(*date)).weak());
-    let current_date = today();
+    let current_date = clock::today();
     if *date != current_date {
         ui.add_space(theme::GAP_XS);
         if ui.add(egui::Button::new(meta("今天"))).clicked() {
@@ -8786,7 +8788,7 @@ fn od_sort_options(online: bool) -> &'static [(SortKey, &'static str)] {
 }
 
 /// 结果表可用的排序键。
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SortKey {
     Depart,
     Arrive,
@@ -9007,8 +9009,7 @@ fn sort_station(rows: &mut [&StationStop], sort: SortState) {
 ///
 /// 路线视图的「出发晚于」默认值用它：只有「今天」才按时钟卡，别的日期整天都算。
 pub(crate) fn now_minute() -> i64 {
-    let time = jiff::ZonedDateTime::now().time();
-    i64::from(time.hour()) * 60 + i64::from(time.minute())
+    clock::minute_of_day()
 }
 
 /// 排序 chips：点当前键切换升降序，点别的键切过去（升序）。
@@ -11136,6 +11137,7 @@ mod via_table_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui_kittest::kittest::Queryable;
 
     fn online_test_hit() -> OdResult {
         OdResult {
@@ -11707,10 +11709,41 @@ mod tests {
         assert!(!train.runs_on(20261126));
     }
 
+    /// 触摸屏 / 桌面第一次点进已有文字的查询框都全选：紧接着打字是替换而不是追加。
+    #[test]
+    fn first_click_selects_existing_query_text_for_replacement() {
+        struct QueryState {
+            text: String,
+        }
+        let mut harness = crate::test_ui::ui_harness(
+            egui::Vec2::new(320.0, 120.0),
+            QueryState {
+                text: "北京南".to_owned(),
+            },
+            |ui, state| {
+                ui.add_space(8.0);
+                query_field(ui, "test_query", None, &mut state.text, "出发站", 180.0);
+            },
+        );
+        // TextInput 的可见文字存在 value，placeholder 是「出发站」；按角色找输入框。
+        let input = harness.get_by_role(egui::Role::TextInput);
+        input.click();
+        harness.run();
+        harness
+            .get_by_role(egui::Role::TextInput)
+            .type_text("上海虹桥");
+        harness.run();
+        assert_eq!(
+            harness.state().text,
+            "上海虹桥",
+            "点进已有内容的输入框应先全选，下一段输入替换原文而不是拼在后面"
+        );
+    }
+
     #[test]
     fn startup_date_drops_stale_saved_dates() {
-        // `today()` 跟着系统时钟走，测试里所有日期都相对它构造。
-        let today = today();
+        // 默认读系统时钟（测试里所有日期都相对它构造）；场景脚本可用 LLT_TODAY 固定。
+        let today = clock::today();
         let shift = |days: i64| {
             today
                 .checked_add(jiff::Span::new().days(days))

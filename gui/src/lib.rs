@@ -5,6 +5,7 @@
 //! 数据库解到应用私有目录，再把路径交给界面。方案见 `docs/android.md`。
 
 mod app;
+pub(crate) mod clock;
 pub mod columns;
 pub mod config;
 pub mod data;
@@ -15,6 +16,9 @@ mod online;
 pub mod route;
 pub mod theme;
 mod train_online;
+
+#[cfg(test)]
+pub(crate) mod test_ui;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

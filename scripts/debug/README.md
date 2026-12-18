@@ -17,6 +17,7 @@
 | `move.ps1` | 移动 / 缩放窗口，输出缩放后的可见矩形 | `-Width -Height [-Left -Top]` |
 | `paste.ps1` | 写剪贴板 + Ctrl+V 粘贴；`-Text` 必填，结束尽量恢复原剪贴板文本 | `-Text "北京"` `[-NoFocus]` |
 | `shot.ps1` | 截图。默认全虚拟屏；`-Window` 用 PrintWindow + DWM 可见框抓整窗（比屏幕宽也抓得全、无黑边） | `[-Window] [-Path] [-ProcessName]` |
+| `scenario.ps1` | 确定性启动 inspection 版 GUI 并跑场景（首屏 → 查询 → 路线 → 详情，断言 + 截图） | `-Scenario smoke -Theme light -Width 1280 -Height 800 [-Database <库>] [-SkipBuild] [-KeepOpen]` |
 
 ## egui-mcp（协议驱动，不走鼠标）
 
@@ -32,6 +33,42 @@ cargo run -p llt-gui --features inspection
 跑起来后向 `127.0.0.1:5719` 连上即可（`egui-mcp` 需自行安装并注册为 MCP 服务器）。注意两点：
 - 点表格**行**要落在单元格的空白处（文字标签会把点击吃掉），这是测试工具的限制，不是应用 bug。
 - 看列宽 / 布局别靠截图像素推算：需要精确值临时加 `eprintln!`，验完删掉（见 AGENTS.md §4）。
+
+## 场景脚本（推荐 agent 用）
+
+`scenario.ps1` 把「启动 GUI + 走几步界面 + 断言 + 截图」收成一条命令，产物写到
+`out\agent\<场景>-<主题>-<宽>x<高>\`（截图 `01-…png`…，配置 `llt-gui.json`），
+不改仓库文件、不依赖 `egui-mcp` 是否安装：
+
+```powershell
+pwsh -File scripts\debug\scenario.ps1 -Scenario smoke -Theme light -Width 1280 -Height 800
+pwsh -File scripts\debug\scenario.ps1 -Theme dark -Width 420 -Height 800  # 窄屏深色
+```
+
+- 每次用全新临时配置；固定 `LLT_TODAY=2026-11-08`、`LLT_NOW=12:00`（可用参数 `-Today` /
+  `-Now` 覆盖），并设 `LLT_OFFLINE=1` 跳过启动时在线版本检查——同一场景在不同日期 /
+  网络下画面一致。
+- 自动挑空闲回环端口给 `EGUI_INSPECTION`，不跟本机已开的 5719 窗口或并行场景抢端口。
+- 默认需要 `out\timetable\llt-timetable.sqlite`（用 `-Database` 或 `LLT_DB` 指定别的库）。
+- `-SkipBuild` 跳过 cargo build；`-KeepOpen` 跑完保留 GUI 并打印 pid / inspection 地址，
+  可接着用 `target\debug\examples\inspect_client.exe --addr <地址> ...` 调试。
+- 场景定义在 `gui/examples/inspect_client.rs` 的 `smoke`：首屏、查北京南→上海虹桥、
+  路线视图、点车次链接进详情，断言只看界面树文字 + 截图落盘。加场景时在客户端里加同名分支。
+
+`inspect_client.exe` 也可单独用（地址见脚本输出）：
+
+```powershell
+target\debug\examples\inspect_client.exe --addr 127.0.0.1:5719 info
+target\debug\examples\inspect_client.exe --addr 127.0.0.1:5719 tree --grep 出发站
+target\debug\examples\inspect_client.exe --addr 127.0.0.1:5719 resize 420 800
+target\debug\examples\inspect_client.exe --addr 127.0.0.1:5719 click 路线
+target\debug\examples\inspect_client.exe --addr 127.0.0.1:5719 type 北京南
+target\debug\examples\inspect_client.exe --addr 127.0.0.1:5719 key enter
+target\debug\examples\inspect_client.exe --addr 127.0.0.1:5719 shot out\shot.png
+```
+
+注意 `GetScreenshot` 需要窗口实际渲染（最小化 / 完全遮挡时可能超时）；`tree` 和注入
+输入不要求置前。
 
 ## 行为约定与注意事项
 

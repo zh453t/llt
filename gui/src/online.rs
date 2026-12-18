@@ -809,7 +809,7 @@ impl OnlineQueries {
             });
         }
         self.last_success?;
-        let time = jiff::ZonedDateTime::now().strftime("%H:%M").to_string();
+        let time = crate::clock::hm();
         let mut text = format!("{time} 更新");
         if self.overflow > 0 {
             text.push_str(&format!(" · {} 个站对未查询", self.overflow));

@@ -1,0 +1,175 @@
+<#
+.SYNOPSIS
+    在确定性环境里启动 llt-gui，并用 inspection 协议跑一遍界面场景。
+
+.DESCRIPTION
+    每次运行都用全新的临时配置（out\agent\ 下）、固定的「今天 / 钟点」（LLT_TODAY /
+    LLT_NOW）、关闭启动时联网检查（LLT_OFFLINE=1），并挑一个空闲端口给
+    EGUI_INSPECTION，避免和本机已开的窗口或并行 agent 抢端口。
+
+    需要本地有时刻表数据库：默认读 out\timetable\llt-timetable.sqlite，
+    也可用 -Database 或 LLT_DB 指定。产物（截图、配置）都落在 out\agent\ 下（被忽略）。
+
+.PARAMETER Scenario
+    场景名，目前有 smoke：站站查询 → 表格 / 路线切换 → 打开车次详情，并逐步断言。
+    可扩展：客户端里加同名分支即可。
+
+.PARAMETER Theme
+    浅色 / 深色（写进临时配置的 ui.theme）。
+
+.PARAMETER Width
+    -Height 逻辑点尺寸；启动后通过 inspection 协议 Resize，不依赖 Win32 窗口缩放。
+
+.PARAMETER Today
+    固定「今天」（YYYY-MM-DD），默认 2026-11-08。
+
+.PARAMETER Now
+    固定当前钟点（HH:MM），默认 12:00。
+
+.PARAMETER Database
+    时刻表数据库路径；缺省用 out\timetable\llt-timetable.sqlite。
+
+.PARAMETER SkipBuild
+    跳过 cargo build（客户端与 GUI 已是最新时用）。
+
+.PARAMETER KeepOpen
+    场景跑完后不关 GUI，方便接着手动 / 用 inspect_client 调试；失败时仍会关闭。
+
+.EXAMPLE
+    pwsh -File scripts\debug\scenario.ps1 -Scenario smoke -Theme light -Width 1280 -Height 800
+
+.EXAMPLE
+    # 深色窄屏（手机宽度）
+    pwsh -File scripts\debug\scenario.ps1 -Theme dark -Width 420 -Height 800
+#>
+[CmdletBinding()]
+param(
+    [ValidateSet('smoke')]
+    [string]$Scenario = 'smoke',
+    [ValidateSet('light', 'dark')]
+    [string]$Theme = 'light',
+    [int]$Width = 1280,
+    [int]$Height = 800,
+    [string]$Database,
+    [string]$Today = '2026-11-08',
+    [string]$Now = '12:00',
+    [switch]$SkipBuild,
+    [switch]$KeepOpen
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+$scriptDir = $PSScriptRoot
+$repoRoot = Split-Path -Parent (Split-Path -Parent $scriptDir)
+
+function Resolve-RepoPath([string]$Path) {
+    if ([IO.Path]::IsPathRooted($Path)) { return [IO.Path]::GetFullPath($Path) }
+    return [IO.Path]::GetFullPath((Join-Path $repoRoot $Path))
+}
+
+$dbPath = if ($Database) {
+    $Database
+} elseif ($env:LLT_DB) {
+    $env:LLT_DB
+} else {
+    Join-Path $repoRoot 'out\timetable\llt-timetable.sqlite'
+}
+$dbPath = Resolve-RepoPath $dbPath
+if (-not (Test-Path -LiteralPath $dbPath -PathType Leaf)) {
+    throw "找不到时刻表数据库：$dbPath（先准备 out\timetable\llt-timetable.sqlite，或用 -Database 指定）"
+}
+
+$outDir = Join-Path $repoRoot "out\agent\$Scenario-$Theme-${Width}x${Height}"
+New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+$configPath = Join-Path $outDir 'llt-gui.json'
+$faresPath = Join-Path $outDir 'llt-fares.json'
+Remove-Item -LiteralPath $faresPath -ErrorAction SilentlyContinue
+# 每次全新配置：固定主题与起始页，别继承上一次运行留下的查询词 / 列宽 / 日期。
+$configJson = @{ ui = @{ tab = 'od'; theme = $Theme } } | ConvertTo-Json -Compress
+[IO.File]::WriteAllText($configPath, $configJson, [Text.UTF8Encoding]::new($false))
+
+$cargoTarget = if ($env:CARGO_TARGET_DIR) {
+    Resolve-RepoPath $env:CARGO_TARGET_DIR
+} else {
+    Join-Path $repoRoot 'target'
+}
+$debugDir = Join-Path $cargoTarget 'debug'
+$guiExe = Join-Path $debugDir 'llt-gui.exe'
+$clientExe = Join-Path $debugDir 'examples\inspect_client.exe'
+
+if (-not $SkipBuild) {
+    Write-Host '==> 构建 inspection 版 llt-gui 与 inspect_client'
+    Push-Location $repoRoot
+    try {
+        & cargo build -p llt-gui --features inspection --bin llt-gui --example inspect_client
+        if ($LASTEXITCODE -ne 0) { throw 'cargo build 失败（见上面的编译错误）' }
+    } finally {
+        Pop-Location
+    }
+}
+foreach ($exe in @($guiExe, $clientExe)) {
+    if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+        throw "找不到 $exe；先去掉 -SkipBuild 构建一次"
+    }
+}
+
+# 挑一个空闲回环端口：不和默认 5719 上可能存在的窗口 / 并行场景冲突。
+$listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+$listener.Start()
+$port = $listener.LocalEndpoint.Port
+$listener.Stop()
+$addr = "127.0.0.1:$port"
+
+$envOverrides = @{
+    EGUI_INSPECTION = $addr
+    LLT_TODAY       = $Today
+    LLT_NOW         = $Now
+    LLT_OFFLINE     = '1'
+}
+$savedEnv = @{}
+$proc = $null
+$ok = $false
+try {
+    foreach ($name in $envOverrides.Keys) {
+        $savedEnv[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+        [Environment]::SetEnvironmentVariable($name, $envOverrides[$name], 'Process')
+    }
+    try {
+        $proc = Start-Process -FilePath $guiExe `
+            -ArgumentList @('--db', $dbPath, '--config', $configPath) `
+            -WorkingDirectory $repoRoot -PassThru
+    } finally {
+        foreach ($name in $savedEnv.Keys) {
+            [Environment]::SetEnvironmentVariable($name, $savedEnv[$name], 'Process')
+        }
+    }
+    Write-Host "==> 已启动 llt-gui（pid $($proc.Id)，inspection $addr，今天 $Today $Now，主题 $Theme，${Width}×${Height}）"
+
+    function Invoke-Client([string[]]$ClientArgs) {
+        & $clientExe @ClientArgs
+        if ($LASTEXITCODE -ne 0) {
+            throw "inspect_client 失败（退出码 $LASTEXITCODE）：$($ClientArgs -join ' ')"
+        }
+    }
+
+    Invoke-Client @('--addr', $addr, '--wait', '20000', 'wait')
+    Invoke-Client @('--addr', $addr, 'resize', "$Width", "$Height")
+    Invoke-Client @('--addr', $addr, '--wait', '5000', $Scenario, '--out', $outDir)
+
+    $ok = $true
+    Write-Host "==> 场景 $Scenario 通过"
+    Get-ChildItem -LiteralPath $outDir -Filter '*.png' | Sort-Object Name | ForEach-Object {
+        Write-Host "    截图 $($_.FullName)"
+    }
+    Write-Host "    配置 $configPath"
+    if ($KeepOpen) {
+        Write-Host "    GUI 保持运行：pid $($proc.Id)，inspection $addr"
+        Write-Host "    继续调试：$clientExe --addr $addr tree"
+    }
+} finally {
+    if ($proc -and -not $proc.HasExited -and (-not $KeepOpen -or -not $ok)) {
+        Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+        try { [void]$proc.WaitForExit(3000) } catch { }
+    }
+}
