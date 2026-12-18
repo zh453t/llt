@@ -109,7 +109,7 @@ llt query price G1 --online    # 12306 实时票价（按席别，失败不回�
 
 ```bash
 cargo build --workspace --release   # -> target/release/llt.exe、target/release/llt-gui.exe
-cargo test --workspace              # lltdb 的查询测试需要本机 out/timetable 库
+cargo test --workspace              # 默认用提交的 fixtures 迷你库，不依赖本机数据
 ```
 
 Android 的 APK 单独构建（需要 NDK；Gradle 由仓库 wrapper 自带，见 [`docs/android.md`](docs/android.md)）：

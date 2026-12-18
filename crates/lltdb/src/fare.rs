@@ -466,16 +466,13 @@ fn pair_rank(file: &str) -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use rusqlite::Connection;
 
     use super::*;
 
     fn fixture() -> Option<Db> {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../out/timetable/llt-timetable.sqlite");
-        path.exists().then(|| Db::open(&path).unwrap())
+        let path = crate::test_db_path();
+        path.is_file().then(|| Db::open(&path).unwrap())
     }
 
     #[test]

@@ -493,10 +493,10 @@ cargo test -p lltdb   # 查询层（SQL、开行区间、跨天历时）
 cargo test -p llt-gui # 界面侧日期换算、配置文件读写、命令行参数解析
 ```
 
-SQLite 查询在 `crates/lltdb`（与 CLI 共用的只读查询层），测试直接使用仓库里的
-`out/timetable/llt-timetable.sqlite`（按 `CARGO_MANIFEST_DIR/../../out/...` 解析），
-覆盖车次/车次号/斜杠车次搜索、车站候选与时刻表、同城组解析与多站停站表、站到站查询
-（含同城多站集合）、跨天历时计算；
+SQLite 查询在 `crates/lltdb`（与 CLI 共用的只读查询层），测试默认使用仓库提交的迷你夹具
+`fixtures/llt-timetable.sqlite`（由 `scripts/data/make_fixture.py` 生成；设 `LLT_TEST_DB` 可切回
+本机 `out/timetable/llt-timetable.sqlite`），覆盖车次/车次号/斜杠车次搜索、车站候选与时刻表、
+同城组解析与多站停站表、站到站查询（含同城多站集合）、跨天历时计算；
 界面侧的测试覆盖开行区间端点、跨月日期倒推、星期显示，以及配置文件的往返读写、坏文件回退、
 路径解析优先级与命令行参数解析。
 

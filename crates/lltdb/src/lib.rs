@@ -763,13 +763,23 @@ fn int(row: &Row<'_>, index: usize) -> rusqlite::Result<i64> {
     Ok(row.get::<_, Option<i64>>(index)?.unwrap_or(0))
 }
 
+/// 测试用数据库路径：`LLT_TEST_DB` 优先（可指向完整本机库），否则用仓库提交的
+/// `fixtures/llt-timetable.sqlite`（由 `scripts/data/make_fixture.py` 生成）。
+#[cfg(test)]
+pub(crate) fn test_db_path() -> std::path::PathBuf {
+    if let Some(path) = std::env::var_os("LLT_TEST_DB") {
+        return std::path::PathBuf::from(path);
+    }
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/llt-timetable.sqlite")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::PathBuf;
 
     fn fixture_path() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../out/timetable/llt-timetable.sqlite")
+        test_db_path()
     }
 
     fn open_fixture() -> Db {
@@ -779,9 +789,11 @@ mod tests {
     #[test]
     fn stats_are_populated() {
         let stats = open_fixture().stats().unwrap();
-        assert!(stats.trains > 10_000, "{stats:?}");
-        assert!(stats.stations > 3_000, "{stats:?}");
-        assert!(stats.stops > 100_000, "{stats:?}");
+        // 提交的 fixture 是缩小的样例库；这里只验证三张主表都读得到且有内容，
+        // 真实库的规模统计在 out/timetable/README.md 的生成块里。
+        assert!(stats.trains > 30, "{stats:?}");
+        assert!(stats.stations > 20, "{stats:?}");
+        assert!(stats.stops > 50, "{stats:?}");
     }
 
     #[test]

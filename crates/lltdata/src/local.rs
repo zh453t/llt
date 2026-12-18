@@ -199,8 +199,8 @@ mod tests {
             return path.is_file().then_some(path);
         }
         let path =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../out/timetable/llt-timetable.sqlite");
-        path.exists().then_some(path)
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/llt-timetable.sqlite");
+        path.is_file().then_some(path)
     }
 
     #[test]

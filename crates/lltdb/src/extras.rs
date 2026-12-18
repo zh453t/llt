@@ -435,19 +435,11 @@ impl Db {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use super::*;
 
     fn fixture() -> Option<Db> {
-        // 默认用仓库里的库；LLT_TEST_DB 可指向任意 `llt build` 产物。
-        if let Some(dir) = std::env::var_os("LLT_TEST_DB") {
-            let path = PathBuf::from(dir);
-            return path.is_file().then(|| Db::open(&path).unwrap());
-        }
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../out/timetable/llt-timetable.sqlite");
-        path.exists().then(|| Db::open(&path).unwrap())
+        let path = crate::test_db_path();
+        path.is_file().then(|| Db::open(&path).unwrap())
     }
 
     #[test]

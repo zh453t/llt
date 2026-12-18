@@ -49,9 +49,11 @@ pwsh -File scripts\debug\scenario.ps1 -Theme dark -Width 420 -Height 800  # 窄�
   `-Now` 覆盖），并设 `LLT_OFFLINE=1` 跳过启动时在线版本检查——同一场景在不同日期 /
   网络下画面一致。
 - 自动挑空闲回环端口给 `EGUI_INSPECTION`，不跟本机已开的 5719 窗口或并行场景抢端口。
-- 默认需要 `out\timetable\llt-timetable.sqlite`（用 `-Database` 或 `LLT_DB` 指定别的库）。
+- 数据库：`-Database` / `LLT_DB` 指定；否则优先用本机
+  `out\timetable\llt-timetable.sqlite`，没有则退回提交的 `fixtures\llt-timetable.sqlite`。
 - `-SkipBuild` 跳过 cargo build；`-KeepOpen` 跑完保留 GUI 并打印 pid / inspection 地址，
-  可接着用 `target\debug\examples\inspect_client.exe --addr <地址> ...` 调试。
+  可接着用 `target\debug\examples\inspect_client.exe --addr <地址> ...` 调试；并行 agent 同时跑
+  同一组参数时用 `-OutDir out\agent\<名字>` 各写各的截图/配置（端口本来就会自动避开）。
 - 场景定义在 `gui/examples/inspect_client.rs` 的 `smoke`：首屏、查北京南→上海虹桥、
   路线视图、点车次链接进详情，断言只看界面树文字 + 截图落盘。加场景时在客户端里加同名分支。
 

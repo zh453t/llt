@@ -75,6 +75,20 @@ pub(crate) fn hm() -> String {
     format!("{:02}:{:02}", minute / 60, minute % 60)
 }
 
+/// 现在的本地时间压缩成 `YYYYMMDD-HHMM`（备份文件名用）。
+pub(crate) fn stamp_minute() -> String {
+    let date = today();
+    let minute = minute_of_day();
+    format!(
+        "{:04}{:02}{:02}-{:02}{:02}",
+        date.year(),
+        date.month(),
+        date.day(),
+        minute / 60,
+        minute % 60
+    )
+}
+
 /// 当前的 unix 秒（盘上票价的 `fetched_at`）。
 ///
 /// 同时设了 `LLT_TODAY` 与 `LLT_NOW` 时按本地时区把那一刻换成秒，场景脚本的

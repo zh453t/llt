@@ -560,6 +560,106 @@ mod tests {
         );
     }
 
+    /// 用回环 mock 服务走完 `tickets_by_telecode` 的 init → query 两次请求，
+    /// 证明整条 HTTP / 解析链路不联网也能测（真实 12306 只在 ignored 用例里连）。
+    #[test]
+    fn tickets_use_local_mock_server() {
+        use std::io::Read as _;
+        use std::net::TcpListener;
+        use std::thread;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("绑定回环端口");
+        let addr = listener.local_addr().expect("取 mock 地址");
+
+        let mut fields = vec![""; 59];
+        fields[0] = "secret";
+        fields[1] = "预订";
+        fields[2] = "24000000G10L";
+        fields[3] = "G1";
+        fields[4] = "VNP";
+        fields[5] = "AOH";
+        fields[6] = "VNP";
+        fields[7] = "AOH";
+        fields[8] = "06:30";
+        fields[9] = "11:24";
+        fields[10] = "04:54";
+        fields[11] = "Y";
+        fields[12] = "yp";
+        fields[13] = "20261212";
+        fields[16] = "01";
+        fields[17] = "07";
+        fields[30] = "有";
+        fields[39] = "9199500000M100500021O059800021O059803000";
+        let row = fields.join("|");
+        let query_body = format!(
+            r#"{{"httpstatus":200,"status":true,"data":{{"result":["{row}"],"map":{{"VNP":"北京南","AOH":"上海虹桥"}}}}}}"#
+        );
+        let init_body = "var CLeftTicketUrl = 'leftTicket/queryG';";
+
+        let server = thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().expect("接受 mock 连接");
+                let mut request = Vec::new();
+                let mut chunk = [0u8; 1024];
+                while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    let count = stream.read(&mut chunk).expect("读 mock 请求");
+                    if count == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&chunk[..count]);
+                }
+                let request = String::from_utf8_lossy(&request);
+                let is_init = request.starts_with("GET /otn/leftTicket/init");
+                respond_mock(
+                    &mut stream,
+                    if is_init {
+                        init_body
+                    } else {
+                        query_body.as_str()
+                    },
+                    is_init,
+                );
+            }
+        });
+
+        let client = Client::with_config(Config {
+            base_url: format!("http://{addr}"),
+            timeout: Duration::from_secs(5),
+            retries: 0,
+            ..Config::default()
+        });
+        let board = client
+            .tickets_by_telecode("VNP", "AOH", Date::new(2026, 12, 12).unwrap())
+            .expect("mock 响应应能解析");
+        let train = board.find("G1").expect("mock 里应有 G1");
+        assert_eq!(train.from_station_name, "北京南");
+        assert_eq!(train.to_station_name, "上海虹桥");
+        assert_eq!(
+            train.availability(SeatClass::Ze),
+            TicketAvailability::Available
+        );
+        assert_eq!(train.price_tenths(SeatClass::Ze), Some(5980));
+        server.join().expect("mock 服务线程应正常结束");
+    }
+
+    /// 给回环 mock 写一条最小的 HTTP/1.1 响应（`Connection: close`，每请求一条连接）。
+    fn respond_mock(stream: &mut std::net::TcpStream, body: &str, set_cookie: bool) {
+        use std::io::Write as _;
+
+        let cookie = if set_cookie {
+            "Set-Cookie: mock=1; Path=/; HttpOnly\r\n"
+        } else {
+            ""
+        };
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n{}\r\n{}",
+            body.len(),
+            cookie,
+            body
+        );
+        stream.write_all(response.as_bytes()).expect("写 mock 响应");
+    }
+
     #[test]
     fn dates_are_iso_strings() {
         assert_eq!(Date::new(2026, 12, 3).unwrap().to_string(), "2026-12-03");

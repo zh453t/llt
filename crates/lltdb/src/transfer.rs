@@ -2131,8 +2131,7 @@ mod tests {
     /// 内存图和 `stops` 表对账：段的上下车站、时刻、站序都要一致，排序与等待也要成立。
     #[test]
     fn transfer_legs_match_the_stop_table() {
-        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../out/timetable/llt-timetable.sqlite");
+        let path = crate::test_db_path();
         let db = Db::open(&path).expect("fixture database");
         let day = date::parse_date(&db.data_date().expect("数据日期")).unwrap();
         let (_, from) = db.same_city_selection("北京").unwrap().unwrap();

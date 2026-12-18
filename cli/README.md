@@ -423,8 +423,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 CSV 的 BOM/CRLF/引号规则、表格的中文宽度对齐与数字列右对齐、ANSI 样式的开关、`query` 的车次/车站解析与歧义处理，
 以及附加数据解析：`routes.dat` 经由展开（对照 App/Python 参考值：G1 27 点 1318 km、
 K54 67 点 728 km、1461 61 点 1463 km）、`jlb.dat` 交路拆段与餐车去重、`sp.dat` 内部编号。
-测试跑在仓库自带的 `out/data/an*` 与 `out/timetable/llt-timetable.sqlite` 上，
-数据缺失时自动跳过。
+查询层与 CLI 测试默认读仓库提交的迷你夹具 `fixtures/llt-timetable.sqlite`
+（`LLT_TEST_DB=<路径>` 可切到本机完整库）；涉及 `out/data/an*` 的解码测试在数据缺失时自动跳过。
 
 ## 退出码
 

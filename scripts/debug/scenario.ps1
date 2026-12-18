@@ -32,6 +32,9 @@
 .PARAMETER SkipBuild
     跳过 cargo build（客户端与 GUI 已是最新时用）。
 
+.PARAMETER OutDir
+    产物目录；缺省 `out\agent\<场景>-<主题>-<宽>x<高>`。并行 agent 同时跑同一组参数时各给一个。
+
 .PARAMETER KeepOpen
     场景跑完后不关 GUI，方便接着手动 / 用 inspect_client 调试；失败时仍会关闭。
 
@@ -50,6 +53,7 @@ param(
     [string]$Theme = 'light',
     [int]$Width = 1280,
     [int]$Height = 800,
+    [string]$OutDir,
     [string]$Database,
     [string]$Today = '2026-11-08',
     [string]$Now = '12:00',
@@ -68,19 +72,27 @@ function Resolve-RepoPath([string]$Path) {
     return [IO.Path]::GetFullPath((Join-Path $repoRoot $Path))
 }
 
-$dbPath = if ($Database) {
-    $Database
-} elseif ($env:LLT_DB) {
-    $env:LLT_DB
+$explicitDb = if ($Database) { $Database } elseif ($env:LLT_DB) { $env:LLT_DB } else { $null }
+if ($explicitDb) {
+    $dbPath = Resolve-RepoPath $explicitDb
+    if (-not (Test-Path -LiteralPath $dbPath -PathType Leaf)) {
+        throw "找不到指定的时刻表数据库：$dbPath（-Database / LLT_DB）"
+    }
 } else {
-    Join-Path $repoRoot 'out\timetable\llt-timetable.sqlite'
-}
-$dbPath = Resolve-RepoPath $dbPath
-if (-not (Test-Path -LiteralPath $dbPath -PathType Leaf)) {
-    throw "找不到时刻表数据库：$dbPath（先准备 out\timetable\llt-timetable.sqlite，或用 -Database 指定）"
+    # 有本机完整库就用它（数据更全）；干净检出 / CI 退回提交的迷你 fixture。
+    $localDb = Join-Path $repoRoot 'out\timetable\llt-timetable.sqlite'
+    $fixtureDb = Join-Path $repoRoot 'fixtures\llt-timetable.sqlite'
+    $dbPath = if (Test-Path -LiteralPath $localDb -PathType Leaf) { $localDb } else { $fixtureDb }
+    if (-not (Test-Path -LiteralPath $dbPath -PathType Leaf)) {
+        throw "找不到时刻表数据库：$localDb 与 $fixtureDb 都不存在（先准备数据，或用 -Database 指定）"
+    }
 }
 
-$outDir = Join-Path $repoRoot "out\agent\$Scenario-$Theme-${Width}x${Height}"
+$outDir = if ($OutDir) {
+    Resolve-RepoPath $OutDir
+} else {
+    Join-Path $repoRoot "out\agent\$Scenario-$Theme-${Width}x${Height}"
+}
 New-Item -ItemType Directory -Path $outDir -Force | Out-Null
 $configPath = Join-Path $outDir 'llt-gui.json'
 $faresPath = Join-Path $outDir 'llt-fares.json'
