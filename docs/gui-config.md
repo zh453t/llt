@@ -34,7 +34,7 @@
 | `station_query` | `station_ui` 输入框 / 清空按钮 / 候选点选 / `follow_detail_link` / `go_back` |
 | `station_fuzzy` | `station_ui` 复选框 / `follow_detail_link`（强制 `false`）/ `go_back`（还原 `ReturnPoint`） |
 | `od_from` / `od_to` | `od_ui` 输入框 / 交换按钮 / 候选点选 |
-| `via_stations_only` | `detail_ui` → `via_section_ui` / `via_page_ui`，收尾写回 `self.via_stations_only` |
+| `via_stations_only` | `detail_ui` / `via_touch_page_ui` → `via_page_content_ui` / `via_side_ui`，收尾写回 `self.via_stations_only` |
 
 两个关键约束：
 

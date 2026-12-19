@@ -400,12 +400,14 @@ pub struct LltApp {
     /// 折叠后左栏只剩四个入口 + 「展开」，控件、动作行、版本 / 主题全部收起，
     /// 宽度还给结果表。只在本次会话里有效，不落盘（和 `via_side_open` 一样）。
     landscape_collapsed: bool,
-    /// 窄屏时经由改成独立页面弹出，这里记录页面是否打开。
+    /// 经由独立页面是否打开：触屏上和车次详情一样是整页（替换详情，由 `body` 画），
+    /// 桌面窄窗或宽屏分栏放不下时用弹窗显示。
     via_page_open: bool,
-    /// 打开经由页时的窗口尺寸；尺寸变化时关掉页面，避免模态停在旧位置。
+    /// 桌面经由弹窗打开时的窗口尺寸；尺寸变化时关掉弹窗，避免停在旧位置。
+    /// 触屏整页不受此限：转屏直接按新尺寸重排。
     via_page_size: Option<egui::Vec2>,
     /// 宽屏经由分栏是否打开（点详情入口条上的「经由」分出的右侧块，
-    /// 同点车次分出详情栏）。换车次即收起；窗口窄得分不出地方时转成弹窗。
+    /// 同点车次分出详情栏）。换车次即收起；窗口窄得分不出地方时触屏转整页、桌面转弹窗。
     via_side_open: bool,
     /// 下一次绘制时要抢焦点的输入框；宽屏生效，用完即清。
     focus_request: Option<FocusField>,
@@ -3591,10 +3593,14 @@ impl LltApp {
         // 窗口尺寸变了就收起经由页，避免模态停在旧位置；`None` 是「还没画过」
         // （宽屏分栏放不下时在 `body` 里刚转成弹窗的那一帧），不能当成尺寸不符——
         // 那样这一页第一帧就被关掉，点「经由」看起来什么也没发生。
-        if via_page_open && self.via_page_size.is_some_and(|size| size != screen) {
+        let touch = self.platform.pointer == theme::Pointer::Touch;
+        if !touch && via_page_open && self.via_page_size.is_some_and(|size| size != screen) {
             via_page_open = false;
         }
         let extras = &self.extras;
+        if extras.via.is_empty() {
+            via_page_open = false;
+        }
         let date = ymd(self.dates.get(self.tab));
         // 在线时刻表（本地库没这趟车）：停站列去掉里程 / 均速，没有经由 / 开行计划。
         let online = self.detail_online;
@@ -3938,7 +3944,9 @@ impl LltApp {
             });
         }
 
-        if via_page_open && !extras.via.is_empty() {
+        // 触屏的经由页是整页（由 `body` 在下一帧替换详情画出来），这里不叠模态；
+        // 桌面窄窗 / 宽屏分栏放不下时才用居中弹窗。
+        if !touch && via_page_open && !extras.via.is_empty() {
             // 刚打开时记下尺寸；之后窗口一变化就关页，避免模态位置和大小错位。
             if self.via_page_size.is_none() {
                 self.via_page_size = Some(screen);
@@ -3979,7 +3987,7 @@ impl LltApp {
         self.via_stations_only = stations_only;
         self.via_page_open = via_page_open;
         self.via_side_open = via_side_open;
-        if !via_page_open {
+        if touch || !via_page_open {
             self.via_page_size = None;
         }
         if close {
@@ -4365,6 +4373,27 @@ impl LltApp {
         let touch_page = self.detail_open()
             && self.platform.pointer == theme::Pointer::Touch
             && ui.available_width() < WIDE_MIN_WIDTH;
+        // 触屏从宽屏分栏收窄成整页详情时，分栏没地方摆了：转成整页经由，
+        // 别留一个看不见的 `via_side_open`（之后转回宽屏会莫名其妙又弹出分栏）。
+        if touch_page && self.via_side_open {
+            self.via_side_open = false;
+            self.via_page_open = !self.extras.via.is_empty();
+        }
+        // 触屏的经由页和车次详情一样是整页：直接替换列表与详情，不叠模态。
+        // 不论宽窄都走这里，转屏后按新尺寸重排；桌面仍用居中弹窗。
+        let touch_via_page = self.platform.pointer == theme::Pointer::Touch
+            && self.detail.is_some()
+            && self.via_page_open
+            && !self.extras.via.is_empty();
+        if touch_via_page {
+            self.header_visible = false;
+            self.via_side_open = false;
+            self.via_page_size = None;
+            egui::CentralPanel::default()
+                .frame(theme::panel_frame(ui))
+                .show(ui, |ui| self.via_touch_page_ui(ui));
+            return;
+        }
 
         // 横屏（矮而宽）不画头部：标签页和版本都在左栏里，纵向空间让给内容。
         let landscape = self.bottom_bar()
@@ -4409,7 +4438,7 @@ impl LltApp {
                             .show(ui, |ui| self.via_side_ui(ui));
                         side_panels += shown.response.rect.width();
                     } else {
-                        // 窗口分不出这一块：收起分栏，转成居中弹窗（同窄屏的既有行为）。
+                        // 窗口分不出这一块：收起分栏；触屏下一帧按整页画，桌面用居中弹窗。
                         self.via_side_open = false;
                         self.via_page_open = true;
                     }
@@ -5164,6 +5193,22 @@ impl LltApp {
     /// 重绘）时整页会一路往上跑。
     fn detail_page_ui(&mut self, ui: &mut Ui) {
         self.detail_ui(ui, true, "返回");
+    }
+
+    /// 触屏的经由页：和车次详情一样是整页，替换列表与详情，不叠模态。
+    ///
+    /// 页面自带「返回」；返回键 / Esc 先收这一页，再退回详情。
+    fn via_touch_page_ui(&mut self, ui: &mut Ui) {
+        let Some(detail) = self.detail.as_ref() else {
+            return;
+        };
+        let mut stations_only = self.via_stations_only;
+        let close =
+            via_page_content_ui(ui, detail, &self.extras.via, &mut stations_only, true, true);
+        self.via_stations_only = stations_only;
+        if close {
+            self.via_page_open = false;
+        }
     }
 }
 
@@ -7590,15 +7635,136 @@ fn via_page_trigger(ui: &mut Ui, via: &[ViaPoint], open: &mut bool) {
     }
 }
 
-/// 独立经由页。
+/// 经由页内容：抬头（返回 / 关闭 + 车次 + 路由 + 只看车站 + 图例）与经由表。
 ///
-/// 窄屏时覆盖整个内容区，给经由表足够高度；宽屏时封顶 760×82% 居中显示。
-/// 页面用 `Modal` 绘制：背景变暗并拦截下层输入，点返回/关闭、点遮罩或按 Esc 关闭。
-/// 窗口尺寸变化时由调用方关闭，避免模态停在旧位置。
+/// 触屏整页（[`LltApp::via_touch_page_ui`]）和桌面的居中弹窗共用这一份，
+/// 调用方负责定尺寸 / 画容器；返回值表示点了返回 / 关闭。
 ///
 /// 抬头只占一行：「返回 / 关闭 + 经由 + 车次 + 路由」在左，「图例 + 只看车站」在右
 /// （`via_head_width` 量出左块、`via_legend_width` 量出图例，放不下才让图例另起一行）。
 /// 图例以前固定单占一行，32 点的控件行高加行距白白吃掉表格将近一行的高度。
+fn via_page_content_ui(
+    ui: &mut Ui,
+    detail: &TrainDetail,
+    via: &[ViaPoint],
+    stations_only: &mut bool,
+    compact: bool,
+    touch: bool,
+) -> bool {
+    let mut close = false;
+    // 抬头只有一行：左边 `返回 经由 车次 路由`，右边 `图例 + 只看车站`。
+    // 图例三项加起来一百多点宽，抬头右半本来就空着，单独占一行只是把表格
+    // 往下压一行（32 点行高 + 7 点行距）；宽度不够（手机竖屏）时它才另起一行，
+    // 那一行也按「一行小字」取高，不再按控件高兜底。
+    let route = format!("{} → {}", detail.summary.first, detail.summary.last);
+    let legend_width = via_legend_width(ui);
+    // 「只看车站」固定在右端：先把它的宽度留出来，左边标题区才不会
+    // 被截断的站名盖住（`with_layout(right_to_left)` 是叠加，不会挤）。
+    let reserve = 104.0;
+    let available = ui.available_width();
+    let inline_legend =
+        via_head_width(ui, detail, compact, touch) + theme::GAP_S + legend_width + reserve
+            <= available;
+    let title_width = (available
+        - reserve
+        - if inline_legend {
+            legend_width + theme::GAP_S
+        } else {
+            0.0
+        })
+    .max(120.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().interact_size.y = theme::header_height();
+        ui.allocate_ui_with_layout(
+            egui::vec2(title_width, theme::header_height()),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                // 间距全由下面的 `add_space` 给：左块和右边的图例 / 勾选框
+                // 都要按 `via_head_width` 算出来的宽度摆，自动的
+                // `item_spacing` 会让量出来的宽度对不上。
+                ui.spacing_mut().item_spacing.x = 0.0;
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new(if compact { "返回" } else { "关闭" })
+                                .size(theme::FONT_BODY),
+                        )
+                        .min_size(egui::vec2(56.0, theme::header_height())),
+                    )
+                    .clicked()
+                {
+                    close = true;
+                }
+                ui.add_space(theme::GAP_S);
+                // Android：抬头只留粗体车次（路由在表格里已经写全，不必重复）；
+                // 桌面保持「经由 + 车次 + 路由」的完整抬头。
+                if touch {
+                    ui.label(bold(&detail.summary.code).size(theme::FONT_SECTION));
+                } else {
+                    ui.label(bold("经由").size(theme::FONT_SECTION));
+                    ui.add_space(theme::GAP_S);
+                    ui.label(bold(&detail.summary.code).size(theme::FONT_BODY));
+                    ui.add_space(theme::GAP_XS);
+                    ui.add(egui::Label::new(meta(&route)).truncate())
+                        .on_hover_text(&route);
+                }
+            },
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().interact_size.y = theme::chip_height();
+            ui.checkbox(stations_only, meta("只看车站"));
+            if inline_legend {
+                ui.add_space(theme::GAP_S);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(legend_width, theme::chip_height()),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+                        via_legend_ui(ui);
+                    },
+                );
+            }
+        });
+    });
+    // 只留图例：第二行原来还写「61点 · 1463km · 车站 38」，可这三个数
+    // 表里数得出来，抬头上也已经只有车次，留着只是把表格往下压一行。
+    if !inline_legend {
+        ui.add_space(theme::GAP_XS);
+        let line = ui
+            .ctx()
+            .fonts_mut(|fonts| fonts.row_height(&theme::meta_font()));
+        ui.scope(|ui| {
+            ui.spacing_mut().interact_size.y = line;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+                via_legend_ui(ui);
+            });
+        });
+    }
+    ui.add_space(theme::GAP_XS);
+    // 整页也按整行取整，避免首屏最下面出现半截行。
+    let height = ui.available_height();
+    let pitch = theme::detail_row_height() + theme::table_row_gap();
+    let rows = ((height - theme::detail_header_total()) / pitch)
+        .floor()
+        .max(1.0);
+    let max_height = theme::detail_header_total() + rows * pitch;
+    via_table_ui(
+        ui,
+        via,
+        *stations_only,
+        &detail.stops,
+        detail.summary.index,
+        max_height,
+        "page",
+    );
+    close
+}
+
+/// 桌面端的经由弹窗：窄窗接近整页、宽屏封顶 760×82% 居中，
+/// 背景变暗并拦截下层输入，点返回/关闭、点遮罩或按 Esc 关闭。
+/// 触屏不用它，直接走 [`LltApp::via_touch_page_ui`] 整页。
+/// 窗口尺寸变化时由调用方关闭，避免模态停在旧位置。
 fn via_page_ui(
     ui: &mut Ui,
     detail: &TrainDetail,
@@ -7609,7 +7775,6 @@ fn via_page_ui(
     screen: egui::Vec2,
 ) {
     let ctx = ui.ctx().clone();
-    // 触摸屏（手机）走更精简的抬头与可换行的线路列。
     let touch = theme::pointer() == theme::Pointer::Touch;
     // 窄屏留 12 点边距，基本就是整页；宽屏改成封顶 760×82% 的居中弹窗。
     let page = if compact {
@@ -7631,6 +7796,7 @@ fn via_page_ui(
     // 每种尺寸各算各的尺寸状态，横竖屏互不影响。
     let size_key = (page.x.round() as i32, page.y.round() as i32);
     let inner = page - egui::vec2(24.0, 24.0);
+    let mut close = false;
     let response = egui::Modal::new(egui::Id::unique(("llt-via-page", compact, size_key)))
         .frame(frame)
         .backdrop_color(egui::Color32::from_black_alpha(120))
@@ -7638,114 +7804,12 @@ fn via_page_ui(
             // 只给下限，别再压上限：`set_max_width` 会把内容钉在「屏宽 - 48」
             // 上，正好比经由表「显示里程列」的阈值（300 点）少半格，里程列就没了。
             ui.set_min_size(inner);
-            // 抬头只有一行：左边 `返回 经由 车次 路由`，右边 `图例 + 只看车站`。
-            // 图例三项加起来一百多点宽，抬头右半本来就空着，单独占一行只是把表格
-            // 往下压一行（32 点行高 + 7 点行距）；宽度不够（手机竖屏）时它才另起一行，
-            // 那一行也按「一行小字」取高，不再按控件高兜底。
-            let route = format!("{} → {}", detail.summary.first, detail.summary.last);
-            let legend_width = via_legend_width(ui);
-            // 「只看车站」固定在右端：先把它的宽度留出来，左边标题区才不会
-            // 被截断的站名盖住（`with_layout(right_to_left)` 是叠加，不会挤）。
-            let reserve = 104.0;
-            let available = ui.available_width();
-            let inline_legend =
-                via_head_width(ui, detail, compact, touch) + theme::GAP_S + legend_width + reserve
-                    <= available;
-            let title_width = (available
-                - reserve
-                - if inline_legend {
-                    legend_width + theme::GAP_S
-                } else {
-                    0.0
-                })
-            .max(120.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().interact_size.y = theme::header_height();
-                ui.allocate_ui_with_layout(
-                    egui::vec2(title_width, theme::header_height()),
-                    Layout::left_to_right(Align::Center),
-                    |ui| {
-                        // 间距全由下面的 `add_space` 给：左块和右边的图例 / 勾选框
-                        // 都要按 `via_head_width` 算出来的宽度摆，自动的
-                        // `item_spacing` 会让量出来的宽度对不上。
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new(if compact { "返回" } else { "关闭" })
-                                        .size(theme::FONT_BODY),
-                                )
-                                .min_size(egui::vec2(56.0, theme::header_height())),
-                            )
-                            .clicked()
-                        {
-                            *open = false;
-                        }
-                        ui.add_space(theme::GAP_S);
-                        // Android：抬头只留粗体车次（路由在表格里已经写全，不必重复）；
-                        // 桌面保持「经由 + 车次 + 路由」的完整抬头。
-                        if touch {
-                            ui.label(bold(&detail.summary.code).size(theme::FONT_SECTION));
-                        } else {
-                            ui.label(bold("经由").size(theme::FONT_SECTION));
-                            ui.add_space(theme::GAP_S);
-                            ui.label(bold(&detail.summary.code).size(theme::FONT_BODY));
-                            ui.add_space(theme::GAP_XS);
-                            ui.add(egui::Label::new(meta(&route)).truncate())
-                                .on_hover_text(&route);
-                        }
-                    },
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().interact_size.y = theme::chip_height();
-                    ui.checkbox(stations_only, meta("只看车站"));
-                    if inline_legend {
-                        ui.add_space(theme::GAP_S);
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(legend_width, theme::chip_height()),
-                            Layout::left_to_right(Align::Center),
-                            |ui| {
-                                ui.spacing_mut().item_spacing.x = theme::GAP_XS;
-                                via_legend_ui(ui);
-                            },
-                        );
-                    }
-                });
-            });
-            // 只留图例：第二行原来还写「61点 · 1463km · 车站 38」，可这三个数
-            // 表里数得出来，抬头上也已经只有车次，留着只是把表格往下压一行。
-            if !inline_legend {
-                ui.add_space(theme::GAP_XS);
-                let line = ui
-                    .ctx()
-                    .fonts_mut(|fonts| fonts.row_height(&theme::meta_font()));
-                ui.scope(|ui| {
-                    ui.spacing_mut().interact_size.y = line;
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing.x = theme::GAP_XS;
-                        via_legend_ui(ui);
-                    });
-                });
-            }
-            ui.add_space(theme::GAP_XS);
-            // 整页也按整行取整，避免首屏最下面出现半截行。
-            let height = ui.available_height();
-            let pitch = theme::detail_row_height() + theme::table_row_gap();
-            let rows = ((height - theme::detail_header_total()) / pitch)
-                .floor()
-                .max(1.0);
-            let max_height = theme::detail_header_total() + rows * pitch;
-            via_table_ui(
-                ui,
-                &extras.via,
-                *stations_only,
-                &detail.stops,
-                detail.summary.index,
-                max_height,
-                "page",
-            );
+            close = via_page_content_ui(ui, detail, &extras.via, stations_only, compact, touch);
         });
-    if response.backdrop_response.clicked() || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+    if close
+        || response.backdrop_response.clicked()
+        || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+    {
         *open = false;
     }
 }

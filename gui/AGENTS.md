@@ -55,7 +55,8 @@
   `sort_*`；改排序后 `TableCursor.reveal` 定位。
 - 行内嵌套 `ui.horizontal` 会把子 Ui 撑到 `interact_size.y`；矮行里排一行小字要用
   `allocate_ui_with_layout` 并按 `fonts.row_height` 取高。表格行点击用 `Sense::CLICK`，别让标签抢焦点。
-- 触摸屏：详情是**整页**（`detail_page_ui`），手机详情只有一个两向 `ScrollArea`（`detail_page_scroll`），
+- 触摸屏：详情是**整页**（`detail_page_ui`），经由页同样是一整页（`via_touch_page_ui` 由 `body`
+  直接替换详情，不叠 Modal）；手机详情只有一个两向 `ScrollArea`（`detail_page_scroll`），
   该滚动区 id / 表格 / 详情内滚动区要带 `detail_gen`；不要给停站表再套横向 `ScrollArea`。
   触摸第一次点输入框全选（`select_all_text`），不是清空；IME 动作键与普通回车分开（`ImeAction`）。
 - 顶栏/状态文案、按钮写「点它去哪个状态」（浅色/深色、表格/路线），单位与 `fmt_duration` 等
@@ -72,8 +73,9 @@
   `refresh_od_transfers` 查一次；在线只查「看得见的卡」（`ONLINE_CARDS`/`ONLINE_CARDS_FARE`，
   集合不随滚动变，同一 `QueryId` 内 `adopt_keys` 增量）。路线视图的「经停站展开」点开时查一次并缓存。
   桌面竖屏左栏（`rail`）与横屏入口窄栏（`landscape_rail`）的显隐/折叠状态按 [`docs/gui-notes.md`](../docs/gui-notes.md) 的约定，别把同一入口画两处；排序 chips、在线开关、视图切换各有唯一位置。
-- **详情**：入口（经由 / 开行计划）统一走 `entry_bar_ui`；宽屏经由是右侧 `via_right` 分栏，不够宽才转
-  `via_page_ui` 弹窗（允许首帧尺寸 `None`）；经由抬头只一行（图例放不下才换行），图例宽度
+- **详情**：入口（经由 / 开行计划）统一走 `entry_bar_ui`；宽屏经由是右侧 `via_right` 分栏，
+  分栏放不下时触屏转 `via_touch_page_ui` 整页、桌面转 `via_page_ui` 弹窗（允许首帧尺寸 `None`）；
+  弹窗与触屏整页共用 `via_page_content_ui`，抬头只一行（图例放不下才换行），图例宽度
   `legend_width_matches_rendered_legend` 守着；跨线线路名按 `/` 拆行并由 `via_row_height` 交给
   `heterogeneous_rows`。停站表「车次变化 / 调向」用小标记，塞不进就按 `StopRowPlan` 换到站名下一行，
   行高逐行累加；不要在停站表新增列。
