@@ -412,6 +412,8 @@ fn normal_prices(row: [i64; 20], type_id: i64, _km: i64) -> (i64, i64, Vec<i64>,
     let mut ac = row[19];
     if kuai {
         ac += row[13] * 2;
+    } else if pu {
+        ac += row[13];
     }
     let hard = row[11] + ac;
     let soft = row[12] + ac;
@@ -595,5 +597,28 @@ mod tests {
         // 车型 1（新空调 + 快速）：硬座 = ac_hard + 空调费 = 1100 + 0 = 1100。
         assert_eq!(fare.hard, Some(1100));
         let _ = std::fs::remove_file(&path);
+    }
+    /// 新空调普快也要加快票价（`row[13]`）；此前漏了 `普快` 分支只加了快速的两倍。
+    #[test]
+    fn new_ac_pu_adds_express_fare() {
+        let mut row = [0i64; 20];
+        row[11] = 1000; // 空调硬座
+        row[12] = 2000; // 空调软座
+        row[13] = 200; // 快速加价基数
+        row[14] = 500;
+        row[15] = 600;
+        row[16] = 700;
+        row[17] = 800;
+        row[18] = 900;
+        row[19] = 50; // 空调费
+
+        let (hard, soft, hard_sleepers, soft_sleepers) = normal_prices(row, 0, 100);
+        assert_eq!(hard, 1250, "普快：硬座 = 空调硬座 + 空调费 + 加快费");
+        assert_eq!(soft, 2250, "普快：软座同样加快");
+        assert_eq!(hard_sleepers, vec![1750, 1850, 1950]);
+        assert_eq!(soft_sleepers, vec![3050, 3150]);
+
+        let (hard_kuai, ..) = normal_prices(row, 1, 100);
+        assert_eq!(hard_kuai, 1450, "快速仍然按两倍加快");
     }
 }
