@@ -157,7 +157,7 @@ emulator -avd llt -no-window -gpu swiftshader_indirect -no-audio -no-snapshot
 - `docs/android.md`：APK 构建、系统栏 / 输入法 / 文件选择器的接入方式，验证记录与已知限制。
 - `docs/gui-config.md`：`llt-gui.json` 的方案、字段、写入时机与取舍。
 - `fixtures/README.md`：测试默认迷你库的来历、生成方式与 `LLT_TEST_DB` 覆盖。
-- `gui/README.md`：界面行为与实现细节（很长，按需查具体章节）。
+- `gui/README.md`：界面行为与使用说明。
 - `cli/README.md`：CLI 用法与参数。
 - `scripts/installer/README.md` / `scripts/debug/README.md` / `scripts/release/README.md` /
   `scripts/data/README.md`：安装包、调试脚本、发版流程与本地数据 / 夹具脚本的清单、参数。
