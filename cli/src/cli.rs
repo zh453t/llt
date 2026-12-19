@@ -9,7 +9,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use crate::style::ColorMode;
 
-/// 官方版本接口（`version.data` 即数据版本，见 `tools/check_update.py`）。
+/// 官方版本接口（`version.data` 与 `market[].version.data` 里最新的数据版本，见 `tools/check_update.py`）。
 ///
 /// 数据包地址在 `lltdata` 里（`DEFAULT_DATA_URL`），CLI 只在帮助文本里提到它。
 pub const DEFAULT_VER_URL: &str = lltdata::DEFAULT_VERSION_URL;
@@ -99,7 +99,7 @@ pub struct BuildArgs {
     #[arg(long, value_name = "URL")]
     pub url: Option<String>,
 
-    /// 版本接口地址（`version.data` 即数据版本）
+    /// 版本接口地址（取 `version.data` 与各渠道 `market[].version.data` 里最新的数据版本）
     #[arg(long, value_name = "URL", default_value = DEFAULT_VER_URL)]
     pub ver_url: String,
 

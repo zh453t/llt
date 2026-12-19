@@ -65,13 +65,15 @@ llt query pair 佳木斯 宝林                   # 票价表里某站对的原�
 ### `check` 与“已是最新”短路
 
 版本号来自官方「检查更新」接口 `android.ver`（`tools/check_update.py` 的复刻）：
-一次 2 KB 请求就能拿到 `version.data`（数据版本，与数据包里的 `ver.txt` 同义）、
-`version.app`、`minSdk` 与 `dataUrl` 镜像列表。响应不是严格 JSON（实测有 `"name": 应用宝"`
+一次 2 KB 请求就能拿到数据版本（与数据包里的 `ver.txt` 同义）、
+`version.app`、`minSdk` 与 `dataUrl` 镜像列表。线上主 `version.data` 有时比
+`market[].version.data` 旧（实测主字段 20261218、渠道已是 20261225），因此工具取
+所有渠道里最新的合法数据版本。响应不是严格 JSON（实测有 `"name": 应用宝"`
 这种缺引号的写法），解析器会先做行内修补，**解析失败一律当作“未知”，绝不当作“最新”**。
 
 `llt build` 在未给 `-i` 时会先查版本，然后按下面的矩阵决定：
 
-| 本地状态 | 线上 `version.data` | 行为 |
+| 本地状态 | 线上数据版本 | 行为 |
 |---|---|---|
 | 没有库 / 没有 `meta` | 任意 | 重建 |
 | `schema_version` 与当前工具不一致 | 任意 | 重建（只接受完整 schema 的库） |

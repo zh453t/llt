@@ -12,7 +12,9 @@
 //! ```
 //!
 //! `version.data` 与数据包里的 `ver.txt` 同义（都是 `YYYYMMDD` 的数据版本），
-//! 所以“是否需要更新”只需一次 2 KB 的请求。
+//! 所以“是否需要更新”只需一次 2 KB 的请求。线上主 `version.data` 可能暂时落后于
+//! 各应用商店的 `market[].version.data`（实测 20261218 对 20261225），因此数据版本
+//! 取 `version.data` 与 `market[].version.data` 里最新的合法值。
 
 use std::time::Duration;
 
@@ -22,7 +24,7 @@ use serde_json::{Value, json};
 /// 从 `android.ver` 解析出的信息。
 #[derive(Debug, Clone, Default)]
 pub struct RemoteVersion {
-    /// `version.data`，数据版本（`YYYYMMDD`）。
+    /// 线上最新数据版本（`YYYYMMDD`）：`version.data` 与 `market[].version.data` 里最新者。
     pub data_version: Option<String>,
     /// `version.app`，APK 版本号。
     pub app_version: Option<String>,
@@ -50,7 +52,7 @@ impl RemoteVersion {
             .get("version")
             .context("android.ver 缺少 version 字段")?;
 
-        let markets = value
+        let markets: Vec<_> = value
             .get("market")
             .and_then(Value::as_array)
             .map(|items| {
@@ -69,7 +71,7 @@ impl RemoteVersion {
             .unwrap_or_default();
 
         Ok(Self {
-            data_version: scalar(version.get("data")),
+            data_version: latest_data_version(scalar(version.get("data")), &markets),
             app_version: scalar(version.get("app")),
             min_sdk: version.get("minSdk").and_then(Value::as_i64),
             desc: scalar(version.get("desc")),
@@ -121,6 +123,34 @@ pub fn fetch(url: &str, timeout: Duration) -> Result<RemoteVersion> {
         .read_to_string()
         .with_context(|| format!("读取版本接口失败：{url}"))?;
     RemoteVersion::parse(&body, url)
+}
+
+/// 所有渠道（主 `version.data` 与 `market[].version.data`）里最新的合法数据版本。
+///
+/// 官方接口曾把主 `version.data` 停在 20261218，而渠道条目已经写到 20261225；
+/// 只看 `version.data` 会漏掉新库。全部不合法时退回主 `version.data`，
+/// 让调用方报“版本号无法比较”，而不是误当成没有版本字段。
+fn latest_data_version(
+    primary: Option<String>,
+    markets: &[(String, Option<String>, Option<String>)],
+) -> Option<String> {
+    let mut best: Option<(i64, &str)> = None;
+    let candidates = primary
+        .as_deref()
+        .into_iter()
+        .chain(markets.iter().filter_map(|(_, _, data)| data.as_deref()));
+    for candidate in candidates {
+        let Some(value) = lltdb::date::parse_version(candidate) else {
+            continue;
+        };
+        if best.is_none_or(|(best_value, _)| value > best_value) {
+            best = Some((value, candidate));
+        }
+    }
+    match best {
+        Some((_, text)) => Some(text.to_owned()),
+        None => primary,
+    }
 }
 
 fn urls(value: Option<&Value>) -> Vec<String> {
@@ -327,6 +357,26 @@ mod tests {
         assert_eq!(remote.data_is_newer_than(None), None);
         remote.data_version = Some("2026110".to_owned());
         assert_eq!(remote.data_is_newer_than(Some("20261105")), None);
+    }
+
+    #[test]
+    fn picks_newest_data_version_across_markets() {
+        let text = r#"{
+          "version": { "app": "5.4.0", "data": "20261218", "minSdk": 19 },
+          "market": [
+            { "name": "小米", "version": { "app": "5.2.8", "data": "20260328" } },
+            { "name": "应用宝", "version": { "app": "5.4.1", "data": "20261225" } },
+            { "name": "OPPO", "version": { "app": "5.4.1", "data": "20261225" } }
+          ]
+        }"#;
+        let remote = RemoteVersion::parse(text, "u").unwrap();
+        assert_eq!(remote.data_version.as_deref(), Some("20261225"));
+        assert_eq!(remote.data_is_newer_than(Some("20261218")), Some(true));
+
+        // 主版本比所有渠道都新时仍用主版本。
+        let newer_primary = text.replace("20261218", "20261228");
+        let remote = RemoteVersion::parse(&newer_primary, "u").unwrap();
+        assert_eq!(remote.data_version.as_deref(), Some("20261228"));
     }
 
     #[test]

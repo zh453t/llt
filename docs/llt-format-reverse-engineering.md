@@ -518,6 +518,9 @@ appUrl  [ ... ]      APK 下载地址（按序回退）
 dataUrl [ ... ]      数据包下载地址（同上，当前首项 http://223.107.87.50:8011/an.db）
 market  [ { name, id, version{...} } ]    按已安装的应用商店再判一次
 
+本工具的检测口算：version.data 与各渠道 market[].version.data 里取最新的合法版本
+（实测 2026-12 主字段停在 20261218、渠道条目已到 20261225，只看主字段会漏更新）
+
 判 APK 更新： version.app  > 本地 app 版本        → 弹「发现新数据??」否，走 APK 分支
 判数据更新： version.data > 本地 ver.txt 内容     → 弹「发现更新 / 发现新数据：<data>」
             且优先 APK 更新；DebugModel.isForceDataUpdate() 可强制
