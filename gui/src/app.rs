@@ -10293,7 +10293,15 @@ fn fare_cell(
         right_value_cell(ui, "—", Some("本地票价表里没有这段的票价".to_owned()));
         return;
     };
-    right_value_cell(ui, format!("￥{}(估)", yuan(lowest)), Some(view.tip()));
+    let estimate = match view {
+        FareView::Local(fare, _) if fare.is_official() => "",
+        _ => "(估)",
+    };
+    right_value_cell(
+        ui,
+        format!("￥{}{estimate}", yuan(lowest)),
+        Some(view.tip()),
+    );
 }
 
 /// 明细票价列缺一格时的悬停：区分「本地没有」和「12306 没返回 / 旧缓存没有」。
@@ -10369,9 +10377,13 @@ fn local_sleeper_values(values: &[i64]) -> Option<String> {
 /// 本地卧铺价的位次：普通表是「上/中/下」，`pk*` 是「下/中/上」。
 fn local_sleeper_order(source: &lltdb::fare::FareSource, hard: bool) -> &'static str {
     match (source, hard) {
-        (lltdb::fare::FareSource::Normal { .. }, true) => "上/中/下",
+        (lltdb::fare::FareSource::Normal { .. } | lltdb::fare::FareSource::Official, true) => {
+            "上/中/下"
+        }
         (lltdb::fare::FareSource::Pk { .. }, true) => "下/中/上",
-        (lltdb::fare::FareSource::Normal { .. }, false) => "上/下",
+        (lltdb::fare::FareSource::Normal { .. } | lltdb::fare::FareSource::Official, false) => {
+            "上/下"
+        }
         (lltdb::fare::FareSource::Pk { .. }, false) => "下/上",
     }
 }
@@ -10379,15 +10391,16 @@ fn local_sleeper_order(source: &lltdb::fare::FareSource, hard: bool) -> &'static
 /// 本地票价悬停：硬座 / 软座 / 硬卧 / 软卧逐档列出，再附上 `p*` / `rwp` / `dwp` 的两价记录。
 fn local_fare_tip(fare: &Fare, mask: SeatMask) -> String {
     let mut tip = Vec::new();
+    let (hard_label, soft_label) = local_seat_labels(fare, mask);
     if mask.shows(FareSlot::Hard)
         && let Some(value) = fare.hard
     {
-        tip.push(format!("硬座 {}", yuan(value)));
+        tip.push(format!("{hard_label} {}", yuan(value)));
     }
     if mask.shows(FareSlot::Soft)
         && let Some(value) = fare.soft
     {
-        tip.push(format!("软座 {}", yuan(value)));
+        tip.push(format!("{soft_label} {}", yuan(value)));
     }
     if mask.shows(FareSlot::HardSleeper)
         && let Some(values) = local_sleeper_values(&fare.hard_sleepers)
@@ -10421,7 +10434,11 @@ fn local_fare_tip(fare: &Fare, mask: SeatMask) -> String {
             tip.push(format!("{}：{}", entry.file, detail.join("；")));
         }
     }
-    tip.push("本地票价表估算，仅供参考".to_owned());
+    if fare.is_official() {
+        tip.push("12306 公布票价（无折扣全价）".to_owned());
+    } else {
+        tip.push("本地票价表估算，仅供参考".to_owned());
+    }
     tip.join("\n")
 }
 
@@ -10544,8 +10561,18 @@ pub(crate) fn online_seat_details(row: &OnlineRow, code: &str, seat_mask: i64) -
 /// 本地票价表的各席别参考价：硬座 / 软座 / 硬卧（上中下或下中上）/ 软卧（上下或下上）。
 ///
 /// 这是按里程分档的普速表估算，不是 12306 实价；没有余票，`ticket` 一律 `None`。
+/// 本地票价里硬座 / 软座两格的名字：12306 公布票价的动车组叫二等座 / 一等座。
+fn local_seat_labels(fare: &Fare, mask: SeatMask) -> (&'static str, &'static str) {
+    if fare.is_official() && mask.high_speed {
+        ("二等座", "一等座")
+    } else {
+        ("硬座", "软座")
+    }
+}
+
 pub(crate) fn local_seat_details(fare: &Fare, code: &str, seat_mask: i64) -> Vec<SeatDetail> {
     let mask = SeatMask::for_train(code, seat_mask);
+    let (hard_label, soft_label) = local_seat_labels(fare, mask);
     let mut details = Vec::new();
     let mut push = |label: String, value: Option<String>| {
         if let Some(price) = value {
@@ -10558,13 +10585,13 @@ pub(crate) fn local_seat_details(fare: &Fare, code: &str, seat_mask: i64) -> Vec
     };
     if mask.shows(FareSlot::Hard) {
         push(
-            "硬座".to_owned(),
+            hard_label.to_owned(),
             fare.hard.map(|value| format!("￥{}", yuan(value))),
         );
     }
     if mask.shows(FareSlot::Soft) {
         push(
-            "软座".to_owned(),
+            soft_label.to_owned(),
             fare.soft.map(|value| format!("￥{}", yuan(value))),
         );
     }

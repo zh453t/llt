@@ -21,6 +21,7 @@
 //! price_pairs  (pair_id, file, station_a, station_b)     特殊计价站对
 //! price_items  (pair_id, kind, type_id, flag, item, seq, value)
 //!              站对的默认 / 车型覆盖 / pk 四组价（item 保持原始顺序）
+//! public_fares (train_index, stops, fares)              12306 公布票价（脚本同步写入）
 //! ```
 
 use std::fs::{self, File};
@@ -41,8 +42,8 @@ pub const SQLITE_FILE: &str = "llt-timetable.sqlite";
 /// `meta.schema_version`，表结构变化时 +1
 /// （2 = 经由 / 交路 / 餐车；3 = 经由点标注是否为车站；4 = 同城车站；
 /// 5 = 停站增加 `display_train` / `platform`；6 = 车次增加 `type_id`，票价表；
-/// 7 = 停站增加 `is_turn`（调向站））。
-pub const SCHEMA_VERSION: i64 = 8;
+/// 7 = 停站增加 `is_turn`（调向站）；8 = ？；9 = `public_fares`（12306 公布票价））。
+pub const SCHEMA_VERSION: i64 = 9;
 
 /// SQLite `application_id`：`"LLT"` + 版本 1，用于识别本工具生成的库。
 const APPLICATION_ID: i64 = 0x4C4C_5401;
@@ -191,6 +192,10 @@ CREATE TABLE price_items (pair_id INTEGER NOT NULL, kind TEXT NOT NULL,
     type_id INTEGER, flag INTEGER, item INTEGER NOT NULL, seq INTEGER NOT NULL,
     value INTEGER NOT NULL);
 CREATE INDEX price_items_pair ON price_items(pair_id, item, seq);
+-- 12306 公布票价：每个车次一行，fares 按停站顺序压缩所有区间的 7 个价目槽位
+-- （格式见 `lltdb::fare`；`llt build` 先建空表，`scripts/data/sync_fares.py` 写入）。
+CREATE TABLE public_fares (train_index INTEGER PRIMARY KEY,
+    stops INTEGER NOT NULL, fares BLOB NOT NULL);
 ";
 
 /// 统一后的「站对 + 价目」视图，CSV 与 SQLite 共用。

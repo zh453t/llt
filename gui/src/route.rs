@@ -1313,7 +1313,17 @@ fn local_detail_ui(ui: &mut Ui, leg: &Leg, state: &mut RouteState, db: Option<&D
     }
     seat_details_ui(ui, &details);
     ui.add_space(theme::GAP_XS);
-    ui.label(meta("本地票价表估算，仅供参考；打开「在线查询」可看 12306 实时票价与余票").weak());
+    let note = if state
+        .local_fares
+        .get(&key)
+        .and_then(Option::as_ref)
+        .is_some_and(Fare::is_official)
+    {
+        "12306 公布票价（无折扣全价）；打开「在线查询」可看实时票价与余票"
+    } else {
+        "本地票价表估算，仅供参考；打开「在线查询」可看 12306 实时票价与余票"
+    };
+    ui.label(meta(note).weak());
 }
 
 /// 把各席别画成竖排小表：每席一行 `席名  ￥价  余票`，行内放不下就自动折行。

@@ -7,6 +7,9 @@
 //!   「普快 / 快速 / 其他」算硬座、软座、硬卧上中下、软卧上下；
 //! - `p*` / `rwp` / `dwp` 是「两价」表（动车组 / 卧铺），只作为附加信息返回。
 //!
+//! 有 `public_fares` 表（由 12306 公布票价同步写入）时优先用官方公布票价，
+//! 没有对应车次 / 区间时再回落到上面的本地估算。
+//!
 //! 表内金额单位是「角」，显示时用 [`yuan`]。
 
 use std::collections::BTreeMap;
@@ -26,7 +29,7 @@ pub struct FareQuery {
     pub to_station: i64,
 }
 
-/// 票价来源：普通票价表第几档，或命中的 `pk*` 分片。
+/// 票价来源：普通票价表第几档、命中的 `pk*` 分片，或 12306 公布票价。
 #[derive(Clone, Debug, PartialEq)]
 pub enum FareSource {
     /// 普通票价表里的第 `row` 档（`km_from`–`km_to`）。
@@ -43,6 +46,8 @@ pub enum FareSource {
         /// 分片名。
         file: String,
     },
+    /// 12306 公布票价（`public_fares` 表，无折扣全价）。
+    Official,
 }
 
 /// 一段区间的票价（单位「角」）。
@@ -61,6 +66,17 @@ pub struct Fare {
     /// 区间 `p*` / `rwp` / `dwp` 的命中（动车组 / 卧铺两价）。
     pub pairs: Vec<PairFare>,
 }
+
+impl Fare {
+    /// 是否来自 12306 公布票价（而不是本地估算）。
+    pub fn is_official(&self) -> bool {
+        matches!(self.source, FareSource::Official)
+    }
+}
+
+/// `public_fares.fares` 里每个区间槽位的数量：
+/// 硬座 / 软座 / 硬卧上中下 / 软卧上下。
+const OFFICIAL_SLOTS: usize = 7;
 
 /// 一条「两价」记录：默认两价 + 按车型的覆盖值。
 #[derive(Clone, Debug)]
@@ -118,8 +134,50 @@ pub fn yuan(tenths: i64) -> String {
 impl Db {
     /// 算该车次这两个站之间的票价。
     ///
-    /// 返回 `None` 表示算不出来：库里缺车型 id，或者这两站不在这趟车的停站里。
+    /// 优先返回 `public_fares` 里来自 12306 的公布票价；没有对应区间时回落到本地
+    /// 票价表（`pk*` 覆盖 + 普通票价表公式）。返回 `None` 表示算不出来：库里缺车型
+    /// id，或者这两站不在这趟车的停站里。
     pub fn fare(&self, query: FareQuery) -> rusqlite::Result<Option<Fare>> {
+        let (Some(from), Some(to)) = (
+            self.station_pos(query.train_index, query.from_station)?,
+            self.station_pos(query.train_index, query.to_station)?,
+        ) else {
+            return Ok(None);
+        };
+        let km = (to.1 - from.1).abs();
+
+        if self.has_public_fares {
+            let stops: i64 = self.conn.query_row(
+                "SELECT count(*) FROM stops WHERE train_index = ?1",
+                [query.train_index],
+                |row| row.get(0),
+            )?;
+            let (i, j) = if from.0 <= to.0 {
+                (from.0 - 1, to.0 - 1)
+            } else {
+                (to.0 - 1, from.0 - 1)
+            };
+            if stops > 0 && (0..stops).contains(&i) && (i < j) && j < stops {
+                let segment = (i * (2 * stops - i - 1) / 2 + (j - i - 1)) as usize;
+                if let Some(slots) = self.official_slots(query.train_index, stops, segment)? {
+                    return Ok(Some(Fare {
+                        source: FareSource::Official,
+                        hard: slots[0],
+                        soft: slots[1],
+                        hard_sleepers: match (slots[2], slots[3], slots[4]) {
+                            (Some(up), Some(mid), Some(down)) => vec![up, mid, down],
+                            _ => Vec::new(),
+                        },
+                        soft_sleepers: match (slots[5], slots[6]) {
+                            (Some(up), Some(down)) => vec![up, down],
+                            _ => Vec::new(),
+                        },
+                        pairs: Vec::new(),
+                    }));
+                }
+            }
+        }
+
         let type_id = self
             .conn
             .query_row(
@@ -132,14 +190,6 @@ impl Db {
         let Some(type_id) = type_id else {
             return Ok(None);
         };
-
-        let (Some(from_km), Some(to_km)) = (
-            self.station_km(query.train_index, query.from_station)?,
-            self.station_km(query.train_index, query.to_station)?,
-        ) else {
-            return Ok(None);
-        };
-        let km = (to_km - from_km).abs();
 
         let mut pairs: BTreeMap<String, PairBuilder> = BTreeMap::new();
         let mut pk: BTreeMap<String, BTreeMap<i64, PkHit>> = BTreeMap::new();
@@ -216,15 +266,47 @@ impl Db {
         }))
     }
 
-    fn station_km(&self, train_index: i64, station: i64) -> rusqlite::Result<Option<i64>> {
+    /// 该车次在某个站的 `(seq, km)`；不在停站里时 `None`。
+    fn station_pos(&self, train_index: i64, station: i64) -> rusqlite::Result<Option<(i64, i64)>> {
         self.conn
             .query_row(
-                "SELECT km FROM stops WHERE train_index = ?1 AND station_index = ?2",
+                "SELECT seq, km FROM stops WHERE train_index = ?1 AND station_index = ?2
+                 ORDER BY seq LIMIT 1",
                 params![train_index, station],
-                |row| row.get::<_, Option<i64>>(0),
+                |row| {
+                    let seq: i64 = row.get(0)?;
+                    let km: Option<i64> = row.get(1)?;
+                    Ok(km.map(|km| (seq, km)))
+                },
             )
             .optional()
             .map(Option::flatten)
+    }
+
+    /// 从 `public_fares` 取某个区间的 7 个槽位（单位「角」；缺失槽位为 `None`）。
+    ///
+    /// 表的 `stops` 与当前停站数对不上（数据版本变了）时当作没有。
+    fn official_slots(
+        &self,
+        train_index: i64,
+        stops: i64,
+        segment: usize,
+    ) -> rusqlite::Result<Option<[Option<i64>; OFFICIAL_SLOTS]>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT stops, fares FROM public_fares WHERE train_index = ?1",
+                [train_index],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?)),
+            )
+            .optional()?;
+        let Some((stored_stops, blob)) = row else {
+            return Ok(None);
+        };
+        if stored_stops != stops {
+            return Ok(None);
+        }
+        Ok(decode_segment(&blob, segment).filter(|slots| slots.iter().any(Option::is_some)))
     }
 
     /// 站对在各票价表里的原始记录（`llt query pair`）。
@@ -321,6 +403,49 @@ impl Db {
             Ok(values)
         })?;
         rows.collect()
+    }
+}
+
+/// 解码 `public_fares.fares` 的第 `target` 个区间。
+///
+/// 一个车次的 blob 按停站顺序列出所有 `(i, j)`（0 ≤ i < j < stops）区间；
+/// 每个区间是 1 字节掩码（bit0 硬座、bit1 软座、bit2–4 硬卧上中下、bit5–6 软卧上下）
+/// 加上按位序排列的 LEB128 变长价格（单位「角」）。
+fn decode_segment(blob: &[u8], target: usize) -> Option<[Option<i64>; OFFICIAL_SLOTS]> {
+    let mut cursor = 0usize;
+    for segment in 0..=target {
+        let mask = *blob.get(cursor)?;
+        cursor += 1;
+        let mut slots = [None; OFFICIAL_SLOTS];
+        for (bit, slot) in slots.iter_mut().enumerate() {
+            if mask & (1 << bit) == 0 {
+                continue;
+            }
+            let value = read_varint(blob, &mut cursor)?;
+            *slot = i64::try_from(value).ok().filter(|value| *value > 0);
+        }
+        if segment == target {
+            return Some(slots);
+        }
+    }
+    None
+}
+
+/// 无符号 LEB128 变长整数。
+fn read_varint(blob: &[u8], cursor: &mut usize) -> Option<u64> {
+    let mut value = 0u64;
+    let mut shift = 0u32;
+    loop {
+        let byte = *blob.get(*cursor)?;
+        *cursor += 1;
+        value |= u64::from(byte & 0x7F) << shift;
+        if byte & 0x80 == 0 {
+            return Some(value);
+        }
+        shift += 7;
+        if shift >= 64 {
+            return None;
+        }
     }
 }
 
@@ -536,7 +661,8 @@ mod tests {
                 "CREATE TABLE stations (station_index INTEGER PRIMARY KEY, station TEXT);
                  CREATE TABLE trains (train_index INTEGER PRIMARY KEY, train TEXT,
                      type_id INTEGER);
-                 CREATE TABLE stops (train_index INTEGER, station_index INTEGER, km INTEGER);
+                 CREATE TABLE stops (train_index INTEGER, station_index INTEGER, seq INTEGER,
+                     km INTEGER);
                  CREATE TABLE price_rates (km_from INTEGER PRIMARY KEY, km_to INTEGER,
                      hard INTEGER, soft INTEGER, express_add INTEGER, hw_up INTEGER,
                      hw_mid INTEGER, hw_down INTEGER, sw_up INTEGER, sw_down INTEGER,
@@ -548,7 +674,7 @@ mod tests {
                  CREATE TABLE price_items (pair_id INTEGER, kind TEXT, type_id INTEGER,
                      flag INTEGER, item INTEGER, seq INTEGER, value INTEGER);
                  INSERT INTO trains VALUES (7, '4171', 29);
-                 INSERT INTO stops VALUES (7, 0, 0), (7, 1, 100);
+                 INSERT INTO stops VALUES (7, 0, 1, 0), (7, 1, 2, 100);
                  INSERT INTO price_rates VALUES (1, 200, 1000, 2000, 100, 500, 600, 700,
                      800, 900, 0, 1100, 2100, 0, 1500, 1600, 1700, 1800, 1900, 0);
                  INSERT INTO price_pairs VALUES (1, 'pk8', 0, 1);
@@ -598,6 +724,130 @@ mod tests {
         assert_eq!(fare.hard, Some(1100));
         let _ = std::fs::remove_file(&path);
     }
+    /// `public_fares` 有数据时优先返回 12306 公布票价；`stops` 对不上就回落本地表。
+    #[test]
+    fn official_fares_override_and_fall_back() {
+        fn push_varint(mut value: u64, out: &mut Vec<u8>) {
+            loop {
+                let mut byte = (value & 0x7F) as u8;
+                value >>= 7;
+                if value != 0 {
+                    byte |= 0x80;
+                }
+                out.push(byte);
+                if value == 0 {
+                    break;
+                }
+            }
+        }
+
+        let path = std::env::temp_dir().join(format!(
+            "llt-official-fare-test-{}-{:?}.sqlite",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let prices = [7950u64, 12720, 3045, 3155, 3255, 4765, 4975];
+        let mut blob = vec![0u8];
+        let mut mask = 0u8;
+        for bit in 0..7 {
+            mask |= 1 << bit;
+        }
+        blob.push(mask);
+        for price in prices {
+            push_varint(price, &mut blob);
+        }
+        blob.push(0);
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE stations (station_index INTEGER PRIMARY KEY, station TEXT);
+                 CREATE TABLE trains (train_index INTEGER PRIMARY KEY, train TEXT,
+                     type_id INTEGER);
+                 CREATE TABLE stops (train_index INTEGER, station_index INTEGER, seq INTEGER,
+                     km INTEGER);
+                 CREATE TABLE price_rates (km_from INTEGER PRIMARY KEY, km_to INTEGER,
+                     hard INTEGER, soft INTEGER, express_add INTEGER, hw_up INTEGER,
+                     hw_mid INTEGER, hw_down INTEGER, sw_up INTEGER, sw_down INTEGER,
+                     unused INTEGER, ac_hard INTEGER, ac_soft INTEGER, ac_express INTEGER,
+                     ac_hw_up INTEGER, ac_hw_mid INTEGER, ac_hw_down INTEGER,
+                     ac_sw_up INTEGER, ac_sw_down INTEGER, ac_fee INTEGER);
+                 CREATE TABLE public_fares (train_index INTEGER PRIMARY KEY,
+                     stops INTEGER NOT NULL, fares BLOB NOT NULL);
+                 CREATE TABLE price_pairs (pair_id INTEGER PRIMARY KEY, file TEXT,
+                     station_a INTEGER, station_b INTEGER);
+                 CREATE TABLE price_items (pair_id INTEGER, kind TEXT, type_id INTEGER,
+                     flag INTEGER, item INTEGER, seq INTEGER, value INTEGER);
+                 INSERT INTO trains VALUES (7, 'G1', 6);
+                 INSERT INTO stops VALUES (7, 0, 1, 0), (7, 1, 2, 100), (7, 2, 3, 200);
+                 INSERT INTO price_rates VALUES (1, 300, 1000, 2000, 100, 500, 600, 700,
+                     800, 900, 0, 1100, 2100, 0, 1500, 1600, 1700, 1800, 1900, 0);",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO public_fares VALUES (7, 3, ?1)",
+                [blob.as_slice()],
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        let fare = db
+            .fare(FareQuery {
+                train_index: 7,
+                from_station: 0,
+                to_station: 2,
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(fare.source, FareSource::Official);
+        assert!(fare.is_official());
+        assert_eq!(fare.hard, Some(7950));
+        assert_eq!(fare.soft, Some(12720));
+        assert_eq!(fare.hard_sleepers, vec![3045, 3155, 3255]);
+        assert_eq!(fare.soft_sleepers, vec![4765, 4975]);
+        // 反向查同一区间也命中同一个槽位。
+        let reverse = db
+            .fare(FareQuery {
+                train_index: 7,
+                from_station: 2,
+                to_station: 0,
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(reverse.source, FareSource::Official);
+        assert_eq!(reverse.hard, Some(7950));
+        // 没有数据的区间不误命中：同一个 blob 的第一个区间是空掩码。
+        let empty = db
+            .fare(FareQuery {
+                train_index: 7,
+                from_station: 0,
+                to_station: 1,
+            })
+            .unwrap()
+            .unwrap();
+        assert!(matches!(empty.source, FareSource::Normal { .. }));
+
+        // 库里停站数变了（数据升级）→ 旧 blob 不能再按位置读，回落本地表。
+        let conn = Connection::open(&path).unwrap();
+        conn.execute(
+            "UPDATE public_fares SET stops = 4 WHERE train_index = 7",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        let db = Db::open(&path).unwrap();
+        let fare = db
+            .fare(FareQuery {
+                train_index: 7,
+                from_station: 0,
+                to_station: 2,
+            })
+            .unwrap()
+            .unwrap();
+        assert!(matches!(fare.source, FareSource::Normal { .. }));
+        let _ = std::fs::remove_file(&path);
+    }
+
     /// 新空调普快也要加快票价（`row[13]`）；此前漏了 `普快` 分支只加了快速的两倍。
     #[test]
     fn new_ac_pu_adds_express_fare() {

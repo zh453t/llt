@@ -572,7 +572,7 @@ fn full_route_fare(db: &Db, summary: &TrainSummary, stops: &[Stop]) -> Option<Fa
 fn fare_line(fare: &Fare) -> String {
     let (hard_order, soft_order) = match fare.source {
         FareSource::Pk { .. } => ("下/中/上", "下/上"),
-        FareSource::Normal { .. } => ("上/中/下", "上/下"),
+        FareSource::Normal { .. } | FareSource::Official => ("上/中/下", "上/下"),
     };
     let mut parts = Vec::new();
     if let Some(value) = fare.hard {
@@ -616,10 +616,13 @@ fn print_fare(fare: &Fare) {
         FareSource::Pk { file } => {
             fields.push("来源", format!("{file}.dat（特殊站对覆盖）"));
         }
+        FareSource::Official => {
+            fields.push("来源", "12306 公布票价".to_owned());
+        }
     }
     let (hard_order, soft_order) = match fare.source {
         FareSource::Pk { .. } => ("下/中/上", "下/上"),
-        FareSource::Normal { .. } => ("上/中/下", "上/下"),
+        FareSource::Normal { .. } | FareSource::Official => ("上/中/下", "上/下"),
     };
     let hard = fare.hard.map_or_else(|| "－".to_owned(), yuan);
     let soft = fare.soft.map_or_else(|| "－".to_owned(), yuan);
@@ -669,6 +672,7 @@ fn fare_json(fare: &Fare) -> Value {
             "km_to": km_to,
         }),
         FareSource::Pk { file } => json!({"source": "pk", "file": file}),
+        FareSource::Official => json!({"source": "official"}),
     };
     let pairs: Vec<Value> = fare
         .pairs

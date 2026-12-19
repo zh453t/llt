@@ -156,6 +156,7 @@ emulator -avd llt -no-window -gpu swiftshader_indirect -no-audio -no-snapshot
 - `docs/llt-format-reverse-engineering.md`：`an.db` 二进制格式与各项判定口径（开行、跨天、同城）。
 - `docs/android.md`：APK 构建、系统栏 / 输入法 / 文件选择器的接入方式，验证记录与已知限制。
 - `docs/gui-config.md`：`llt-gui.json` 的方案、字段、写入时机与取舍。
+- `docs/fare-sources.md`：票价来源调研与 12306 公布票价同步（`public_fares`）。
 - `fixtures/README.md`：测试默认迷你库的来历、生成方式与 `LLT_TEST_DB` 覆盖。
 - `gui/README.md`：界面行为与使用说明。
 - `cli/README.md`：CLI 用法与参数。

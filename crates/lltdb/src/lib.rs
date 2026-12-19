@@ -281,6 +281,8 @@ impl OdResult {
 /// 打开时只做最基本的表结构校验，查询一律按完整 DDL。
 pub struct Db {
     conn: Connection,
+    /// 库里有没有 `public_fares` 表（12306 公布票价同步写入；旧库可能没有）。
+    has_public_fares: bool,
     /// 开行周期表（`rule_index -> (period, mask)`，131 行）。
     ///
     /// 站站 / 车站 / 车次查询的每一行都要判「当日开行」，逐行查库太浪费；
@@ -316,9 +318,18 @@ impl Db {
         // 提前准备常用语句，顺便确认关键索引/字段可用。
         conn.prepare_cached("SELECT count(*) FROM stops")
             .map_err(|e| format!("数据库不兼容：{e}"))?;
+        let has_public_fares = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'public_fares'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .map(|count| count > 0)
+            .unwrap_or(false);
 
         Ok(Self {
             conn,
+            has_public_fares,
             rules: OnceLock::new(),
             ride_graph: OnceLock::new(),
         })

@@ -172,6 +172,11 @@ CREATE TABLE price_items (
     seq INTEGER NOT NULL,
     value INTEGER NOT NULL
 );
+CREATE TABLE public_fares (
+    train_index INTEGER PRIMARY KEY,
+    stops INTEGER NOT NULL,
+    fares BLOB NOT NULL
+);
 CREATE INDEX stops_train ON stops(train_index, seq);
 CREATE INDEX stops_station ON stops(station_index);
 CREATE INDEX trains_code ON trains(train);
@@ -440,7 +445,7 @@ def build() -> dict[str, list[tuple]]:
     meta = {
         "data_version": str(DATA_VERSION),
         "data_date": DATA_DATE,
-        "schema_version": "8",
+        "schema_version": "9",
         "generator": "llt fixture",
         "built_at": "2026-12-10T00:00:00Z",
         "station_count": str(len(stations)),

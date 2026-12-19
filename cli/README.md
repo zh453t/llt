@@ -225,7 +225,7 @@ N5    新空调特快  北京西 → 南宁      2495     3  2026-11-25 起
 | `duties` | 交路：`company`（担当）、`formation`（编组）、`chain`、`segments`（`label` / `code` / `current`） |
 | `via` | 经由：`seq`、`station`、`line`（线路名，跨线 `A/B`）、`km`（累计里程）、`is_station`（是否车站）、`station_index`（车站下标，非车站为 `null`） |
 | `dining_cars` | 餐车：`coach` 与生效区间 |
-| `fare` | 全程票价：`hard` / `soft` / `hard_sleepers` / `soft_sleepers`（元字符串）、`source`（普通票价表行号或 `pk` 文件）、`pairs`；算不出票价时为 `null` |
+| `fare` | 全程票价：`hard` / `soft` / `hard_sleepers` / `soft_sleepers`（元字符串）、`source`（普通票价表行号、`pk` 文件或 `official` 12306 公布票价）、`pairs`；算不出票价时为 `null` |
 
 数据缺失（例如用旧版工具建的库）时这三个字段是空数组，其余查询不受影响。
 
@@ -327,6 +327,7 @@ SQLite 里的附加表（Rust 与 Python 两个生成器都会写入）：
 | `tele_aliases` | `sn.dat` S3：站名-电报码别名 |
 | `price_rates` | `PriceQuery.OooO0O0`：普通票价表（单位「角」） |
 | `price_pairs` / `price_items` | `p*` / `pk*` / `rwp` / `dwp`：特殊计价站对与价目（`kind` / `item` / `seq` 保持原始顺序） |
+| `public_fares` | 12306 公布票价（`scripts/data/sync_fares.py` 写入）：`train_index` / `stops` / 压缩的 `fares` BLOB；有值时优先于本地估算 |
 
 `stops` 的 `display_train` / `platform` / `is_turn` 分别来自 `xw.dat` / `plat.dat` / `extra.dat` S4；
 `extra.dat` 的复兴号三色与市域列车按项目决定不落库。
@@ -386,7 +387,7 @@ CSV 与 Python 版的 BOM / 行尾 / 引号规则、列集合相同。
 
 | key | 含义 |
 |---|---|
-| `schema_version` | 表结构版本（当前 8） |
+| `schema_version` | 表结构版本（当前 9） |
 | `generator` | 生成工具，如 `llt 0.3.0` |
 | `data_version` / `data_date` | `ver.txt` 原文 / `2026-12-12` |
 | `built_at` | 本库生成时间（UTC，RFC3339，精确到秒） |
@@ -399,6 +400,8 @@ CSV 与 Python 版的 BOM / 行尾 / 引号规则、列集合相同。
 | `turn_train_count` / `turn_station_count` | 调向车次 / 调向站条数（`extra.dat`） |
 | `turn_unmatched_count` | 调向站里没能对上停站的条数（正常 0） |
 | `price_pair_count` / `price_record_count` | 票价去重站对数 / 记录数 |
+| `public_fare_train_count` / `public_fare_segment_count` | 12306 公布票价覆盖的车次数 / 区间数（脚本写入） |
+| `public_fares_source` / `public_fares_date` / `public_fares_updated_at` | 公布票价来源、查询日期与写入时间（脚本写入） |
 
 ```sql
 PRAGMA user_version;                               -- 20261212
