@@ -5,11 +5,11 @@
 //! ```text
 //! 06:12 → 09:48  3小时36分
 //! 北京南 06:12
-//! │ C2201  1小时12分                          [展开]
+//! │ C2201  1小时12分  ￥123.5 二等 有  [展开]
 //! 天津 07:24
 //! 换乘 36分
 //! 天津 08:00
-//! │ G1234  40分                               [展开]
+//! │ G1234  40分                             [展开]
 //! 唐山 08:40
 //! ```
 //!
@@ -40,16 +40,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use eframe::egui::epaint::MarginF32;
-use eframe::egui::{self, RichText, Ui};
+use eframe::egui::{self, Align, Layout, RichText, Ui};
 use jiff::civil::Date;
 use lltdb::date::RunState;
-use lltdb::fare::yuan;
+use lltdb::fare::{Fare, FareQuery, yuan};
 use lltdb::transfer::{TransferLeg, TransferPlan};
 use lltdb::{Db, OdResult, Stop};
 
 use crate::app::{
-    SortKey, SortState, bold, empty_state, fmt_duration, leg_ticket_summary, link_cell, meta,
-    now_minute, od_display_code, online_lowest_price, sort_chips, ticket_badge,
+    SeatDetail, SortKey, SortState, bold, empty_state, fmt_duration, leg_ticket_summary, link_cell,
+    local_seat_details, meta, now_minute, od_display_code, online_lowest_price,
+    online_seat_details, sort_chips, ticket_badge,
 };
 use crate::fares;
 use crate::online::{Key as OnlineKey, OnlineQueries};
@@ -318,7 +319,7 @@ struct LegKey {
     to_index: i64,
 }
 
-/// 路线视图的界面状态：哪几段展开了、展开的段要画的经停站。
+/// 路线视图的界面状态：哪几段展开了、展开的段要画的票务明细与经停站。
 ///
 /// 会话内有效、不落盘（和列宽、展开的筛选一样）。换查询时不清理：同一个
 /// 「车次 + 上下车站」再出现时还是展开的，看着不跳。
@@ -326,6 +327,8 @@ pub(crate) struct RouteState {
     expanded: BTreeSet<LegKey>,
     /// 展开过的那一段的经停站：点开时查一次库，之后从这里取。
     stop_cache: BTreeMap<LegKey, Vec<Stop>>,
+    /// 展开过的那一段的整份本地票价（含各席别）：点开才查库，之后从这里取。
+    local_fares: BTreeMap<LegKey, Option<Fare>>,
     /// 「出发晚于」窗口：查询日当天的第几分钟（`0..=1439`）。
     ///
     /// 只比钟点，不比绝对时刻：查今天时它默认是现在（过了就过滤），查别的日期时
@@ -356,6 +359,7 @@ impl Default for RouteState {
         Self {
             expanded: BTreeSet::new(),
             stop_cache: BTreeMap::new(),
+            local_fares: BTreeMap::new(),
             after: 0,
             today: false,
             sort: SortState::default(),
@@ -636,10 +640,20 @@ fn sorted<'a>(
     routes
 }
 
+/// 路线列表这一帧的回执：打开车次详情 / 用户在明细里点了「重试」。
+///
+/// 合并成一个结构体把「点了哪个」传回 app（不在逐帧画卡片的层直接改 `OnlineQueries`）。
+#[derive(Default)]
+pub(crate) struct RouteAction {
+    /// 点中的那段路线的车次下标。
+    pub open_train: Option<i64>,
+    /// 用户点了明细里的「重试」：调用方清掉缓存、重新排在线查询。
+    pub retry_online: bool,
+}
+
 /// 路线清单：顶上一行条件，下面一条一条的行程卡片，整块竖向滚动。
 ///
-/// 返回这一段里点开的车次（`train_index`）：卡片上的车次是链接，点它开车次详情；
-/// 「展开 / 收起」是另一回事，只在本页里翻经停站。
+/// 返回这一段里点开的车次与票务明细的回执（见 [`RouteAction`]）。
 pub(crate) fn cards_ui(
     ui: &mut Ui,
     routes: &[Route],
@@ -647,14 +661,14 @@ pub(crate) fn cards_ui(
     db: Option<&Db>,
     online: Option<OnlineView<'_>>,
     header: CardHeader,
-) -> Option<i64> {
+) -> RouteAction {
     match header {
         CardHeader::Full => controls_ui(ui, state, true, false),
         // 触摸屏竖屏：排序在底栏，两行参数折成一行摘要（`fold`）。
         CardHeader::WindowOnly => controls_ui(ui, state, false, true),
         CardHeader::None => {}
     }
-    let mut opened = None;
+    let mut action = RouteAction::default();
     // 先按窗口筛，再删档内被支配的中转，最后才排序：窗口一动，筛的就是新的那一批。
     // 这里传入在线上下文：票价排序排的必须是卡上显示的那个数。
     let listed = listed(routes, state, online);
@@ -664,7 +678,7 @@ pub(crate) fn cards_ui(
             "路线",
             "这个时间之后没有当天开行的车了，把「出发晚于」调早一点看看。",
         );
-        return opened;
+        return action;
     }
     // 按票价排时会多要几张卡的实时价（`ONLINE_CARDS_FARE`），价格陆续到达、顺序跟着调；
     // 把「已经全是实时价」的数摆出来，那次重排才有解释。
@@ -698,10 +712,10 @@ pub(crate) fn cards_ui(
                     ui.separator();
                     ui.add_space(theme::GAP_S);
                 }
-                card_ui(ui, route, state, db, online, &mut opened);
+                card_ui(ui, route, state, db, online, &mut action);
             }
         });
-    opened
+    action
 }
 
 /// 时 / 分两个 `DragValue`：拖动改数，点一下（或双击）直接敲数字。
@@ -858,7 +872,7 @@ fn card_ui(
     state: &mut RouteState,
     db: Option<&Db>,
     online: Option<OnlineView<'_>>,
-    opened: &mut Option<i64>,
+    action: &mut RouteAction,
 ) {
     let (Some(first), Some(last)) = (route.legs.first(), route.legs.last()) else {
         return;
@@ -915,7 +929,7 @@ fn card_ui(
             ui.add_space(theme::GAP_XS);
         }
         station_ui(ui, &leg.from_station, &leg.depart, leg.depart_min, base);
-        leg_ui(ui, leg, card, state, db, online, opened);
+        leg_ui(ui, leg, card, state, db, online, action);
         station_ui(ui, &leg.to_station, &leg.arrive, leg.arrive_min, base);
     }
 }
@@ -935,13 +949,15 @@ fn day_offset(minute: i64, base: i64) -> Option<i64> {
 
 /// 一段票价的角注：这是本地参考价，别当成 12306 实价。
 const FARE_LEG_TIP: &str = "本地参考价：区间票价表里的最低席别，不含在线实时价";
-/// 同一处，在线查询打开且拿到了实时价。
-const FARE_ONLINE_LEG_TIP: &str = "12306 实时价（最低席别）";
+/// 同一处，在线查询拿到实时价时的悬停。
+const FARE_ONLINE_LEG_TIP: &str = "12306 实时价（最低可订席别）";
+/// 12306 板子回了却没这趟车：参考价划掉，悬停说明别当票价。
+const FARE_STRUCK_LEG_TIP: &str = "12306 未返回这趟车的票价与余票；划线的是本地参考价";
 /// 抬头的合计：在线查询打开时按实时价加。
 const FARE_ONLINE_TOTAL_TIP: &str = "12306 实时价；各段分别计价，和同里程直达票不同价";
 /// 合计里还有没查到实时价的段（那几段用的是本地参考价）。
 const FARE_MIXED_TOTAL_TIP: &str = "这张卡里有的段还没查到 12306 实时价，合计用本地参考价补齐；\
-各段那个价后面是不是「查余票」就看得出来";
+各段那个价后面标着 (估) 的就是还没查到的";
 /// 合计里混了本地参考价时那个小标记：半角括号，和跨天的 `(+1)` 同一形式。
 const FARE_MIXED_MARK: &str = "(估)";
 /// 合计用的是盘上缓存（上次查到的真价）时那个小标记。
@@ -958,17 +974,26 @@ const FARE_FILL_TIP: &str = "按票价排时会给本地价最低的几张中转
 const FARE_TOTAL_TIP: &str = "各段分别计价的合计；中转不在通票里，和同里程直达票不同价";
 
 /// 一段的在线数据。
+///
+/// 除了票价与余票摘要，还带「行在不在 / 是旧是新鲜 / 站对是否还在查」，
+/// 折叠态划线判断与展开后的票务明细共用这一份口径，状态不会两处对不上。
 #[derive(Clone, Default)]
 struct LegOnline {
-    /// 最低价（角）。
+    /// 最低价（角），有票席别里最便宜的。
     price: Option<i64>,
-    /// 余票徽标文案（`二等 有`）；没数据时 `None`，卡片自己画「查余票」。
+    /// 余票徽标文案（`二等 有`）；没数据时 `None`。
     badge: Option<String>,
     /// 这一段用的是盘上的旧价时，上次查到的时间（unix 秒）。
     stale_at: Option<i64>,
+    /// 这一轮 12306 的板子里有这趟车（可能缺价或缺余票）。
+    has_row: bool,
+    /// 这一段站对还在等 12306 回话。
+    pending: bool,
+    /// 这一轮这个站对已经拿回过一板（有板却没这趟车 = 未返回）。
+    returned: bool,
 }
 
-/// 一段的在线数据：价、余票徽标、以及「是不是盘上的旧价」。
+/// 一段的在线数据：价、余票徽标、以及「是不是盘上的旧价 / 还在查」。
 ///
 /// 余票文案与结果表「余票」列同一套口径（`leg_ticket_summary` + `ticket_badge`），
 /// 多段不在这里合并——每段各自显示，缺哪段一眼看得出来。
@@ -987,12 +1012,66 @@ fn leg_online(view: Option<OnlineView<'_>>, leg: &Leg) -> LegOnline {
         stale_at: view
             .queries
             .stale_at(date, &leg.from_station, &leg.to_station),
+        has_row: row.is_some(),
+        pending: view
+            .queries
+            .pending(date, &leg.from_station, &leg.to_station),
+        returned: view
+            .queries
+            .rows_for(date, &leg.from_station, &leg.to_station)
+            .is_some(),
+    }
+}
+
+impl LegOnline {
+    /// 12306 已经回过一板、里面却没有这趟车：折叠态把价格划线（类似 `<s>`），
+    /// 不再挂「12306 未返回」小字；还在查的时候不划线，免得一开查询先闪一下。
+    fn price_struck(&self, online_on: bool) -> bool {
+        online_on && !self.has_row && self.returned && !self.pending
+    }
+}
+
+/// 一段在折叠态显示的票价文案：在线价优先，缺了退回本地参考价（与原来一致）。
+///
+/// 不拼 `(估)` / `(旧)` / 状态后缀：未返回用划线表达，其余交给展开明细和抬头合计。
+fn leg_fare_text(leg: &Leg, step: &LegOnline, online_on: bool) -> String {
+    let online_price = if online_on { step.price } else { None };
+    match online_price.or(leg.fare) {
+        Some(value) => format!("￥{}", yuan(value)),
+        None => "—".to_owned(),
+    }
+}
+
+/// 折叠态的小字票价：灰字、等宽、与历时同字号，和原来一样紧跟在历时后面。
+///
+/// 不是按钮；展开由旁边的「展开」按钮负责（点开自动查这一段）。
+fn leg_fare_ui(ui: &mut Ui, leg: &Leg, step: &LegOnline, online_on: bool) {
+    let struck = step.price_struck(online_on);
+    let text = RichText::new(leg_fare_text(leg, step, online_on))
+        .monospace()
+        .size(theme::FONT_META)
+        .weak();
+    let text = if struck { text.strikethrough() } else { text };
+    let tip = if struck {
+        FARE_STRUCK_LEG_TIP
+    } else if online_on && step.price.is_some() {
+        FARE_ONLINE_LEG_TIP
+    } else {
+        FARE_LEG_TIP
+    };
+    ui.label(text).on_hover_text(tip);
+}
+
+/// 折叠态的余票摘要（有票 / 无票）：按原来的弱化小字显示，没有就不画。
+fn leg_badge_ui(ui: &mut Ui, step: &LegOnline) {
+    if let Some(text) = &step.badge {
+        ui.label(meta(text).weak());
     }
 }
 
 /// 票价：`￥123.5`；没有价就 `—`（和结果表的票价列一个写法）。
 ///
-/// 等宽、与历时同字号同权重：数字对得齐，又不抢时刻。
+/// 等宽、与历时同字号同权重：数字对得齐，又不抢时刻。合计抬头用它。
 fn fare_ui(ui: &mut Ui, fare: Option<i64>, tip: &str) {
     let text = match fare {
         Some(value) => format!("￥{}", yuan(value)),
@@ -1021,8 +1100,33 @@ fn station_ui(ui: &mut Ui, station: &str, time: &str, minute: i64, base: i64) {
     });
 }
 
-/// 段内那一块：左侧一条竖线 + 车次 + 段历时 + 「展开」。
+/// 车次号链接：点开就是这一趟车的详情（和结果表点行同一个落点）。
+fn leg_train_link(ui: &mut Ui, leg: &Leg, action: &mut RouteAction) {
+    // `link_cell` 借「下一个自动 id」放宽命中区，得单独起一层 `ui` 用它——
+    // 否则它会跟紧跟着的「段历时」抢同一个 id。
+    ui.scope(|ui| {
+        if link_cell(
+            ui,
+            bold(&leg.train),
+            format!("打开 {} 的车次详情", leg.train),
+        ) {
+            action.open_train = Some(leg.train_index);
+        }
+    });
+}
+
+/// 「展开 / 收起」：只管当前这一段的票务明细与经停站，展开时把卡排进在线查询。
+fn expand_button(ui: &mut Ui, open: bool) -> bool {
+    let text = if open { "收起" } else { "展开" };
+    ui.add(egui::Button::new(meta(text))).clicked()
+}
+
+/// 段内那一块：左侧一条竖线 + 车次 + 段历时 + 灰字票价/余票 + 「展开」。
 ///
+/// 手机上也一行：车次、历时、灰字票价/余票、「展开」都在一条 `horizontal_wrapped` 里
+/// （窄屏 `item_spacing.x` 收紧到 `GAP_XS`），不再拆两行占竖向空间。只有极窄（可用宽
+/// < 285 点，如 320 点屏）才退回上一版的两行：第一行车次/历时/展开，第二行票价/余票，
+/// 免得只有「展开」单独掉到下一行。
 /// HTML 里是 `border-left: 5px solid gray` 加内边距；egui 的 `Frame` 只画整圈边框，
 /// 所以底色用 `faint_bg_color`，竖线画完内容后按矩形补一条。
 fn leg_ui(
@@ -1032,7 +1136,7 @@ fn leg_ui(
     state: &mut RouteState,
     db: Option<&Db>,
     online: Option<OnlineView<'_>>,
-    opened: &mut Option<i64>,
+    action: &mut RouteAction,
 ) {
     let key = leg.key();
     let open = state.expanded.contains(&key);
@@ -1043,60 +1147,52 @@ fn leg_ui(
     let built = frame.show(ui, |ui| {
         // 块要铺满整行：竖线跟着这一块到底，几条路线叠起来才对得齐。
         ui.set_min_width(ui.available_width());
-        ui.horizontal(|ui| {
-            // 车次是链接：点开就是这一趟车的详情（和结果表点行同一个落点）。
-            // `link_cell` 借「下一个自动 id」放宽命中区，得单独起一层 `ui` 用它——
-            // 否则它会跟紧跟着的「段历时」抢同一个 id（表格里一个格子一个 ui，没这问题）。
-            ui.scope(|ui| {
-                if link_cell(
-                    ui,
-                    bold(&leg.train),
-                    format!("打开 {} 的车次详情", leg.train),
-                ) {
-                    *opened = Some(leg.train_index);
-                }
+        let step = leg_online(online, leg);
+        let online_on = online.is_some();
+        let width = ui.available_width();
+        let cramped = width < 285.0;
+        let compact = width < 400.0;
+        let mut expand_clicked = false;
+        if cramped {
+            ui.horizontal(|ui| {
+                leg_train_link(ui, leg, action);
+                ui.label(meta(fmt_duration(leg.duration_min)).weak());
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    expand_clicked = expand_button(ui, open);
+                });
             });
-            ui.label(meta(fmt_duration(leg.duration_min)).weak());
-            let step = leg_online(online, leg);
-            fare_ui(
-                ui,
-                step.price.or(leg.fare),
-                if step.price.is_some() {
-                    FARE_ONLINE_LEG_TIP
-                } else {
-                    FARE_LEG_TIP
-                },
-            );
-            match step.badge {
-                // 余票紧跟这一段的价：挑走法时「这一趟还有没有票」和时刻一样是硬信息。
-                Some(text) => {
-                    ui.label(meta(text).weak());
-                }
-                // 在线开着但这段还没查到：点一下把这张卡排进查询队列。
-                // 盘上还有旧价的那几段不画这颗按钮：价已经显示了，余票等刷新回来。
-                None if online.is_some() && step.stale_at.is_none() => {
-                    if ui
-                        .add(egui::Button::new(meta("查余票").weak()).frame(false))
-                        .on_hover_text("查这一段 12306 的实时票价与余票")
-                        .clicked()
-                        && let Some(key) = card
-                    {
-                        state.online_wanted.insert(key);
-                    }
-                }
-                None => {}
-            }
-            // 按钮紧跟车次信息，不靠右边：一行的重点就是「这趟车、多久、能不能看停站」。
-            let text = if open { "收起" } else { "展开" };
-            if ui.add(egui::Button::new(meta(text))).clicked() {
-                if open {
-                    state.expanded.remove(&key);
-                } else {
-                    state.expanded.insert(key.clone());
+            ui.add_space(theme::GAP_XS);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::GAP_S;
+                leg_fare_ui(ui, leg, &step, online_on);
+                leg_badge_ui(ui, &step);
+            });
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x =
+                    if compact { theme::GAP_XS } else { theme::GAP_S };
+                leg_train_link(ui, leg, action);
+                ui.label(meta(fmt_duration(leg.duration_min)).weak());
+                leg_fare_ui(ui, leg, &step, online_on);
+                leg_badge_ui(ui, &step);
+                // 按钮紧跟车次信息，不靠右边：一行的重点就是「这趟车、多久、能不能看停站」。
+                expand_clicked = expand_button(ui, open);
+            });
+        }
+        if expand_clicked {
+            if open {
+                state.expanded.remove(&key);
+            } else {
+                state.expanded.insert(key.clone());
+                // 展开就代表想看这段的票务明细：把这张卡排进在线查询队列，
+                // 不再靠一颗独立的「查余票」按钮。
+                if let Some(card) = card {
+                    state.online_wanted.insert(card);
                 }
             }
-        });
+        }
         if open {
+            leg_detail_ui(ui, leg, state, db, online, action);
             stops_ui(ui, leg, state, db);
         }
     });
@@ -1106,6 +1202,150 @@ fn leg_ui(
         0.0,
         ui.visuals().weak_text_color(),
     );
+}
+
+/// 展开后的票务明细：在经停站站名上方列出各席别票价与余票。
+fn leg_detail_ui(
+    ui: &mut Ui,
+    leg: &Leg,
+    state: &mut RouteState,
+    db: Option<&Db>,
+    online: Option<OnlineView<'_>>,
+    action: &mut RouteAction,
+) {
+    ui.add_space(theme::GAP_S);
+    match online {
+        Some(view) => online_detail_ui(ui, leg, view, action),
+        None => local_detail_ui(ui, leg, state, db),
+    }
+}
+
+/// 在线明细：有数据就按席别列 `席别 ￥价 余票`；没数据写清是查询中 / 失败可重试 / 未返回。
+fn online_detail_ui(ui: &mut Ui, leg: &Leg, view: OnlineView<'_>, action: &mut RouteAction) {
+    let date = leg_date(view.date, leg);
+    let row = view
+        .queries
+        .leg_row(date, &leg.from_station, &leg.to_station, &leg.train);
+    let stale_at = view
+        .queries
+        .stale_at(date, &leg.from_station, &leg.to_station);
+    let pending = view
+        .queries
+        .pending(date, &leg.from_station, &leg.to_station);
+    let returned = view
+        .queries
+        .rows_for(date, &leg.from_station, &leg.to_station)
+        .is_some();
+    if let Some(row) = row {
+        let details = online_seat_details(row, &leg.train, leg.seat_mask);
+        if details.is_empty() {
+            ui.label(meta("12306 没有返回这趟车各席别的票价与余票").weak());
+            return;
+        }
+        seat_details_ui(ui, &details);
+        if let Some(at) = stale_at {
+            ui.add_space(theme::GAP_XS);
+            let note = if pending {
+                format!(
+                    "{} 查询的旧价，余票未缓存，正在刷新…",
+                    fares::stale_label(at)
+                )
+            } else {
+                format!("{} 查询的旧价，盘上缓存不含余票", fares::stale_label(at))
+            };
+            ui.label(meta(note).weak());
+        }
+        return;
+    }
+    if pending {
+        detail_loading_ui(ui, "正在查询 12306 票价与余票…");
+    } else if returned {
+        ui.label(meta("12306 没有返回这趟车的票价与余票").weak());
+    } else if view.queries.has_error() {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(meta("没查到 12306 票价与余票").weak());
+            if ui.add(egui::Button::new(meta("重试"))).clicked() {
+                action.retry_online = true;
+            }
+        });
+    } else {
+        // 刚展开、刚排进队列：下一帧 pending 就会为真，这里先按查询中画。
+        detail_loading_ui(ui, "正在查询 12306 票价与余票…");
+    }
+}
+
+/// 查询中的一行：小转圈 + 说明。
+fn detail_loading_ui(ui: &mut Ui, text: &str) {
+    ui.horizontal(|ui| {
+        ui.add(egui::Spinner::new().size(theme::FONT_META));
+        ui.label(meta(text).weak());
+    });
+}
+
+/// 本地明细：离线时列出本地票价表的各席别参考价，并说明不是实时价。
+fn local_detail_ui(ui: &mut Ui, leg: &Leg, state: &mut RouteState, db: Option<&Db>) {
+    let key = leg.key();
+    if !state.local_fares.contains_key(&key)
+        && let Some(db) = db
+    {
+        let fare = db
+            .fare(FareQuery {
+                train_index: leg.train_index,
+                from_station: leg.from_index,
+                to_station: leg.to_index,
+            })
+            .ok()
+            .flatten();
+        state.local_fares.insert(key.clone(), fare);
+    }
+    let details = state
+        .local_fares
+        .get(&key)
+        .and_then(|fare| fare.as_ref())
+        .map(|fare| local_seat_details(fare, &leg.train, leg.seat_mask))
+        .unwrap_or_default();
+    if details.is_empty() {
+        ui.label(
+            meta("本地票价表里没有这趟车的分席别参考价；打开「在线查询」可看 12306 票价与余票")
+                .weak(),
+        );
+        return;
+    }
+    seat_details_ui(ui, &details);
+    ui.add_space(theme::GAP_XS);
+    ui.label(meta("本地票价表估算，仅供参考；打开「在线查询」可看 12306 实时票价与余票").weak());
+}
+
+/// 把各席别画成竖排小表：每席一行 `席名  ￥价  余票`，行内放不下就自动折行。
+///
+/// 不用横向 chip 组：手机窄到 320 点时一颗颗 chip 会抵着灰块边缘甚至横向撑出，
+/// 连带下面经停站一块溢出。一行一个席别、各自 `horizontal_wrapped` 就不会撑宽卡片。
+fn seat_details_ui(ui: &mut Ui, details: &[SeatDetail]) {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = theme::GAP_XS;
+        for detail in details {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::GAP_S;
+                ui.add(
+                    egui::Label::new(RichText::new(&detail.label).size(theme::FONT_BODY))
+                        .wrap_mode(egui::TextWrapMode::Extend),
+                );
+                let price = match &detail.price {
+                    Some(price) => theme::mono(price),
+                    None => theme::mono("—").weak(),
+                };
+                ui.add(egui::Label::new(price).wrap_mode(egui::TextWrapMode::Extend));
+                if let Some(ticket) = &detail.ticket {
+                    let weak = ticket == "无票" || ticket == "—";
+                    let text = meta(ticket);
+                    ui.add(
+                        egui::Label::new(if weak { text.weak() } else { text })
+                            .wrap_mode(egui::TextWrapMode::Extend),
+                    );
+                }
+            });
+        }
+    });
 }
 
 /// 展开后的经停站：这一段上车站与下车站之间的那几站，只列站名。
@@ -1127,12 +1367,13 @@ fn stops_ui(ui: &mut Ui, leg: &Leg, state: &mut RouteState, db: Option<&Db>) {
         ui.label(meta("这一段中间没有经停站").weak());
         return;
     }
-    // 只列站名：到发时刻这一段自己的上下车行里已经写了，这里回答的是「中间还停哪几站」。
+    // 经停 + 站名：到发时刻这一段自己的上下车行里已经写了，这里回答的是「中间还停哪几站」。
     // 一行铺开、放不下自动换行，比一格一格的表格省纵向空间，也不会因为多出两列时刻
-    // 让人误以为这是一张数据表。站名用 [`theme::FONT_BODY`]，比原来的小字大一号：
-    // 它现在就是这里唯一的内容。
+    // 让人误以为这是一张数据表。站名用 [`theme::FONT_BODY`]，前面一颗弱化的「经停」
+    // 把票务明细和站名分开。
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+        ui.label(meta("经停").weak());
         for (index, stop) in stops.iter().enumerate() {
             if index > 0 {
                 ui.label(
@@ -1632,7 +1873,7 @@ mod tests {
             },
             move |ui, state| {
                 if let Some(id) =
-                    cards_ui(ui, &routes, &mut state.route, None, None, CardHeader::None)
+                    cards_ui(ui, &routes, &mut state.route, None, None, CardHeader::None).open_train
                 {
                     state.opened = Some(id);
                 }
@@ -1733,6 +1974,230 @@ mod tests {
             fare: crate::online::OnlineFare::from_ticket(&ticket),
             ticket,
         }
+    }
+
+    /// 展开明细用的一行：二等 / 一等都有价有余票。
+    fn detailed_online_row(code: &str) -> crate::online::OnlineRow {
+        use lltnet::seat::SeatClass;
+        let mut ticket = lltnet::ticket::OnlineTicket {
+            code: code.to_owned(),
+            ..Default::default()
+        };
+        ticket.prices.insert(SeatClass::Ze, 5980);
+        ticket.prices.insert(SeatClass::Zy, 10050);
+        ticket.counts.insert(SeatClass::Ze, "有".to_owned());
+        ticket.counts.insert(SeatClass::Zy, "12".to_owned());
+        crate::online::OnlineRow {
+            fare: crate::online::OnlineFare::from_ticket(&ticket),
+            ticket,
+        }
+    }
+
+    /// 折叠态票价仍是原来的灰字小字，不拼状态后缀；
+    /// 12306 未返回时按 HTML `<s>` 划线。
+    #[test]
+    fn leg_fare_text_is_plain_and_struck_when_train_missing() {
+        let mut leg = timed_leg(1, 10, 20, 360, 450);
+        leg.fare = Some(1235);
+        let blank = LegOnline::default();
+        assert_eq!(leg_fare_text(&leg, &blank, false), "￥123.5");
+        assert_eq!(
+            leg_fare_text(&leg, &blank, true),
+            "￥123.5",
+            "在线开着但还没结果：仍显示参考价，不挂后缀"
+        );
+        assert!(!blank.price_struck(false));
+        assert!(!blank.price_struck(true), "还没确认未返回时不划线");
+
+        let pending = LegOnline {
+            pending: true,
+            returned: true,
+            ..LegOnline::default()
+        };
+        assert!(!pending.price_struck(true), "正在刷新时不划线");
+
+        let missing = LegOnline {
+            returned: true,
+            ..LegOnline::default()
+        };
+        assert!(missing.price_struck(true));
+        assert!(!missing.price_struck(false), "离线没有 12306 这回事");
+        assert_eq!(leg_fare_text(&leg, &missing, true), "￥123.5");
+
+        let ready = LegOnline {
+            price: Some(5980),
+            badge: Some("二等 有".to_owned()),
+            has_row: true,
+            ..LegOnline::default()
+        };
+        assert_eq!(leg_fare_text(&leg, &ready, true), "￥598");
+        assert!(!ready.price_struck(true));
+
+        // 在线行没给价：退回本地参考价，同样不挂「查余票」之类的后缀。
+        let no_price = LegOnline {
+            badge: Some("二等 有".to_owned()),
+            has_row: true,
+            ..LegOnline::default()
+        };
+        assert_eq!(leg_fare_text(&leg, &no_price, true), "￥123.5");
+        assert!(!no_price.price_struck(true));
+
+        leg.fare = None;
+        assert_eq!(leg_fare_text(&leg, &blank, true), "—");
+    }
+
+    /// 点「展开」展开这一段：上方按席别列票价与余票，并把这张卡排进在线查询；
+    /// 折叠态不再有一颗「查余票」按钮，也没有未返回等状态小字。
+    #[test]
+    fn expanding_leg_shows_seat_prices_above_stops() {
+        use egui_kittest::kittest::Queryable;
+        let date = test_date();
+        let route = Route {
+            legs: vec![timed_leg(1, 10, 20, 480, 540)],
+        };
+        let mut queries = OnlineQueries::default();
+        queries.seed_for_test(date, "站10", "站20", vec![detailed_online_row("G1")]);
+        let view = OnlineView {
+            queries: &queries,
+            date,
+        };
+        let mut harness = ui_harness(
+            egui::Vec2::new(520.0, 420.0),
+            RouteState::default(),
+            |ui, state| {
+                cards_ui(
+                    ui,
+                    std::slice::from_ref(&route),
+                    state,
+                    None,
+                    Some(view),
+                    CardHeader::None,
+                );
+            },
+        );
+        assert!(
+            harness.query_by_label("查余票").is_none(),
+            "折叠态不应再单独画「查余票」"
+        );
+        harness.get_by_label("展开").click();
+        harness.run();
+
+        let card = route.card_key().unwrap();
+        assert!(
+            harness.state().online_wanted.contains(&card),
+            "点展开要把这张卡排进在线查询"
+        );
+        assert!(
+            harness.state().expanded.contains(&route.legs[0].key()),
+            "点展开就是展开这一段"
+        );
+        for text in ["二等座", "有票", "一等座", "￥1005", "12 张"] {
+            assert!(
+                harness.query_by_label(text).is_some(),
+                "展开明细里应有「{text}」"
+            );
+        }
+        assert!(
+            harness.query_by_label("这一段中间没有经停站").is_some(),
+            "经停站在明细下方仍要画"
+        );
+    }
+
+    /// 窄屏（手机）：摘要不丢，点展开能看明细。
+    #[test]
+    fn narrow_card_keeps_summary_visible_and_expands() {
+        use egui_kittest::kittest::Queryable;
+        let date = test_date();
+        let mut leg = timed_leg(1, 10, 20, 480, 540);
+        leg.fare = Some(70);
+        let route = Route { legs: vec![leg] };
+        let queries = OnlineQueries::default();
+        let view = OnlineView {
+            queries: &queries,
+            date,
+        };
+        let mut harness = ui_harness(
+            egui::Vec2::new(280.0, 360.0),
+            RouteState::default(),
+            |ui, state| {
+                cards_ui(
+                    ui,
+                    std::slice::from_ref(&route),
+                    state,
+                    None,
+                    Some(view),
+                    CardHeader::None,
+                );
+            },
+        );
+        assert!(
+            harness.query_all_by_label("￥7").count() >= 2,
+            "折叠态票价仍是原来的灰字小字（抬头合计 + 段票价）"
+        );
+        harness.get_by_label("展开").click();
+        // 展开后正在查询的转圈会持续请求重绘，跑几帧看不要求它停下。
+        harness.run_steps(3);
+
+        let card = route.card_key().unwrap();
+        assert!(harness.state().online_wanted.contains(&card));
+        assert!(
+            harness
+                .query_by_label("正在查询 12306 票价与余票…")
+                .is_some(),
+            "刚点开、还没数据时应有查询中状态"
+        );
+    }
+
+    /// 查询失败时，展开明细里就地给「重试」；点它把重试回执交回 app。
+    #[test]
+    fn failed_query_offers_retry_in_expanded_details() {
+        use egui_kittest::kittest::Queryable;
+        struct RetryState {
+            route: RouteState,
+            retried: bool,
+        }
+        let date = test_date();
+        let route = Route {
+            legs: vec![timed_leg(1, 10, 20, 480, 540)],
+        };
+        let queries = {
+            let mut queries = OnlineQueries::default();
+            queries.seed_error_for_test("网络错误");
+            queries
+        };
+        let view = OnlineView {
+            queries: &queries,
+            date,
+        };
+        let mut harness = ui_harness(
+            egui::Vec2::new(520.0, 380.0),
+            RetryState {
+                route: RouteState::default(),
+                retried: false,
+            },
+            |ui, state| {
+                let action = cards_ui(
+                    ui,
+                    std::slice::from_ref(&route),
+                    &mut state.route,
+                    None,
+                    Some(view),
+                    CardHeader::None,
+                );
+                if action.retry_online {
+                    state.retried = true;
+                }
+            },
+        );
+        harness.get_by_label("展开").click();
+        harness.run();
+        assert!(
+            harness.query_by_label("没查到 12306 票价与余票").is_some(),
+            "失败时应说明没查到，并给重试"
+        );
+        harness.get_by_label("重试").click();
+        harness.run();
+        assert!(harness.state().retried, "点重试要把回执交回 app");
     }
 
     /// 「票价」排序排的就是卡片抬头那个数：在线开着时实时价优先，

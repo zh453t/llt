@@ -44,7 +44,8 @@ pub enum OdColumn {
     To,
     Arrive,
     Duration,
-    /// 最低票价（硬座 / 软座里取便宜的）；在线查询关着时用本地票价表估算。
+    /// 最低票价：离线是本地票价表估算（硬座 / 软座取低，标 `(估)`）；在线是
+    /// 有票席别里最便宜那档的实时价，与「余票」列同席别（盘上旧价标 `(旧)`）。
     Fare,
     /// 硬座（动车组的二等座看悬停里的「两价」记录）。
     FareHard,
@@ -245,13 +246,14 @@ impl OdColumn {
                 em(FONT_BODY, 6.4),
                 0,
             ),
-            // 「￥476.5」3.5 em（52.5 点）：`￥` 不在 Hack / Ubuntu 里，落 CJK 字体 = 1 em。
+            // 「二等 ￥476.5」≈ 6.6 em（92.6 点）；四位数价格 + `(旧)` ≈ 8.2 em。
+            // 自然宽 8.3 em，窄了省略号收尾（悬停里仍是完整明细）。
             Self::Fare => spec(
                 self,
                 "票价",
                 true,
-                em(FONT_MONO, 5.15),
-                em(FONT_MONO, 4.58),
+                em(FONT_MONO, 8.3),
+                em(FONT_MONO, 6.8),
                 0,
             ),
             Self::FareHard => spec(
@@ -1069,7 +1071,7 @@ mod tests {
         case!("站站", OdColumn::To, bodyw("乌鲁木齐南"));
         case!("站站", OdColumn::Arrive, time("23:58") + gap + meta("+2"));
         case!("站站", OdColumn::Duration, bodyw("1天10小时05分"));
-        case!("站站", OdColumn::Fare, time("￥476.5"));
+        case!("站站", OdColumn::Fare, time("二等 ￥476.5"));
         case!("站站", OdColumn::FareHard, time("￥1234.5"));
         case!("站站", OdColumn::FareSoft, time("￥1234.5"));
         case!("站站", OdColumn::FareHardSleeper, time("304.5/315.5/325.5"));
@@ -1126,5 +1128,14 @@ mod tests {
                 "{table}「{head}」列宽 {width:.1} 点，内容要 {total:.1} 点（em 系数该调了）"
             );
         }
+
+        // 盘上旧价会带 `(旧)`：四位数价格 + 标记也要装得下，别在常见长价上省略号。
+        let stale = time("一等 ￥1005(旧)");
+        let fare = OdColumn::Fare.spec().width;
+        let total = stale + 2.0 * CELL_PAD_X;
+        assert!(
+            fare + 0.5 >= total,
+            "票价列宽 {fare:.1} 点，四位数旧价要 {total:.1} 点"
+        );
     }
 }

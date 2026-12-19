@@ -624,6 +624,13 @@ impl OnlineQueries {
         matches!(&entry.result, Ok(TrainStatus::NotRunning))
     }
 
+    /// 这个站对现在是否还在等 12306 回话（已排队 / 请求中）。
+    ///
+    /// 界面用它区分「正在查（…）」和「没查到（—）」；同城站按代表站归一。
+    pub fn pending(&self, date: Date, from: &str, to: &str) -> bool {
+        self.requested.contains(&self.key(date, from, to))
+    }
+
     /// 站名 → 同城代表站；没有配置时原样返回。
     fn alias<'a>(&'a self, name: &'a str) -> &'a str {
         self.aliases.get(name).map(String::as_str).unwrap_or(name)
@@ -663,14 +670,14 @@ impl OnlineQueries {
         self.stale.get(&key).map(|pair| pair.fetched_at)
     }
 
-    /// 展示用的行：新鲜的 → 查到过但过期了 → 盘上的旧数据。
-    ///
-    /// 远端数据不会因为过期就变得可疑，所以过期的那份继续用；只有这一轮都没查过时才
-    /// 退到盘上（标 `(旧)`）。
+    /// 展示用的行：本轮内存里的成功结果（过期了也继续用）→ 盘上的旧数据；
+    /// 本轮已经查过但失败了就不退回旧数据（与 [`OnlineQueries::stale_at`] 同口径，
+    /// 别让旧价冒充「这一天有票」）。
     fn rows_for_display(&self, key: &Key) -> Option<&HashMap<String, OnlineRow>> {
-        self.entry_rows(key)
-            .or_else(|| self.entries.get(key)?.data.as_ref().ok())
-            .or_else(|| self.stale.get(key).map(|pair| &pair.rows))
+        match self.entries.get(key) {
+            Some(entry) => entry.data.as_ref().ok(),
+            None => self.stale.get(key).map(|pair| &pair.rows),
+        }
     }
 
     fn key(&self, date: Date, from: &str, to: &str) -> Key {
@@ -713,6 +720,12 @@ impl OnlineQueries {
                 data: Ok(rows),
             },
         );
+    }
+
+    /// 测试用：假装上一轮查询失败了，界面应给出「重试」。
+    #[cfg(test)]
+    pub(crate) fn seed_error_for_test(&mut self, message: &str) {
+        self.last_error = Some(Failure::local(message.to_owned()));
     }
 
     /// 测试用：把内存里查到的站对挪进「盘上」那一层，假装这一轮还没查过它。
@@ -1354,6 +1367,10 @@ mod tests {
             },
         );
         assert!(fresh.stale_at(date, "北京南", "上海虹桥").is_none());
+        assert!(
+            fresh.leg_row(date, "北京南", "上海虹桥", "G1").is_none(),
+            "这一轮查失败不能继续拿旧价冒充"
+        );
         let _ = std::fs::remove_file(&path);
     }
 

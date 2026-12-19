@@ -39,7 +39,7 @@
 - **`LltApp`（`app.rs`）**：当前标签页 `tab`、`dates`、三种查询词/模糊开关、结果与选中、筛选、排序、
   光标、列工作副本、详情与附加信息、在线会话、路线会话、弹窗/折叠态、错误/提示、`persisted` 快照。
   会话态不落盘；需跨启动的字段才在 `config::Settings`。
-- **`RouteState`（`route.rs`）**：路线自己的展开段与停站缓存、`after` 出发窗口、`today`、`sort`、
+- **`RouteState`（`route.rs`）**：路线自己的展开段与停站 / 本地票价缓存、`after` 出发窗口、`today`、`sort`、
   `online_wanted`、`max_wait_hours` / `params_dirty`、`params_open`。
 - **`OnlineQueries`（`online.rs`）**：查询身份 `QueryId`、站对结果缓存、飞行中任务与 worker 通道、
   盘上旧价 `stale`、落盘 dirty/节流。

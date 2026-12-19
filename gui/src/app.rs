@@ -3051,14 +3051,18 @@ impl LltApp {
         } else {
             route::CardHeader::Full
         };
-        if let Some(index) = route::cards_ui(
+        let action = route::cards_ui(
             ui,
             &routes,
             &mut self.route_state,
             self.db.as_ref(),
             online_view,
             header,
-        ) {
+        );
+        if action.retry_online {
+            self.online.retry();
+        }
+        if let Some(index) = action.open_train {
             self.select_train(index);
         }
     }
@@ -3364,20 +3368,32 @@ impl LltApp {
             self.table_cursor.row = Some(index);
         }
         // 在线行按最终排序取；本地车次与在线补录车次共用同一份查询结果。
-        let online_rows: Vec<Option<&OnlineRow>> = if self.online_enabled {
-            rows.iter().map(|hit| self.online.row(date, hit)).collect()
-        } else {
-            Vec::new()
-        };
-        let stale_at = self
-            .online_enabled
-            .then(|| {
-                rows.first().and_then(|hit| {
-                    self.online
-                        .stale_at(date, &hit.from_station, &hit.to_station)
+        // 盘上旧价按每一行自己的站对取：同城查询里不同行可能落在不同的站对上。
+        let online_rows: Vec<OdOnline> = if self.online_enabled {
+            rows.iter()
+                .map(|hit| {
+                    let row = self.online.row(date, hit);
+                    OdOnline {
+                        enabled: true,
+                        row,
+                        stale_at: row.and(self.online.stale_at(
+                            date,
+                            &hit.from_station,
+                            &hit.to_station,
+                        )),
+                        pending: self
+                            .online
+                            .pending(date, &hit.from_station, &hit.to_station),
+                        returned: self
+                            .online
+                            .rows_for(date, &hit.from_station, &hit.to_station)
+                            .is_some(),
+                    }
                 })
-            })
-            .flatten();
+                .collect()
+        } else {
+            vec![OdOnline::off(); rows.len()]
+        };
         let clicked = Self::od_rows_table(
             ui,
             &rows,
@@ -3388,8 +3404,6 @@ impl LltApp {
             &mut self.fare_cache,
             &online_rows,
             self.online_enabled,
-            // 盘上旧价是整张表共用的（同一个起终站 + 日期）：取一个值就够了。
-            stale_at,
             "od_results",
             self.od_columns.as_deref(),
         );
@@ -3454,9 +3468,8 @@ impl LltApp {
         through_modal: bool,
         db: Option<&Db>,
         fares: &mut FareCache,
-        online_rows: &[Option<&OnlineRow>],
+        online_rows: &[OdOnline<'_>],
         online_enabled: bool,
-        stale_at: Option<i64>,
         salt: &str,
         custom: Option<&[columns::OdColumn]>,
     ) -> Option<i64> {
@@ -3494,8 +3507,8 @@ impl LltApp {
                 } else {
                     None
                 };
-                let online = online_rows.get(index).copied().flatten();
-                od_cell(ui, column, hit, running, fare.as_ref(), online, stale_at);
+                let online = online_rows.get(index).copied().unwrap_or(OdOnline::off());
+                od_cell(ui, column, hit, running, fare.as_ref(), online);
             },
         )
     }
@@ -9044,10 +9057,10 @@ fn od_seat_mask(hit: &OdResult) -> SeatMask {
     SeatMask::for_train(od_display_code(hit), hit.seat_mask)
 }
 
-/// 在线结果里的最低价（硬座 / 软座取低，按席别掩码过滤）。
+/// 在线结果里的最低价（有票席别里最便宜的；与票价 / 余票列同一套口径）。
 fn online_lowest_fare(online: &OnlineQueries, date: Date, hit: &OdResult) -> Option<i64> {
     let row = online.row(date, hit)?;
-    FareView::Online(&row.fare, od_seat_mask(hit), None).lowest()
+    online_offer(row, od_seat_mask(hit)).and_then(|offer| offer.price)
 }
 
 /// 车站结果排序：到达 / 发车 / 里程。
@@ -9976,7 +9989,8 @@ fn od_fare(db: &Db, cache: &mut FareCache, hit: &OdResult) -> Option<Fare> {
 
 /// 本地「最低价」：硬座 / 软座里便宜的，且这一趟真有那个席别。
 ///
-/// 结果表的「票价」列（`FareView::lowest`）就是这个口径。路线卡片逐帧画、
+/// 离线时的结果表「票价」列（`FareView::lowest`）就是这个口径，值后面要标 `(估)`：
+/// 本地票价表是按里程分档的普速表，不等于 12306 真实价（尤其动车组）。路线卡片逐帧画、
 /// 那一层不能查库，所以在查询时先算成数字缓存起来——两处必须用同一个函数，
 /// 否则同一趟车会在表格和卡片上显示两个价。
 fn lowest_local_fare(fare: Option<&Fare>, code: &str, seat_mask: i64) -> Option<i64> {
@@ -9991,10 +10005,11 @@ pub(crate) fn leg_ticket_summary(
     seat_mask: i64,
 ) -> TicketSummary {
     let mask = SeatMask::for_train(code, seat_mask);
-    ticket_summary(row.map(|row| &row.ticket), mask)
+    ticket_summary(row, mask)
 }
 
-/// 卡片徽标上的短文案：`二等 12` / `无票`；没数据时 `None`（卡片自己写「查余票」）。
+/// 卡片徽标上的短文案：`二等 12` / `无票`；没数据时 `None`（卡片按状态写
+/// 「查余票 / 查询中 / 12306 未返回」）。
 pub(crate) fn ticket_badge(summary: &TicketSummary) -> Option<String> {
     match summary {
         TicketSummary::Available(seat, av) => {
@@ -10005,9 +10020,9 @@ pub(crate) fn ticket_badge(summary: &TicketSummary) -> Option<String> {
     }
 }
 
-/// 一段的在线最低价（角）：卡片明细用，与结果表票价列同一套席别过滤。
+/// 一段的在线最低价（角）：卡片明细用，与结果表票价列同一套口径。
 pub(crate) fn online_lowest_price(row: &OnlineRow, code: &str, seat_mask: i64) -> Option<i64> {
-    FareView::Online(&row.fare, SeatMask::for_train(code, seat_mask), None).lowest()
+    online_offer(row, SeatMask::for_train(code, seat_mask)).and_then(|offer| offer.price)
 }
 
 /// 一趟车的席别掩码（`xw.dat` 的 `seatMask`，即 App 里的 `i14`）。
@@ -10121,31 +10136,201 @@ impl<'a> FareView<'a> {
     }
 }
 
-/// 票价列：显示最低价（硬座 / 软座里便宜的），悬停看完整分档。
-fn fare_cell(ui: &mut Ui, view: Option<FareView<'_>>) {
+/// 结果一行在线数据的「主推席别」：票价列与余票列共用同一份口径。
+///
+/// 有票的席别里取最便宜的（二等有票就推二等，二等无票才推到一等）；都没票时
+/// 退回最便宜的那一档并显示「无票」——两列永远指同一个席别，不会出现
+/// 「￥598 / 一等 12」这种对不上的组合。盘上旧缓存只有价、没有余票，
+/// `availability` 自然是 `Unknown`。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OnlineOffer {
+    seat: SeatClass,
+    price: Option<i64>,
+    availability: TicketAvailability,
+}
+
+fn online_offer(row: &OnlineRow, mask: SeatMask) -> Option<OnlineOffer> {
+    let fare = &row.fare;
+    let slot_fare = |slot: FareSlot| match slot {
+        FareSlot::Hard => fare.hard.as_ref(),
+        FareSlot::Soft => fare.soft.as_ref(),
+        FareSlot::HardSleeper => fare.hard_sleeper.as_ref(),
+        FareSlot::SoftSleeper => fare.soft_sleeper.as_ref(),
+    };
+    let mut offers: Vec<OnlineOffer> = Vec::new();
+    for slot in [
+        FareSlot::Hard,
+        FareSlot::Soft,
+        FareSlot::HardSleeper,
+        FareSlot::SoftSleeper,
+    ] {
+        if !mask.shows(slot) {
+            continue;
+        }
+        let priced = slot_fare(slot);
+        for seat in slot.seats() {
+            // 旧缓存只把价存在 `OnlineFare` 里、`ticket.prices` 是空的，所以先看它。
+            let price = priced
+                .filter(|fare| fare.seat == *seat)
+                .map(|fare| fare.price)
+                .or_else(|| row.ticket.price_tenths(*seat));
+            let availability = row.ticket.availability(*seat);
+            if price.is_some() || availability != TicketAvailability::Unknown {
+                offers.push(OnlineOffer {
+                    seat: *seat,
+                    price,
+                    availability,
+                });
+            }
+        }
+    }
+    let rank = |offer: &OnlineOffer| (offer.price.is_none(), offer.price.unwrap_or(i64::MAX));
+    // 1) 有票的里最便宜的（同价按席别顺序）。
+    if let Some(offer) = offers
+        .iter()
+        .filter(|offer| offer.availability.has_seat())
+        .min_by_key(|offer| rank(offer))
+    {
+        return Some(*offer);
+    }
+    // 2) 都没票时取最便宜的一档，票价列仍有个参考价。
+    if let Some(offer) = offers
+        .iter()
+        .filter(|offer| offer.price.is_some())
+        .min_by_key(|offer| rank(offer))
+    {
+        return Some(*offer);
+    }
+    // 3) 连价都没有，只剩一个「无」可显示。
+    offers
+        .iter()
+        .find(|offer| matches!(offer.availability, TicketAvailability::SoldOut))
+        .copied()
+}
+
+/// 结果一行的在线状态：把「没开关 / 正在查 / 板子上没这趟 / 查询失败」分开，
+/// 这样缺数据时格子能写清是 `…` 还是 `—`，悬停也说得准。
+#[derive(Clone, Copy)]
+struct OdOnline<'a> {
+    enabled: bool,
+    row: Option<&'a OnlineRow>,
+    stale_at: Option<i64>,
+    pending: bool,
+    /// 这个站对这一轮是否已经有 12306 的一板结果（有结果却没这趟车 = 没返回）。
+    returned: bool,
+}
+
+impl OdOnline<'_> {
+    fn off() -> Self {
+        Self {
+            enabled: false,
+            row: None,
+            stale_at: None,
+            pending: false,
+            returned: false,
+        }
+    }
+
+    /// 在线开着、行上却还没有数据时：这一格写什么、悬停解释什么。
+    /// 盘上旧价 / 新鲜结果都算有数据，返回 `None` 交给正常渲染。
+    fn waiting(&self) -> Option<(&'static str, &'static str)> {
+        if !self.enabled || self.row.is_some() {
+            return None;
+        }
+        Some(if self.pending {
+            ("…", "正在向 12306 查询这趟车的票价与余票…")
+        } else if self.returned {
+            ("—", "12306 没有返回这趟车的票价与余票")
+        } else {
+            ("—", "没查到 12306 实时数据，可点「重试」")
+        })
+    }
+}
+
+/// 右对齐的一格，带悬停；票价 / 余票数字与「有 / 无」都走这里。
+fn right_value_cell(ui: &mut Ui, text: impl Into<String>, tip: Option<String>) {
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let response = ui.add(egui::Label::new(text.into()).truncate());
+        if let Some(tip) = tip {
+            response.on_hover_text(tip);
+        }
+    });
+}
+
+/// 「票价」摘要列：在线时是主推席别 + 实时价（盘上旧价标 `(旧)`），离线时是
+/// 本地估算的最低价并标 `(估)`；与「余票」列共用同一个 [`OnlineOffer`]。
+fn fare_cell(
+    ui: &mut Ui,
+    online: OdOnline<'_>,
+    view: Option<FareView<'_>>,
+    offer: Option<OnlineOffer>,
+) {
+    if let Some((text, tip)) = online.waiting() {
+        right_value_cell(ui, text, Some(tip.to_owned()));
+        return;
+    }
+    if online.enabled {
+        let Some(offer) = offer else {
+            right_value_cell(ui, "—", Some("12306 没有返回这趟车的票价".to_owned()));
+            return;
+        };
+        let Some(price) = offer.price else {
+            right_value_cell(ui, "—", Some("12306 没有返回这趟车的票价".to_owned()));
+            return;
+        };
+        let mut text = format!("{} ￥{}", offer.seat.short_label(), yuan(price));
+        if online.stale_at.is_some() {
+            text.push_str("(旧)");
+        }
+        right_value_cell(ui, text, view.map(|view| view.tip()));
+        return;
+    }
     let Some(view) = view else {
-        ui.label(meta("—"));
+        right_value_cell(ui, "—", Some("本地票价表里没有这段的票价".to_owned()));
         return;
     };
     let Some(lowest) = view.lowest() else {
-        ui.label(meta("—"));
+        right_value_cell(ui, "—", Some("本地票价表里没有这段的票价".to_owned()));
         return;
     };
-    ui.label(RichText::new(format!("￥{}", yuan(lowest))).monospace())
-        .on_hover_text(view.tip());
+    right_value_cell(ui, format!("￥{}(估)", yuan(lowest)), Some(view.tip()));
+}
+
+/// 明细票价列缺一格时的悬停：区分「本地没有」和「12306 没返回 / 旧缓存没有」。
+fn missing_fare_tip(online: OdOnline<'_>) -> String {
+    if !online.enabled {
+        "本地票价表里没有这档票价".to_owned()
+    } else if online.stale_at.is_some() {
+        "盘上的旧缓存里没有这档票价，正在刷新".to_owned()
+    } else {
+        "12306 没有返回这档票价".to_owned()
+    }
 }
 
 /// 硬座 / 软座列：一格一档，右对齐；悬停看全部分档。
-fn fare_value_cell(ui: &mut Ui, view: Option<FareView<'_>>, value: Option<i64>) {
+fn fare_value_cell(
+    ui: &mut Ui,
+    online: OdOnline<'_>,
+    view: Option<FareView<'_>>,
+    value: Option<i64>,
+) {
+    if let Some((text, tip)) = online.waiting() {
+        right_value_cell(ui, text, Some(tip.to_owned()));
+        return;
+    }
     let Some(value) = value else {
-        right_label(ui, meta("—"));
+        right_value_cell(ui, "—", Some(missing_fare_tip(online)));
         return;
     };
     fare_text_cell(ui, yuan(value), view);
 }
 
 /// 硬卧 / 软卧列：本地并排三档 / 两档，在线只有一个价；超宽省略号收尾。
-fn fare_sleeper_cell(ui: &mut Ui, view: Option<FareView<'_>>, hard: bool) {
+fn fare_sleeper_cell(ui: &mut Ui, online: OdOnline<'_>, view: Option<FareView<'_>>, hard: bool) {
+    if let Some((text, tip)) = online.waiting() {
+        right_value_cell(ui, text, Some(tip.to_owned()));
+        return;
+    }
     let text = view.and_then(|view| {
         if hard {
             view.hard_sleeper_text()
@@ -10154,7 +10339,7 @@ fn fare_sleeper_cell(ui: &mut Ui, view: Option<FareView<'_>>, hard: bool) {
         }
     });
     let Some(text) = text else {
-        right_label(ui, meta("—"));
+        right_value_cell(ui, "—", Some(missing_fare_tip(online)));
         return;
     };
     fare_text_cell(ui, text, view);
@@ -10276,6 +10461,140 @@ fn online_fare_tip(online: &OnlineFare, mask: SeatMask) -> String {
     tip.join("\n")
 }
 
+/// 路线卡片展开后「各席别票价与余票」的一行。
+///
+/// 在线行 `ticket` 是「有票 / 12 张 / 无票 / —」；离线本地估算只有 `price`，
+/// `ticket` 为 `None`。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SeatDetail {
+    pub label: String,
+    pub price: Option<String>,
+    pub ticket: Option<String>,
+}
+
+/// 展开明细里的余票文案：写明单位和「有票」，与表格格子的短文案（[`ticket_text`]）分开。
+pub(crate) fn ticket_detail_text(av: TicketAvailability) -> String {
+    match av {
+        TicketAvailability::Available => "有票".to_owned(),
+        TicketAvailability::Count(count) => format!("{count} 张"),
+        TicketAvailability::SoldOut => "无票".to_owned(),
+        TicketAvailability::Unknown => "—".to_owned(),
+    }
+}
+
+/// 某席别的在线价：先看是否命中四列里已选定的那一档（与票价摘要同源），
+/// 再看附加席别，最后看余票接口原始价表——旧缓存的 `ticket` 是空壳，前两者兜住。
+fn online_seat_price(fare: &OnlineFare, ticket: &OnlineTicket, seat: SeatClass) -> Option<i64> {
+    if let Some(slot) = seat.slot() {
+        let slot_fare = match slot {
+            FareSlot::Hard => fare.hard.as_ref(),
+            FareSlot::Soft => fare.soft.as_ref(),
+            FareSlot::HardSleeper => fare.hard_sleeper.as_ref(),
+            FareSlot::SoftSleeper => fare.soft_sleeper.as_ref(),
+        };
+        if let Some(entry) = slot_fare.filter(|entry| entry.seat == seat) {
+            return Some(entry.price);
+        }
+    } else if let Some(entry) = fare.extra.iter().find(|entry| entry.seat == seat) {
+        return Some(entry.price);
+    }
+    ticket.price_tenths(seat)
+}
+
+/// 12306 返回的各席别票价与余票：列出四列覆盖的席别（受这趟车的席别掩码限制），
+/// 再追加商务座 / 特等座等附加席别；只要接口给了价或给了余票就列出来。
+///
+/// 顺序固定：二等/硬座 → 一等/软座 → 硬卧 → 软卧 → 附加席别，界面直接照着画。
+pub(crate) fn online_seat_details(row: &OnlineRow, code: &str, seat_mask: i64) -> Vec<SeatDetail> {
+    let mask = SeatMask::for_train(code, seat_mask);
+    let mut details = Vec::new();
+    let mut push = |seat: SeatClass| {
+        let price = online_seat_price(&row.fare, &row.ticket, seat);
+        let has_count = row.ticket.count(seat).is_some();
+        if price.is_none() && !has_count {
+            return;
+        }
+        details.push(SeatDetail {
+            label: seat.label().to_owned(),
+            price: price.map(|value| format!("￥{}", yuan(value))),
+            ticket: Some(ticket_detail_text(row.ticket.availability(seat))),
+        });
+    };
+    for slot in [
+        FareSlot::Hard,
+        FareSlot::Soft,
+        FareSlot::HardSleeper,
+        FareSlot::SoftSleeper,
+    ] {
+        if !mask.shows(slot) {
+            continue;
+        }
+        for seat in slot.seats() {
+            push(*seat);
+        }
+    }
+    for seat in SeatClass::ALL.iter().copied() {
+        if seat.slot().is_none() {
+            push(seat);
+        }
+    }
+    details
+}
+
+/// 本地票价表的各席别参考价：硬座 / 软座 / 硬卧（上中下或下中上）/ 软卧（上下或下上）。
+///
+/// 这是按里程分档的普速表估算，不是 12306 实价；没有余票，`ticket` 一律 `None`。
+pub(crate) fn local_seat_details(fare: &Fare, code: &str, seat_mask: i64) -> Vec<SeatDetail> {
+    let mask = SeatMask::for_train(code, seat_mask);
+    let mut details = Vec::new();
+    let mut push = |label: String, value: Option<String>| {
+        if let Some(price) = value {
+            details.push(SeatDetail {
+                label,
+                price: Some(price),
+                ticket: None,
+            });
+        }
+    };
+    if mask.shows(FareSlot::Hard) {
+        push(
+            "硬座".to_owned(),
+            fare.hard.map(|value| format!("￥{}", yuan(value))),
+        );
+    }
+    if mask.shows(FareSlot::Soft) {
+        push(
+            "软座".to_owned(),
+            fare.soft.map(|value| format!("￥{}", yuan(value))),
+        );
+    }
+    if mask.shows(FareSlot::HardSleeper) && !fare.hard_sleepers.is_empty() {
+        let price = fare
+            .hard_sleepers
+            .iter()
+            .map(|value| format!("￥{}", yuan(*value)))
+            .collect::<Vec<_>>()
+            .join("/");
+        push(
+            format!("硬卧{}", local_sleeper_order(&fare.source, true)),
+            Some(price),
+        );
+    }
+    if mask.shows(FareSlot::SoftSleeper) && !fare.soft_sleepers.is_empty() {
+        let price = fare
+            .soft_sleepers
+            .iter()
+            .map(|value| format!("￥{}", yuan(*value)))
+            .collect::<Vec<_>>()
+            .join("/");
+        push(
+            format!("软卧{}", local_sleeper_order(&fare.source, false)),
+            Some(price),
+        );
+    }
+    details
+}
+
 /// 两价记录的一对价格：0 表示无价（与 App 的 `OooO0o0` 一致），两边都 0 就不显示。
 fn pair_prices(v1: i64, v2: i64) -> Option<String> {
     if v1 == 0 && v2 == 0 {
@@ -10300,13 +10619,13 @@ fn od_cell(
     hit: &OdResult,
     running: bool,
     fare: Option<&Fare>,
-    online: Option<&OnlineRow>,
-    stale_at: Option<i64>,
+    online: OdOnline<'_>,
 ) {
     use columns::OdColumn as Col;
     let mask = od_seat_mask(hit);
-    let fare_view = FareView::from_parts(fare, online.map(|row| &row.fare), stale_at, mask);
-    let ticket = online.map(|row| &row.ticket);
+    let fare_view =
+        FareView::from_parts(fare, online.row.map(|row| &row.fare), online.stale_at, mask);
+    let offer = online.row.and_then(|row| online_offer(row, mask));
     match column {
         Col::Status => status_cell(ui, running),
         Col::Code => {
@@ -10346,16 +10665,26 @@ fn od_cell(
             ui.add(egui::Label::new(text.as_str()).truncate())
                 .on_hover_text(text);
         }
-        Col::Fare => fare_cell(ui, fare_view),
-        Col::FareHard => fare_value_cell(ui, fare_view, fare_view.and_then(|view| view.hard())),
-        Col::FareSoft => fare_value_cell(ui, fare_view, fare_view.and_then(|view| view.soft())),
-        Col::FareHardSleeper => fare_sleeper_cell(ui, fare_view, true),
-        Col::FareSoftSleeper => fare_sleeper_cell(ui, fare_view, false),
-        Col::Tickets => ticket_summary_cell(ui, ticket, mask),
-        Col::TicketHard => ticket_slot_cell(ui, ticket, FareSlot::Hard, mask),
-        Col::TicketSoft => ticket_slot_cell(ui, ticket, FareSlot::Soft, mask),
-        Col::TicketHardSleeper => ticket_slot_cell(ui, ticket, FareSlot::HardSleeper, mask),
-        Col::TicketSoftSleeper => ticket_slot_cell(ui, ticket, FareSlot::SoftSleeper, mask),
+        Col::Fare => fare_cell(ui, online, fare_view, offer),
+        Col::FareHard => fare_value_cell(
+            ui,
+            online,
+            fare_view,
+            fare_view.and_then(|view| view.hard()),
+        ),
+        Col::FareSoft => fare_value_cell(
+            ui,
+            online,
+            fare_view,
+            fare_view.and_then(|view| view.soft()),
+        ),
+        Col::FareHardSleeper => fare_sleeper_cell(ui, online, fare_view, true),
+        Col::FareSoftSleeper => fare_sleeper_cell(ui, online, fare_view, false),
+        Col::Tickets => ticket_summary_cell(ui, online, offer),
+        Col::TicketHard => ticket_slot_cell(ui, online, FareSlot::Hard, mask),
+        Col::TicketSoft => ticket_slot_cell(ui, online, FareSlot::Soft, mask),
+        Col::TicketHardSleeper => ticket_slot_cell(ui, online, FareSlot::HardSleeper, mask),
+        Col::TicketSoftSleeper => ticket_slot_cell(ui, online, FareSlot::SoftSleeper, mask),
         Col::Km => {
             if hit.train_index == ONLINE_TRAIN_INDEX {
                 right_label(ui, meta("—"));
@@ -10388,36 +10717,15 @@ pub(crate) enum TicketSummary {
     Unknown,
 }
 
-/// 摘要选席：按硬座 → 软座 → 硬卧 → 软卧，跳过这趟车没有的席别；
-/// 先找有票的，全都没票才算「无票」，接口没给就留 `—`。
-fn ticket_summary(ticket: Option<&OnlineTicket>, mask: SeatMask) -> TicketSummary {
-    let Some(ticket) = ticket else {
+/// 摘要选席：与票价列共用 [`OnlineOffer`]（有票里最便宜的席别）；
+/// 全都没票才算「无票」，接口没给就留 `—`。
+fn ticket_summary(row: Option<&OnlineRow>, mask: SeatMask) -> TicketSummary {
+    let Some(offer) = row.and_then(|row| online_offer(row, mask)) else {
         return TicketSummary::Unknown;
     };
-    let mut sold_out = false;
-    for slot in [
-        FareSlot::Hard,
-        FareSlot::Soft,
-        FareSlot::HardSleeper,
-        FareSlot::SoftSleeper,
-    ] {
-        if !mask.shows(slot) {
-            continue;
-        }
-        for seat in slot.seats() {
-            let av = ticket.availability(*seat);
-            if matches!(
-                av,
-                TicketAvailability::Available | TicketAvailability::Count(_)
-            ) {
-                return TicketSummary::Available(*seat, av);
-            }
-            if matches!(av, TicketAvailability::SoldOut) {
-                sold_out = true;
-            }
-        }
-    }
-    if sold_out {
+    if offer.availability.has_seat() {
+        TicketSummary::Available(offer.seat, offer.availability)
+    } else if matches!(offer.availability, TicketAvailability::SoldOut) {
         TicketSummary::SoldOut
     } else {
         TicketSummary::Unknown
@@ -10489,58 +10797,84 @@ fn ticket_tip(ticket: &OnlineTicket) -> String {
     lines.join("\n")
 }
 
-/// 右对齐的一格，带悬停；余票数字和「有 / 无」都走这里。
-fn ticket_value_cell(ui: &mut Ui, text: String, tip: Option<String>) {
-    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        let response = ui.add(egui::Label::new(text).truncate());
-        if let Some(tip) = tip {
-            response.on_hover_text(tip);
-        }
-    });
+/// 在线行旧缓存（只有价、没有余票）的悬停：别让用户以为是「12306 没给余票」。
+fn stale_ticket_tip(stale_at: i64) -> String {
+    format!(
+        "{} 查询的旧价：盘上缓存不含余票，正在刷新",
+        crate::fares::stale_label(stale_at)
+    )
 }
 
-/// 「余票」摘要列：席别短名 + 有 / 数字，悬停看全部席别。
-fn ticket_summary_cell(ui: &mut Ui, ticket: Option<&OnlineTicket>, mask: SeatMask) {
-    match ticket_summary(ticket, mask) {
-        TicketSummary::Available(seat, av) => {
-            let tip = ticket.map(ticket_tip);
-            ticket_value_cell(
-                ui,
-                format!("{} {}", seat.short_label(), ticket_text(av)),
-                tip,
-            );
-        }
-        TicketSummary::SoldOut => {
-            let tip = ticket.map(ticket_tip);
-            ticket_value_cell(ui, "无票".to_owned(), tip);
-        }
-        TicketSummary::Unknown => {
-            let tip = if ticket.is_some() {
-                Some("12306 没有返回这趟车的余票".to_owned())
-            } else {
-                Some("打开「在线查询」后显示 12306 实时余票".to_owned())
-            };
-            ticket_value_cell(ui, "—".to_owned(), tip);
-        }
-    }
-}
-
-/// 「余票明细」四列：每格一个席别，只有短文案，悬停给全名。
-fn ticket_slot_cell(ui: &mut Ui, ticket: Option<&OnlineTicket>, slot: FareSlot, mask: SeatMask) {
-    let Some(ticket) = ticket else {
-        ticket_value_cell(
+/// 「余票」摘要列：与票价同一主推席别（席别短名 + 有 / 数字），悬停看全部席别。
+fn ticket_summary_cell(ui: &mut Ui, online: OdOnline<'_>, offer: Option<OnlineOffer>) {
+    if !online.enabled {
+        right_value_cell(
             ui,
-            "—".to_owned(),
+            "—",
             Some("打开「在线查询」后显示 12306 实时余票".to_owned()),
         );
         return;
-    };
-    let Some((seat, av)) = ticket_for_slot(ticket, slot, mask) else {
-        ticket_value_cell(ui, "—".to_owned(), Some(ticket_tip(ticket)));
+    }
+    if let Some((text, tip)) = online.waiting() {
+        right_value_cell(ui, text, Some(tip.to_owned()));
+        return;
+    }
+    let Some(row) = online.row else { return };
+    if let Some(stale_at) = online.stale_at {
+        right_value_cell(ui, "—", Some(stale_ticket_tip(stale_at)));
+        return;
+    }
+    let tip = ticket_tip(&row.ticket);
+    let Some(offer) = offer else {
+        right_value_cell(ui, "—", Some(tip));
         return;
     };
-    let tip = format!("{}：{}", seat.label(), ticket_text(av));
-    ticket_value_cell(ui, ticket_text(av), Some(tip));
+    match offer.availability {
+        TicketAvailability::Available | TicketAvailability::Count(_) => {
+            right_value_cell(
+                ui,
+                format!(
+                    "{} {}",
+                    offer.seat.short_label(),
+                    ticket_text(offer.availability)
+                ),
+                Some(tip),
+            );
+        }
+        TicketAvailability::SoldOut => right_value_cell(ui, "无票", Some(tip)),
+        TicketAvailability::Unknown => right_value_cell(ui, "—", Some(tip)),
+    }
+}
+
+/// 「余票明细」四列：每格一个席别，只有短文案，悬停给全名与价格。
+fn ticket_slot_cell(ui: &mut Ui, online: OdOnline<'_>, slot: FareSlot, mask: SeatMask) {
+    if !online.enabled {
+        right_value_cell(
+            ui,
+            "—",
+            Some("打开「在线查询」后显示 12306 实时余票".to_owned()),
+        );
+        return;
+    }
+    if let Some((text, tip)) = online.waiting() {
+        right_value_cell(ui, text, Some(tip.to_owned()));
+        return;
+    }
+    let Some(row) = online.row else { return };
+    if let Some(stale_at) = online.stale_at {
+        right_value_cell(ui, "—", Some(stale_ticket_tip(stale_at)));
+        return;
+    }
+    let ticket = &row.ticket;
+    let Some((seat, av)) = ticket_for_slot(ticket, slot, mask) else {
+        right_value_cell(ui, "—", Some(ticket_tip(ticket)));
+        return;
+    };
+    let mut tip = format!("{}：{}", seat.label(), ticket_text(av));
+    if let Some(price) = ticket.price_yuan(seat) {
+        tip.push_str(&format!("（￥{price}）"));
+    }
+    right_value_cell(ui, ticket_text(av), Some(tip));
 }
 
 /// 站名一格：窄列用省略号收尾，悬停看全名。
@@ -11441,6 +11775,232 @@ mod tests {
     #[test]
     fn unknown_ticket_defaults_to_dash() {
         assert_eq!(ticket_text(TicketAvailability::Unknown), "—");
+    }
+
+    /// 造一条在线行：`prices` / `counts` 按席别给（不传价为 `None`）。
+    fn offer_row(
+        code: &str,
+        prices: &[(SeatClass, i64)],
+        counts: &[(SeatClass, &str)],
+    ) -> OnlineRow {
+        let mut ticket = OnlineTicket {
+            code: code.to_owned(),
+            ..Default::default()
+        };
+        for (seat, price) in prices {
+            ticket.prices.insert(*seat, *price);
+        }
+        for (seat, count) in counts {
+            ticket.counts.insert(*seat, (*count).to_owned());
+        }
+        let fare = OnlineFare::from_ticket(&ticket);
+        OnlineRow { fare, ticket }
+    }
+
+    /// 票价列与余票列必须指向同一个席别：二等无票、一等有票时不能再显示
+    /// 「二等 ￥598 / 一等 12」这种对不上的组合。
+    #[test]
+    fn online_offer_keeps_fare_and_ticket_on_the_same_seat() {
+        let mask = SeatMask::for_train("G1", 48); // 高铁：二等 / 一等
+        let row = offer_row(
+            "G1",
+            &[(SeatClass::Ze, 5980), (SeatClass::Zy, 10050)],
+            &[(SeatClass::Ze, "无"), (SeatClass::Zy, "12")],
+        );
+        let offer = online_offer(&row, mask).expect("有价有票就该选出主推席别");
+        assert_eq!(offer.seat, SeatClass::Zy, "二等无票时要推到有票的一等");
+        assert_eq!(offer.price, Some(10050));
+        assert_eq!(offer.availability, TicketAvailability::Count(12));
+        match ticket_summary(Some(&row), mask) {
+            TicketSummary::Available(seat, av) => {
+                assert_eq!(seat, SeatClass::Zy);
+                assert_eq!(av, TicketAvailability::Count(12));
+            }
+            _ => panic!("余票摘要也应该是有一等 12 张"),
+        }
+        assert_eq!(
+            online_lowest_price(&row, "G1", 48),
+            Some(10050),
+            "路线卡片的最低价也要跟着有票的席别走"
+        );
+
+        // 两档都无票：退回最便宜的二等并显示无票。
+        let row = offer_row(
+            "G1",
+            &[(SeatClass::Ze, 5980), (SeatClass::Zy, 10050)],
+            &[(SeatClass::Ze, "无"), (SeatClass::Zy, "无")],
+        );
+        let offer = online_offer(&row, mask).unwrap();
+        assert_eq!(offer.seat, SeatClass::Ze);
+        assert_eq!(offer.price, Some(5980));
+        assert_eq!(offer.availability, TicketAvailability::SoldOut);
+        assert!(matches!(
+            ticket_summary(Some(&row), mask),
+            TicketSummary::SoldOut
+        ));
+
+        // 有票但没给价：余票仍显示，票价留空。
+        let row = offer_row("G1", &[], &[(SeatClass::Ze, "有")]);
+        let offer = online_offer(&row, mask).unwrap();
+        assert_eq!(offer.seat, SeatClass::Ze);
+        assert_eq!(offer.price, None);
+        assert_eq!(offer.availability, TicketAvailability::Available);
+    }
+
+    /// 盘上旧缓存只有 `OnlineFare` 里的价、`ticket` 是空壳；卧铺车也不能只看硬座 / 软座。
+    #[test]
+    fn online_offer_reads_stale_fare_and_sleeper_slots() {
+        let row = OnlineRow {
+            fare: OnlineFare {
+                hard: Some(crate::online::SeatFare {
+                    seat: SeatClass::Ze,
+                    price: 5980,
+                    count: None,
+                }),
+                ..Default::default()
+            },
+            ticket: OnlineTicket {
+                code: "G1".to_owned(),
+                ..Default::default()
+            },
+        };
+        let offer = online_offer(&row, SeatMask::for_train("G1", 48)).unwrap();
+        assert_eq!(offer.seat, SeatClass::Ze);
+        assert_eq!(offer.price, Some(5980));
+        assert_eq!(
+            offer.availability,
+            TicketAvailability::Unknown,
+            "旧缓存不含余票，只能显示票价"
+        );
+
+        // 普速车（掩码 15，Z 开头不在高速名单里）只有硬卧有票：票价与余票都要落在硬卧。
+        let mask = SeatMask::for_train("Z54", 15);
+        let row = offer_row("Z54", &[(SeatClass::Yw, 3045)], &[(SeatClass::Yw, "5")]);
+        let offer = online_offer(&row, mask).unwrap();
+        assert_eq!(offer.seat, SeatClass::Yw);
+        assert_eq!(offer.price, Some(3045));
+        assert_eq!(offer.availability, TicketAvailability::Count(5));
+    }
+
+    /// 展开明细：每个席别一行「席名 / 价 / 余票」，含商务座等附加席别，不列没数据的。
+    #[test]
+    fn online_seat_details_list_every_bookable_seat() {
+        let row = offer_row(
+            "G1",
+            &[
+                (SeatClass::Ze, 5980),
+                (SeatClass::Zy, 10050),
+                (SeatClass::Swz, 19950),
+            ],
+            &[
+                (SeatClass::Ze, "有"),
+                (SeatClass::Zy, "12"),
+                (SeatClass::Swz, "无"),
+            ],
+        );
+        assert_eq!(
+            online_seat_details(&row, "G1", 48),
+            vec![
+                SeatDetail {
+                    label: "二等座".to_owned(),
+                    price: Some("￥598".to_owned()),
+                    ticket: Some("有票".to_owned()),
+                },
+                SeatDetail {
+                    label: "一等座".to_owned(),
+                    price: Some("￥1005".to_owned()),
+                    ticket: Some("12 张".to_owned()),
+                },
+                SeatDetail {
+                    label: "商务座".to_owned(),
+                    price: Some("￥1995".to_owned()),
+                    ticket: Some("无票".to_owned()),
+                },
+            ]
+        );
+
+        // 旧缓存只有价、没有余票：仍列出价，余票写 —。
+        let row = OnlineRow {
+            fare: OnlineFare {
+                hard: Some(crate::online::SeatFare {
+                    seat: SeatClass::Ze,
+                    price: 5980,
+                    count: None,
+                }),
+                ..Default::default()
+            },
+            ticket: OnlineTicket {
+                code: "G1".to_owned(),
+                ..Default::default()
+            },
+        };
+        assert_eq!(
+            online_seat_details(&row, "G1", 48),
+            vec![SeatDetail {
+                label: "二等座".to_owned(),
+                price: Some("￥598".to_owned()),
+                ticket: Some("—".to_owned()),
+            }]
+        );
+
+        // 普速车的硬卧也要列出来（只给余票没给价时价写 —）。
+        let row = offer_row("Z54", &[], &[(SeatClass::Yw, "5")]);
+        assert_eq!(
+            online_seat_details(&row, "Z54", 15),
+            vec![SeatDetail {
+                label: "硬卧".to_owned(),
+                price: None,
+                ticket: Some("5 张".to_owned()),
+            }]
+        );
+    }
+
+    /// 离线展开明细：硬座 / 软座 / 硬卧（带位次顺序）/ 软卧，都标成本地估算。
+    #[test]
+    fn local_seat_details_list_reference_prices_by_slot() {
+        let fare = Fare {
+            source: lltdb::fare::FareSource::Normal {
+                row: 0,
+                km_from: 0,
+                km_to: 1000,
+            },
+            hard: Some(1235),
+            soft: Some(2185),
+            hard_sleepers: vec![1000, 1100, 1200],
+            soft_sleepers: vec![2500, 3000],
+            pairs: Vec::new(),
+        };
+        assert_eq!(
+            local_seat_details(&fare, "Z54", 15),
+            vec![
+                SeatDetail {
+                    label: "硬座".to_owned(),
+                    price: Some("￥123.5".to_owned()),
+                    ticket: None,
+                },
+                SeatDetail {
+                    label: "软座".to_owned(),
+                    price: Some("￥218.5".to_owned()),
+                    ticket: None,
+                },
+                SeatDetail {
+                    label: "硬卧上/中/下".to_owned(),
+                    price: Some("￥100/￥110/￥120".to_owned()),
+                    ticket: None,
+                },
+                SeatDetail {
+                    label: "软卧上/下".to_owned(),
+                    price: Some("￥250/￥300".to_owned()),
+                    ticket: None,
+                },
+            ]
+        );
+        // 动车组掩码里没有卧铺位：只列硬座 / 软座。
+        let labels: Vec<_> = local_seat_details(&fare, "G1", 48)
+            .into_iter()
+            .map(|detail| detail.label)
+            .collect();
+        assert_eq!(labels, vec!["硬座", "软座"]);
     }
 
     /// 在线时刻表 → 详情：首站没到达、终到站没发车要补成同一刻，跨天要用累计分钟。
