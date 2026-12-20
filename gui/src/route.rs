@@ -253,7 +253,9 @@ impl Route {
     /// 参考价）加起来，所以合计永远等于下面各段之和；**任何一段都没价就是 `None`**
     /// ——宁可不显示，也不给一个少算了某段的数。
     ///
-    /// 「票价」排序用的就是这个数（[`route_sort_key`]），列表顺序与卡上的数字同源。
+    /// 「票价」排序仍以它为数，但只有每段都拿到 12306 实时价的路线先排；混了本地
+    /// 参考价的合计（卡面会标 `(估)`）固定排后面、不在完整实价和估算之间直接比
+    /// 大小（见 [`route_sort_key`]）。
     fn fare_total_of(&self, online: Option<OnlineView<'_>>) -> Option<i64> {
         let mut total = 0;
         for leg in &self.legs {
@@ -266,6 +268,7 @@ impl Route {
     /// 每一段都拿到了 12306 实时价（合计里没混本地参考价）。
     ///
     /// 只在在线查询打开时有意义：没拿到的那几段是本地表价，卡上会标 `(估)`。
+    /// 「按票价排」时它决定这条路线在完整实价档还是未查全档（见 [`route_sort_key`]）。
     fn priced_all_online(&self, online: OnlineView<'_>) -> bool {
         self.legs
             .iter()
@@ -595,29 +598,39 @@ fn leg_date(date: Date, leg: &Leg) -> Date {
         .unwrap_or(date)
 }
 
-/// 路线自己的排序键（都是查询日 00:00 起算的分钟数）。
+/// 路线自己的排序键（都是查询日 00:00 起算的分钟数）：`(价格档位, 缺价, 数值)`。
 ///
-/// `online` 只影响票价键：排的就是抬头那个合计（实时价优先、缺了退回本地参考价），
-/// 所以「按票价排」的顺序和卡上的数字对得上。
-fn route_sort_key(route: &Route, key: SortKey, online: Option<OnlineView<'_>>) -> (bool, i64) {
+/// `online` 只影响票价键：
+/// - 在线关闭（`None`）时所有路线同档，按本地参考价合计排，缺价的恒排最后；
+/// - 在线打开时，**每段都拿到 12306 实时价**的卡（档位 0）先排，还没查全、合计里
+///   混了本地参考价（卡面标 `(估)`）的卡（档位 1）固定排后面——不拿估算合计和
+///   完整实价直接比大小，档内才按抬头那个合计排；升 / 降序都不改变档位与缺价的
+///   先后，和站站页 `od_sort_key` 同一约定。
+fn route_sort_key(route: &Route, key: SortKey, online: Option<OnlineView<'_>>) -> (u8, bool, i64) {
     match key {
-        SortKey::Depart => (false, route.depart_min()),
-        SortKey::Arrive => (false, route.arrive_min()),
-        SortKey::Duration => (false, route.total_min()),
-        // 缺票价的恒排最后（升 / 降序都一样），和站站页 `od_sort_key` 同一约定。
-        SortKey::Fare => match route.fare_total_of(online) {
-            Some(fare) => (false, fare),
-            None => (true, 0),
-        },
+        SortKey::Depart => (0, false, route.depart_min()),
+        SortKey::Arrive => (0, false, route.arrive_min()),
+        SortKey::Duration => (0, false, route.total_min()),
+        SortKey::Fare => {
+            let tier = match online {
+                Some(view) if !route.priced_all_online(view) => 1,
+                _ => 0,
+            };
+            match route.fare_total_of(online) {
+                Some(fare) => (tier, false, fare),
+                None => (tier, true, 0),
+            }
+        }
         // 路线视图不提供里程排序（见 `ROUTE_SORT_OPTIONS`），真问到就按出发时间。
-        SortKey::Km => (false, route.depart_min()),
+        SortKey::Km => (0, false, route.depart_min()),
     }
 }
 
 /// 路线视图的排序选项：里程对这种「挑一趟走法」的列表没多大意义，不给。
 ///
-/// 票价按卡片抬头那个合计排——在线查询打开时它是「已查到的实时价 + 其余本地参考价」，
-/// 和站站表「一板查询覆盖全部行」的真价排序不是一回事，chip 上带说明（[`FARE_SORT_TIP`]）。
+/// 票价按卡片抬头那个合计排——在线查询打开时，已查全 12306 实时价的卡排前面，
+/// 还没查全（合计标 `(估)`）的卡固定排后面；和站站表「一板查询覆盖全部行」的
+/// 真价排序不是一回事，chip 上带说明（[`FARE_SORT_TIP`]）。
 const ROUTE_SORT_OPTIONS: &[(SortKey, &str)] = &[
     (SortKey::Depart, "出发"),
     (SortKey::Arrive, "到达"),
@@ -633,9 +646,9 @@ fn sorted<'a>(
 ) -> Vec<&'a Route> {
     let mut routes = routes;
     routes.sort_by_cached_key(|route| {
-        let (missing, value) = route_sort_key(route, sort.key, online);
+        let (tier, missing, value) = route_sort_key(route, sort.key, online);
         let value = if sort.desc { -value } else { value };
-        (missing, value)
+        (tier, missing, value)
     });
     routes
 }
@@ -905,8 +918,8 @@ fn card_ui(
                 (false, false, _) => FARE_TOTAL_TIP,
             },
         );
-        // 混了本地参考价就标一个 (估)：「按票价排」比的就是这个数，不标出来，
-        // 用户会以为它和旁边的实时价是同一把尺子。
+        // 混了本地参考价就标一个 (估)：按票价排时它归到未查全档，不拿它和旁边的
+        // 完整实价直接比大小；不标出来，用户会以为两把尺子一样。
         if mixed {
             ui.label(meta(FARE_MIXED_MARK).weak())
                 .on_hover_text(FARE_MIXED_TOTAL_TIP);
@@ -957,19 +970,22 @@ const FARE_STRUCK_LEG_TIP: &str = "12306 未返回这趟车的票价与余票；
 const FARE_ONLINE_TOTAL_TIP: &str = "12306 实时价；各段分别计价，和同里程直达票不同价";
 /// 合计里还有没查到实时价的段（那几段用的是本地参考价）。
 const FARE_MIXED_TOTAL_TIP: &str = "这张卡里有的段还没查到 12306 实时价，合计用本地参考价补齐；\
-各段那个价后面标着 (估) 的就是还没查到的";
+各段那个价后面标着 (估) 的就是还没查到的。它只作参考：按票价排时不会和已查全 \
+12306 实时价的卡直接比大小";
 /// 合计里混了本地参考价时那个小标记：半角括号，和跨天的 `(+1)` 同一形式。
+/// 按票价排时这种卡固定归在未查全档。
 const FARE_MIXED_MARK: &str = "(估)";
 /// 合计用的是盘上缓存（上次查到的真价）时那个小标记。
 const FARE_STALE_MARK: &str = "(旧)";
 /// 旧价合计的悬停：只说态度，具体日期由调用处拼。
 const FARE_STALE_TOTAL_TIP: &str = "这张卡用的是上次查到的 12306 价格，正在刷新";
-/// 「票价」排序 chip 的说明：排的就是卡上那个合计。
-const FARE_SORT_TIP: &str = "按卡片抬头那个价排：实时价优先，没查到的段用本地参考价\
-（合计后面标 (估) 的就是这种）；按票价排时会给本地价最低的几张中转卡查实时价";
+/// 「票价」排序 chip 的说明：排的就是卡上那个合计，但未查全档固定排后面。
+const FARE_SORT_TIP: &str = "按卡片抬头那个价排：已查全 12306 实时价的卡在前，\
+还没查全（合计标 (估)）的卡固定在后、不拿估算和实价直接比；\
+按票价排时会给本地价最低的几张中转卡查实时价";
 /// 票价补全进度那一行的悬停说明。
 const FARE_FILL_TIP: &str = "按票价排时会给本地价最低的几张中转卡查实时价：\
-刚打开时还没查到的卡标着 (估)，它们的位置会随实时价到达调整，查完就稳了";
+刚打开时还没查到的卡标着 (估)、排在后档；查全实时价的卡会升到前档，查完就稳了";
 /// 整条路线的票价是各段**分别买票**之和。
 const FARE_TOTAL_TIP: &str = "各段分别计价的合计；中转不在通票里，和同里程直达票不同价";
 
@@ -2255,7 +2271,7 @@ mod tests {
         let shown = sorted(vec![&local_route, &online_route], sort, Some(view));
         assert_eq!(
             shown[0].legs[0].train, "G1",
-            "卡上 ￥500 的那条排在 ￥800 前面"
+            "已查全实价的 G1 排在未查全（本地 800）的 G2 前面"
         );
         // 同一组数据、关掉在线：只按本地价排，结论反过来。
         let local_only = sorted(vec![&local_route, &online_route], sort, None);
@@ -2263,6 +2279,44 @@ mod tests {
             local_only[0].legs[0].train, "G2",
             "只看本地价时 800 在前（证明排序键真的用了在线价）"
         );
+    }
+
+    /// 在线打开时，未查全（合计混了本地估算的 `(估)`）的卡即使估算更便宜，
+    /// 也不能排到已查全 12306 实时价的卡前面；升序降序都一样。
+    #[test]
+    fn fare_sort_keeps_unpriced_tier_after_fully_online() {
+        let date = test_date();
+        let mut full = direct("06:00", 30);
+        full.legs[0].fare = Some(900); // 本地参考价 900，稍后被实时价替代
+        let mut partial = Route {
+            legs: vec![timed_leg(2, 10, 20, 420, 450)],
+        };
+        partial.legs[0].fare = Some(100); // 没查在线，只有更便宜的本地估算
+
+        let mut queries = OnlineQueries::default();
+        queries.seed_for_test(date, "甲", "乙", vec![online_row("G1", 500)]);
+        let view = OnlineView {
+            queries: &queries,
+            date,
+        };
+        for desc in [false, true] {
+            let shown = sorted(
+                vec![&partial, &full],
+                SortState {
+                    key: SortKey::Fare,
+                    desc,
+                },
+                Some(view),
+            );
+            assert_eq!(
+                shown[0].legs[0].train, "G1",
+                "已查全实价（500）的卡排在未查全估算（100）前（desc={desc}）"
+            );
+            assert_eq!(
+                shown[1].legs[0].train, "G2",
+                "估算卡归在未查全档，不因更便宜跨到实价档前面"
+            );
+        }
     }
 
     /// 盘上的旧价：首帧就能用它排序，但合计标 `(旧)` 而不是 `(估)`；
