@@ -14,7 +14,7 @@ use crate::columns::ColumnGroup;
 use crate::config::Tab;
 use crate::online::{OnlineFare, OnlineQueries, OnlineRow};
 use crate::route;
-use crate::train_online::{State as OnlineTrainState, TrainLookup};
+use crate::train_online::{State as OnlineTrainState, TrainLookup, is_valid_code};
 use crate::{columns, config, fonts, theme};
 use lltdb::date::{date_window, date_ymd, from_ymd, weekday_cn, ymd};
 use lltdb::extras::{DiningCar, Duty, DutySegment, ViaPoint};
@@ -297,7 +297,7 @@ pub struct LltApp {
 
     train_query: String,
     train_results: Vec<TrainSummary>,
-    /// 车次本地库没命中时，向 12306 兜底查这趟车的在线时刻表（见 `train_online`）。
+    /// 车次输入停下来且格式合规时，向 12306 查这趟车的在线时刻表（见 `train_online`）。
     train_online: TrainLookup,
     /// 站站补录行 / 「← 上一个车次」点开的在线详情：单独一个查询器，不和车次页那个抢
     /// （车次页在自己那一帧按输入框 `sync`，两边共用一份状态会互相作废、来回发请求）。
@@ -976,10 +976,8 @@ impl LltApp {
         };
         self.error = error;
         self.train_results = results;
-        // 本地命中就不再问 12306；上一趟车的在线结果也别留在界面上。
-        if !self.train_results.is_empty() {
-            self.train_online.cancel();
-        }
+        // 不再因本地命中取消在线查询：输入停下来后照样自动查 12306（见 `train_results_ui`），
+        // 换车次 / 换日期由 `TrainLookup::sync` 自己按 key 作废旧结果。
         self.table_cursor = TableCursor::at(self.train_results.len());
     }
 
@@ -2036,12 +2034,26 @@ impl LltApp {
     fn train_results_ui(&mut self, ui: &mut Ui, bar: bool) {
         ui.add_space(theme::GAP_S);
 
-        if self.train_query.trim().is_empty() {
+        let code = normalize_code(&self.train_query);
+        if code.is_empty() {
+            self.train_online.cancel();
             empty_state(ui, "车次", "输入车次号开始查询，支持部分匹配（如 902）。");
             return;
         }
+        let date = self.dates.train;
+        // 本地是否命中都按「输入停顿」自动联网；`sync` 内部先校验格式、按防抖排队。
+        self.train_online.sync(ui.ctx(), &code, date);
         if self.train_results.is_empty() {
-            self.online_train_ui(ui, bar);
+            if !is_valid_code(&code) {
+                self.train_online.cancel();
+                empty_state(
+                    ui,
+                    "车次格式不正确",
+                    "车次号应为 0 或 1 个字母加数字，例如 G1、54。",
+                );
+                return;
+            }
+            self.online_train_ui(ui, bar, &code, date);
             return;
         }
 
@@ -2116,15 +2128,12 @@ impl LltApp {
         )
     }
 
-    /// 本地一条都没搜到时的在线兜底：问 12306 要这趟车的时刻表。
+    /// 本地一条都没搜到时的在线结果：展示 12306 查回来的这趟车时刻表。
     ///
-    /// 口径同原应用的车次查询——本地不命中就整表换成在线结果，不再混本地数据；
-    /// 本地命中时连请求都不发（`refresh_train_search` 里直接 `cancel`）。查询页只画
-    /// 一行结果，停站表放在详情里（点行 / 方向键 + 回车就开）。
-    fn online_train_ui(&mut self, ui: &mut Ui, bar: bool) {
-        let code = normalize_code(&self.train_query);
-        let date = self.dates.train;
-        self.train_online.sync(ui.ctx(), &code, date);
+    /// 请求由 `train_results_ui` 在输入停顿后统一发起（本地命中也会在后台查）；
+    /// 本地命中时结果表仍优先画本地数据，这里只负责本地不命中时整表换成在线结果。
+    /// 查询页只画一行结果，停站表放在详情里（点行 / 方向键 + 回车就开）。
+    fn online_train_ui(&mut self, ui: &mut Ui, bar: bool, code: &str, date: Date) {
         // `state` 会借住 `train_online`：要改它（重试）或改别的字段之前先把状态用完。
         let mut open_detail = false;
         {
@@ -2134,18 +2143,18 @@ impl LltApp {
                 train_columns,
                 ..
             } = self;
-            match train_online.state(&code, date) {
+            match train_online.state(code, date) {
                 OnlineTrainState::Ready(timetable) => {
                     // 一行结果也要能用方向键 / 回车打开详情，先把光标落上。
                     if table_cursor.row.is_none() {
                         table_cursor.row = Some(0);
                     }
                     if !bar {
-                        online_query_line(ui, &code, date, timetable);
+                        online_query_line(ui, code, date, timetable);
                     }
                     open_detail = Self::online_row_table(
                         ui,
-                        &code,
+                        code,
                         date,
                         timetable,
                         table_cursor,
@@ -6323,12 +6332,12 @@ fn online_query_line(ui: &mut Ui, code: &str, date: Date, timetable: &TrainTimet
     ui.add_space(theme::GAP_XS);
 }
 
-/// 在线兜底没查到时：保留原来的空状态 + 一行原因 + 重试。
+/// 在线没查到时：保留原来的空状态 + 一行原因 + 重试。
 fn online_train_failed_ui(ui: &mut Ui, error: &str, retry: impl FnOnce()) {
     empty_state(
         ui,
         "没有匹配的车次",
-        "本地库没有收录时，会向 12306 再查一次在线时刻表。",
+        "车次号格式正确，但本地库没有收录、12306 也没查到这趟车。",
     );
     ui.add_space(theme::GAP_S);
     ui.vertical_centered(|ui| {

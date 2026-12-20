@@ -17,7 +17,7 @@
   按页面语义（离站日 / 到站日）把 `state` 写进每行；规则表缓存在 `Db`（`train_rule` / `run_state` /
   `rules`），界面与 CLI 不自己读 `train_rules`、不叠 `origin_ymd`。
 - **在线层只管网络**：`lltnet` 不碰 GUI / 数据库；`gui/src/online.rs` 的站站实时票价/余票、
-  `gui/src/train_online.rs` 的车次在线兜底与详情查询都在后台 worker，不在 UI 线程联网。
+  `gui/src/train_online.rs` 的车次在线查询与详情查询都在后台 worker，不在 UI 线程联网。
   只有一个在线开关 `OdSettings.online`（默认关）；在线开关不可在触摸屏重复出现（只留底栏）。
 - **数据页** `gui/src/data.rs` 管检查更新、下载重建、备份导入导出与恢复页；库不可用先走
   `DataPage::local_problem` / 恢复页，不带着坏库进查询页。
@@ -82,7 +82,8 @@
 - **在线查询**：站站在线（`OdSettings.online` 默认关）由 `online.rs` 单/多 worker（+ `Gate` 限速）
   只调 `lltnet::Client::tickets`，缓存 60s、普通失败 30s 重试、确定性失败（`Error::deterministic()`：
   12306 不卖这天 / 配置 / 无电报码）不自动重试；按 `(from,to,date)` 去重，同城按 `aliases` 归到组内
-  代表站查一次，补录行按车次/上下车站去重；车次页兜底 `train_online.rs` 只在本地搜不到时联网；
+  代表站查一次，补录行按车次/上下车站去重；车次页 `train_online.rs` 在输入停顿且格式合规
+  （0 或 1 个字母加数字）后自动联网，本地有结果也会在后台查；
   在线详情唯一入口 `open_online_train(code, date)`，核对 `(车次, 日期)`，失败留在「重试」一档。
   `LLT_ONLINE_BASE` 方便本地 mock；UI 线程不直接联网。更改在线行为先看 `docs/gui-notes.md` 的
   「在线查询」「路线」两节和 `online.rs` / `route.rs` 模块文档。

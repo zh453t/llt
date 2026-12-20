@@ -1,9 +1,10 @@
-//! 车次本地库没命中时，向 12306 兜底查这趟车的在线时刻表。
+//! 车次页在输入停下来后，向 12306 自动查这趟车的在线时刻表。
 //!
-//! 只在「本地一条都没搜到」时工作（等价于原应用的车次查询：本地不命中就整表换成在线
-//! 时刻表），本地命中时由界面调 [`TrainLookup::cancel`] 收掉。一次只查一个车次，
+//! 联网前先校验输入格式：0 或 1 个字母加至少一位数字（如 `G1` / `54`），不合规不查。
+//! 不再等「本地一条都没搜到」才查；本地有结果时照样在后台查，界面仍优先展示本地结果，
+//! 在线结果在本地未命中时整表展示，也留给在线详情直接使用。一次只查一个车次，
 //! 换车次 / 换日期即作废在途结果；输入还要打字时先按 [`DEBOUNCE`] 等一手，
-//! 不然每敲一个字母都会发一次「本地查不到」的请求。
+//! 不然每敲一个字母都会发一次请求。
 //!
 //! 拿到的是 12306 的时刻表：站名、到点、开点、跨天、车型。没有里程 / 站台 / 票价，
 //! 所以这份结果只画一张停站表，不写库、也不顶替本地数据。
@@ -17,6 +18,19 @@ use lltnet::TrainTimetable;
 
 /// 输入停下来多久才发请求（车次号是一边打字一边查的）。
 const DEBOUNCE: Duration = Duration::from_millis(450);
+
+/// 输入是不是合规的车次号：0 或 1 个字母加至少一位数字。
+///
+/// 传入的应是去掉空白、全角转半角并转大写后的车次号（见 `normalize_code`）。
+pub fn is_valid_code(code: &str) -> bool {
+    let bytes = code.as_bytes();
+    let digits = match bytes.split_first() {
+        Some((first, rest)) if first.is_ascii_alphabetic() => rest,
+        Some(_) => bytes,
+        None => return false,
+    };
+    !digits.is_empty() && digits.iter().all(u8::is_ascii_digit)
+}
 
 /// 一次查询的条件：车次号 + 查询日期。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -128,7 +142,7 @@ impl TrainLookup {
 
     fn sync_inner(&mut self, ctx: &egui::Context, code: &str, date: Date, debounce: bool) {
         let key = Key::new(code, date);
-        if key.code.is_empty() {
+        if !is_valid_code(&key.code) {
             self.cancel();
             return;
         }
@@ -161,6 +175,11 @@ impl TrainLookup {
             None => true,
         };
         if !due {
+            // 本地有结果时界面不画「正在查询」，必须自己约下一次重绘，
+            // 否则停下输入后没有事件，防抖到点也不会发请求。
+            if let Some(since) = self.pending.as_ref().and_then(|pending| pending.since) {
+                ctx.request_repaint_after(DEBOUNCE.saturating_sub(since.elapsed()));
+            }
             return;
         }
 
@@ -300,6 +319,35 @@ mod tests {
         assert_eq!(key().code, "V3472");
         assert!(key().matches("V3472", Date::new(2026, 12, 10).unwrap()));
         assert!(!key().matches("V3472", Date::new(2026, 12, 11).unwrap()));
+    }
+
+    #[test]
+    fn valid_code_is_optional_letter_plus_digits() {
+        for code in ["G1", "D1234", "54", "K54", "T902"] {
+            assert!(is_valid_code(code), "{code} 应当是合规车次号");
+        }
+        for code in ["", "G", "G1A", "1G", "AB12", "G1/2", "G-1", "车1"] {
+            assert!(!is_valid_code(code), "{code} 不应当通过校验");
+        }
+    }
+
+    #[test]
+    fn invalid_code_never_reaches_the_worker() {
+        let ctx = egui::Context::default();
+        let mut lookup = TrainLookup::default();
+        let (job_tx, job_rx) = channel::<Job>();
+        let (_msg_tx, msg_rx) = channel::<Msg>();
+        lookup.tx = Some(job_tx);
+        lookup.rx = Some(msg_rx);
+
+        for code in ["G", "G1A", "AB12"] {
+            lookup.sync_now(&ctx, code, key().date);
+            assert!(
+                job_rx.try_recv().is_err(),
+                "不合规的 {code} 不应发出在线查询"
+            );
+            assert!(matches!(lookup.state(code, key().date), State::Idle));
+        }
     }
 
     #[test]

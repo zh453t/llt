@@ -14,7 +14,7 @@
 | `gui/src/route.rs` | 路线视图：`Route` / `Leg`、筛选/排序、卡片、参数折叠、在线卡挑选 | 路线数据模型、卡片绘制、中转展示、路线排序 |
 | `gui/src/online.rs` | 站站在线票价/余票 worker、缓存、补录、同城别名归并、确定性失败 | 在线查询调度/缓存/接口适配 |
 | `gui/src/fares.rs` | `llt-fares.json` 盘上缓存（只存票价） | 缓存结构/失效/图标标记 |
-| `gui/src/train_online.rs` | 车次页在线兜底 worker 与请求状态 | 车次搜索联网兜底 |
+| `gui/src/train_online.rs` | 车次页在线查询 worker 与请求状态 | 车次搜索联网查询 |
 | `gui/src/columns.rs` | 四张表的列定义、em 宽度、显隐/排序、自动列集合 | 新增/调整列、列宽系数 |
 | `gui/src/data.rs` | 数据页：版本检查、下载重建、备份导入导出、恢复页 | 数据维护流程/恢复页 |
 | `gui/src/config.rs` | `llt-gui.json` 读写、字段与回退、路径解析、配置结构 | 新增持久化设置、改配置 schema |
@@ -43,7 +43,7 @@
   `online_wanted`、`max_wait_hours` / `params_dirty`、`params_open`。
 - **`OnlineQueries`（`online.rs`）**：查询身份 `QueryId`、站对结果缓存、飞行中任务与 worker 通道、
   盘上旧价 `stale`、落盘 dirty/节流。
-- **`TrainLookup`（`train_online.rs`）**：车次在线兜底请求/结果/防抖与作废代次。
+- **`TrainLookup`（`train_online.rs`）**：车次在线查询请求/结果/防抖、格式校验与作废代次。
 - **`Db`（`lltdb`）**：连接 + 规则表缓存 + 中转全库图缓存；`Db::open` 后只读，重开库要清界面 fare 缓存。
 - **`theme` 全局**：`POINTER`（鼠标/触摸）、`ROW_PERCENT` 进程内设置一次；`fonts::install` 在启动装字体。
 - **`clock`**：`LLT_TODAY` / `LLT_NOW` 进程级覆盖；`clock::today/minute_of_day/hm/timestamp_secs/stamp_minute`
@@ -59,7 +59,7 @@
 | 改详情/停站表/经由表/经由页 | `gui/src/app.rs`（`detail_ui` / `stops_table_ui` / `via_*` / `entry_bar_ui`） | `docs/gui-notes.md` 详情段；行高/换行/滚动约束 |
 | 改路线视图卡片/筛选/参数/在线选卡 | `gui/src/route.rs` | `RouteState`、`OnlineView`、`online_keys`；`app.rs::od_route_ui` 接线 |
 | 改站站在线查询/余票/补录/缓存 | `gui/src/online.rs`、`lltnet` | 同城 `aliases`、`fares.rs` 落盘、`online.rs` 测试、`LLT_ONLINE_BASE` |
-| 改车次页在线兜底/在线详情 | `gui/src/train_online.rs`、`app.rs::open_online_train` | `detail_lookup` 独立于 `train_lookup`，核对（车次，日期） |
+| 改车次页在线查询/在线详情 | `gui/src/train_online.rs`、`app.rs::open_online_train` | `detail_lookup` 独立于 `train_lookup`，核对（车次，日期） |
 | 改设置/持久化/配置字段 | `gui/src/config.rs`、`app.rs` | `docs/gui-config.md`、旧键 alias、`persisted` 去抖、备份兼容 |
 | 改主题/字号/尺寸/间距/响应式阈值 | `gui/src/theme.rs`、`app.rs` 布局分支 | `gui/AGENTS.md` 硬约束；场景脚本验宽窄/浅深 |
 | 改字体/粗体/中文回退 | `gui/src/fonts.rs` | 唯一 `cfg(target_os)` 例外；`fonts::tests`／`columns` 度量 |

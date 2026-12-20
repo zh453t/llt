@@ -172,16 +172,16 @@
   `ColumnGroup::group()` 决定哪些列收进分组，分组列在 `order` 里固定排末尾，拖动下标要用
   `(order 下标, 矩形)` 映射。卧铺一格并列三档 / 两档，超宽省略号收尾；所有票价列共用 `Fare`
   与同一份悬停提示（四档 + `p*` / `rwp` / `dwp` 两价记录）。
-- **车次页的在线兜底默认就开，没有开关**（与原应用同口径：本地库一条都搜不到时才联网）：
-  `refresh_train_search` 发现 `search_trains` 返回空就在 `gui/src/train_online.rs` 排队
-  （单 worker + `mpsc`，450 ms 防抖，换车次 / 换日期作废在途结果，本地一命中就 `cancel`），
+- **车次页的在线查询默认就开，没有开关**：输入停顿 450 ms 且格式合规（0 或 1 个字母加数字，
+  如 `G1` / `54`）就自动联网，不再等 `search_trains` 返回空；本地命中时后台照样查，界面仍优先
+  显示本地结果。请求在 `gui/src/train_online.rs` 排队
+  （单 worker + `mpsc`，换车次 / 换日期作废在途结果，清空输入 `cancel`），
   `lltnet::Client::timetable` 先查 `search/v1/train/search`（只认车次号完全相等的那条），
   再拉 `otn/queryTrainInfo`。**查询页只画一行结果，停站表进详情**：`ONLINE_TRAIN_INDEX`（`-1`）
   是合成出来的假下标，详情由 `online_detail()` 造的一个 `TrainDetail` 表达，走同一套 `detail_ui`。
   因此停站列只留在线给得出的五列（`ONLINE_STOP_COLUMNS`；用户勾的里程 / 均速会被滤掉，
   只勾了它们时回到默认五列）、没有经由 / 交路 / 餐车，开行计划靠 `RunPlan::available = false`
-  关掉；「← 上一个车次」回在线车次时用 `online_detail_cache`（12306 的结果在本地命中时就
-  `cancel` 掉了）。不要再另写一套停站表。
+  关掉；「← 上一个车次」回在线车次时用 `online_detail_cache`。不要再另写一套停站表。
 - **在线详情只有一个入口 `open_online_train(车次, 日期)`**（车次页兜底、站站补录行、「← 上一个
   车次」都走它）：手上已经有时刻表（本次会话查过 / 车次页刚查过 / 上次看过）就直接换成详情页，
   否则先占住详情位画「正在查询」，`resolve_detail_pending` 拿到结果再换页；失败留在这一档给
