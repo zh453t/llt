@@ -67,7 +67,8 @@
 - **站站 / 路线**：路线视图在 `gui/src/route.rs`（`Route.legs` 不写死段数；直达 `Route::direct`，
   中转 `Route::from_plan`）。路线卡片逐帧画，票价由 `ensure_od_fares` 预算、禁止画时查库；
   跨天标记 `(+N)` 基准是本卡首段发车日（`day_offset`），表格列同理用 `time_cell`；
-  排序/筛选在 `cards_ui` 现做（只列当日开行且出发不早于窗口的，直达不删，中转 `pareto_transfers`）。
+  排序/筛选在 `cards_ui` 现做（只列当日开行且出发不早于窗口的，直达不删，中转 `pareto_transfers`；
+  中转查询打开同城异站换乘，不同首段各自保留）。
   触摸屏路线参数折叠在 `RouteState.params_open`（`summary_ui` 一行，点开 `window_ui` + `wait_ui`），
   排序 chips 桌面在卡片上方、触摸在底栏；时间用小时/分钟 `DragValue`。中转查询按需在
   `refresh_od_transfers` 查一次；在线只查「看得见的卡」（`ONLINE_CARDS`/`ONLINE_CARDS_FARE`，

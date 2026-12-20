@@ -28,8 +28,9 @@
 //! 两行——它们各占 45 点，铺开就是屏高的六分之一，卡片只剩一两张。
 //! 只列当天真能走的：当日不开行的一律不列，出发早于窗口的也排出去——列出来却走不了的
 //! 路线比空列表更糟。**直达一条不删**（这是时刻表视图，用户按发车挑）；中转只留
-//! 「同一发车档内不受支配」的（见 [`pareto_transfers`]），否则同一对车换个中转站、
-//! 或同一小时里又慢又绕的那几条会把列表占满。
+//! 「同一发车档、同一首段内不受支配」的（见 [`pareto_transfers`]），否则同一对车换个
+//! 中转站、或同一小时里又慢又绕的那几条会把列表占满；不同首段各自保留，
+//! 同城异站换乘（北京西→北京南）也照常列出。
 //!
 //! 时间窗口用**小时 / 分钟两个 `DragValue`**，不用「288 项的下拉列表」：`DragValue` 既能
 //! 拖也能点开直接敲数字（键盘输入），也是 egui 作者在 Q&A 里给的做法（emilk/egui#4379）。
@@ -425,7 +426,7 @@ fn keeps(route: &Route, state: &RouteState) -> bool {
 const TRANSFER_BUCKET_MIN: i64 = 60;
 
 /// 每个发车小时最多摆几条中转：多了就是同一小时里「差十几分钟」的同款卡片。
-const TRANSFER_PER_BUCKET: usize = 3;
+const TRANSFER_PER_BUCKET: usize = 4;
 
 /// 耗时超过「这条线上最快的中转」几倍就不要了。
 ///
@@ -433,11 +434,14 @@ const TRANSFER_PER_BUCKET: usize = 3;
 /// 用来兜住「等 7 小时换一趟车」那种虽然合法、但不该当推荐摆出来的方案。
 const TRANSFER_MAX_SLOWDOWN: i64 = 2;
 
-/// 中转只留同一发车小时里「不输给同档任何走法」的那几条，直达车次**一条不删**。
+/// 中转只留同一发车小时里、**同一首段且同一换乘站**内「不输给同档任何走法」的那几条，
+/// 直达车次**一条不删**。
 ///
-/// 同一小时里，若有一条发车不更早、到达不更晚、换乘次数不多于它的（直达也算），
-/// 这条中转就没有留的理由——「晚走还早到」的那条已经把它的价值包圆了。另外，
-/// 耗时超过这条线上最快中转 [`TRANSFER_MAX_SLOWDOWN`] 倍的也一并去掉。比的是
+/// 同一小时里，若有一条首段和换乘站都相同（或任意直达）的走法发车不更早、到达不更晚、
+/// 换乘次数不多于它，这条中转就没有留的理由——换个接续更慢的那条已经被包圆了。只跟
+/// 同首段同换乘站比：不同首段（不同车次 / 上车时刻）各算各的，同城异站换乘（北京西下车
+/// 去北京南上车）也各自保留，不能因为另一站慢几分钟就整条删掉。直达仍可淘汰同小时中转。
+/// 另外，耗时超过这条线上最快中转 [`TRANSFER_MAX_SLOWDOWN`] 倍的也一并去掉。比的是
 /// 到达 / 出发 / 换乘次数 / 历时，**不比票价**：本地票价是按里程分档的普速表价，
 /// 不是真钱，拿它当门槛会把动车按硬座算，反而误删。
 ///
@@ -469,6 +473,8 @@ fn pareto_transfers(routes: Vec<&Route>) -> Vec<&Route> {
                     && routes[index].total_min() <= fastest_transfer * TRANSFER_MAX_SLOWDOWN
                     && !group.iter().any(|&other| {
                         other != index
+                            && (routes[other].legs.len() == 1
+                                || same_first_leg(routes[other], routes[index]))
                             && routes[other].depart_min() >= routes[index].depart_min()
                             && routes[other].arrive_min() <= routes[index].arrive_min()
                             && routes[other].legs.len() <= routes[index].legs.len()
@@ -495,6 +501,25 @@ fn pareto_transfers(routes: Vec<&Route>) -> Vec<&Route> {
         .filter(|(index, _)| keep[*index])
         .map(|(_, route)| route)
         .collect()
+}
+
+/// 两条路线是不是同一首段（车次 + 上车站 + 下车站）且在同一换乘站上车。
+///
+/// `pareto_transfers` 只在这层内比较支配关系；不同首段是用户按时刻表挑的
+/// 不同出发选项，同首段不同换乘站（同站换乘 vs 同城异站换乘）也各算各的。
+fn same_first_leg(left: &Route, right: &Route) -> bool {
+    let (Some(left_first), Some(right_first)) = (left.legs.first(), right.legs.first()) else {
+        return false;
+    };
+    if left_first.train_index != right_first.train_index
+        || left_first.from_index != right_first.from_index
+        || left_first.to_index != right_first.to_index
+    {
+        return false;
+    }
+    let left_board = left.legs.get(1).map(|leg| leg.from_index);
+    let right_board = right.legs.get(1).map(|leg| leg.from_index);
+    left_board == right_board
 }
 
 /// 卡片身份：首段与末段的 (车次, 上车站, 下车站)。
@@ -2573,16 +2598,56 @@ mod tests {
     }
 
     #[test]
-    fn each_departure_hour_keeps_at_most_three() {
-        // 同一小时里 5 条互不支配（到达越来越早）的中转：只摆到得最早的 3 条。
+    fn each_departure_hour_keeps_at_most_the_bucket_cap() {
+        // 同一小时里 5 条互不支配（到达越来越晚）的中转：只摆到得最早的 4 条。
         let routes: Vec<Route> = (0..5)
             .map(|index| timed_route(1, 2, 480 + index * 5, 900 + index * 10, 2))
             .collect();
         let kept = pareto_transfers(routes.iter().collect());
-        assert_eq!(kept.len(), TRANSFER_PER_BUCKET, "同一小时最多摆三条");
-        // 留下的是到达最早的那三条。
+        assert_eq!(kept.len(), TRANSFER_PER_BUCKET, "同一小时最多摆档内上限条");
+        // 留下的是到达最早的那几条。
         let arrives: Vec<i64> = kept.iter().map(|route| route.arrive_min()).collect();
-        assert_eq!(arrives, vec![900, 910, 920]);
+        assert_eq!(arrives, vec![900, 910, 920, 930]);
+    }
+
+    #[test]
+    fn same_first_leg_with_another_transfer_station_is_kept() {
+        // 同一趟首段到北京西，一条从北京丰台接 Z281、一条同城跨站去北京南接 D13；
+        // Z281 早到 6 分钟，也不能把北京南那条同城换乘删掉。
+        let fengtai = Route {
+            legs: vec![
+                timed_leg(1, 10, 100, 453, 490),
+                timed_leg(2, 101, 20, 1150, 1746),
+            ],
+        };
+        let south = Route {
+            legs: vec![
+                timed_leg(1, 10, 100, 453, 490),
+                timed_leg(3, 102, 20, 1176, 1752),
+            ],
+        };
+        let kept = pareto_transfers(vec![&fengtai, &south]);
+        assert_eq!(kept.len(), 2, "同首段不同换乘站的两条都要留");
+    }
+
+    #[test]
+    fn different_first_legs_are_kept_even_when_a_later_one_arrives_same_time() {
+        // 两条中转走同一趟接续、同一时刻到；首段是不同车次（早一班 / 晚一班）。
+        // 早一班仍是按时刻表可挑的选项，不能被晚一班那条支配删掉。
+        let early = Route {
+            legs: vec![
+                timed_leg(1, 10, 100, 480, 600),
+                timed_leg(3, 100, 20, 620, 780),
+            ],
+        };
+        let later = Route {
+            legs: vec![
+                timed_leg(2, 10, 100, 500, 600),
+                timed_leg(3, 100, 20, 620, 780),
+            ],
+        };
+        let kept = pareto_transfers(vec![&early, &later]);
+        assert_eq!(kept.len(), 2, "不同首段的方案各留一条");
     }
 
     #[test]

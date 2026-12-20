@@ -36,8 +36,9 @@
 //!    不再回 SQL 做多表 join；
 //! 2. 先用「结构性可达集」剪枝：`near[j]` = 再坐 j 段（或更少）能到终点的车站集合，
 //!    第 k 段的下车站必须落在 `near[max_legs - k]` 里；跨站换乘时同城车站算进来；
-//! 3. 每个（车站，已乘段数）最多留 3 个最早到达的标签，
+//! 3. 每个（车站，已乘段数）按**首段发车小时**分档保留最早到达的标签（档内最多 3 个），
 //!    同一个车站重复到达且不更早的直接丢掉；回到已经过的车站、回到出发站的直接丢掉；
+//!    不按全站只留最早 3 条——否则从枢纽一早有好几趟车时，后面的首段根本不被展开；
 //! 4. 到终点的标签即为方案，最后按首段发车时间排序，按「车次串 + 起终点 + 发到时刻」
 //!    去重（同一对车换个中转站只留一条），再按首段收一遍、截断。
 //!
@@ -86,11 +87,20 @@ pub const DEFAULT_MAX_TOTAL: i64 = 3 * DAY;
 /// 再多就不是中转而是绕路了，搜索范围也会随段数明显变大；超过按这个值算。
 pub const MAX_TRANSFERS: usize = 5;
 
-/// 每个（车站，已乘段数）最多保留几个标签。
+/// 每个（车站，已乘段数、首段发车小时档）最多保留几个标签。
 ///
-/// 留多个是为了「快车到得早」之外还能看到别的接续：同一个车站只留最早的一条，
+/// 留多个是为了「快车到得早」之外还能看到别的接续：同一个档里只留最早的一条，
 /// 后面的车次就只能在更慢的路径上出现。取 3 是对结果多样性与耗时的折中。
-const LABELS_PER_STATION: usize = 3;
+const LABELS_PER_BUCKET: usize = 3;
+
+/// 标签分档宽度（分钟）：按**首段发车时刻**的小时分档。
+///
+/// 不能按车站只留全局最早的几条：市域 / 城际枢纽一早有好几趟去同一换乘站的车，
+/// 全局只留 3 条会把下午出发的首段全剪掉，路线视图只剩早上两三条方案。
+const LABEL_BUCKET_MIN: i64 = 60;
+
+/// 每个（车站，已乘段数）的标签总数上限，防止首段在枢纽站铺出整天几十条。
+const LABELS_PER_STATION_MAX: usize = 24;
 
 /// 开行周期表最多往后顺延几天（防脏数据把循环拖长）。
 const MAX_RULE_DAYS: i64 = 32;
@@ -1150,24 +1160,73 @@ impl<'a> Search<'a> {
         false
     }
 
-    /// 收进下一轮（每个车站只留最早到的几条）。
+    /// 收进下一轮：同一站按首段发车小时分档，档内只留最早到的几条。
+    ///
+    /// 先做支配剔除（更晚发车、更早到达的标签支配另一条），再管档内与总上限；
+    /// 这样既能留住各时段的首段，又不会让同一小时里的同款路径把队列撑爆。
     fn offer(&mut self, label: Label, next: &mut [Vec<u32>]) {
+        let arena = &self.arena;
         let slots = &mut next[label.station as usize];
-        if slots
-            .iter()
-            .any(|&id| self.arena[id as usize].arr_abs == label.arr_abs)
-        {
+        if slots.iter().any(|&id| {
+            let other = &arena[id as usize];
+            other.arr_abs == label.arr_abs
+                || (other.start_abs >= label.start_abs
+                    && other.arr_abs <= label.arr_abs
+                    && other.legs <= label.legs)
+        }) {
             return;
         }
-        if slots.len() >= LABELS_PER_STATION
-            && self.arena[*slots.last().expect("slots is full") as usize].arr_abs <= label.arr_abs
-        {
-            return;
+        slots.retain(|&id| {
+            let other = &arena[id as usize];
+            !(label.start_abs >= other.start_abs
+                && label.arr_abs <= other.arr_abs
+                && label.legs <= other.legs)
+        });
+        let bucket_of = |id: u32| arena[id as usize].start_abs.div_euclid(LABEL_BUCKET_MIN);
+        let bucket = label.start_abs.div_euclid(LABEL_BUCKET_MIN);
+        let same_bucket: Vec<usize> = slots
+            .iter()
+            .enumerate()
+            .filter(|&(_, &id)| bucket_of(id) == bucket)
+            .map(|(position, _)| position)
+            .collect();
+        if same_bucket.len() >= LABELS_PER_BUCKET {
+            let worst = *same_bucket
+                .iter()
+                .max_by_key(|&&position| {
+                    let id = slots[position];
+                    (arena[id as usize].arr_abs, id)
+                })
+                .expect("same_bucket 非空");
+            if arena[slots[worst] as usize].arr_abs <= label.arr_abs {
+                return;
+            }
+            slots.remove(worst);
+        }
+        if slots.len() >= LABELS_PER_STATION_MAX {
+            // 总上限到了：从最挤的档里删掉到得最晚的那条，让各时段都留着种子。
+            let mut counts: HashMap<i64, usize> = HashMap::new();
+            for &id in slots.iter() {
+                *counts.entry(bucket_of(id)).or_default() += 1;
+            }
+            let crowded = counts
+                .into_iter()
+                .max_by_key(|&(bucket, count)| (count, std::cmp::Reverse(bucket)))
+                .map(|(bucket, _)| bucket)
+                .unwrap_or(bucket);
+            if let Some(victim) = slots
+                .iter()
+                .enumerate()
+                .filter(|&(_, &id)| bucket_of(id) == crowded)
+                .max_by_key(|&(_, &id)| (arena[id as usize].arr_abs, id))
+                .map(|(position, _)| position)
+            {
+                slots.remove(victim);
+            }
         }
         let id = self.push(label);
         let position = slots.partition_point(|&id| self.arena[id as usize].arr_abs < label.arr_abs);
         slots.insert(position, id);
-        slots.truncate(LABELS_PER_STATION);
     }
 
     fn push(&mut self, label: Label) -> u32 {
@@ -1712,6 +1771,27 @@ mod tests {
         assert_eq!(plans.len(), 1, "停开那天应当顺延到开行日");
         assert_eq!(plans[0].legs[1].depart_date, Date::new(2027, 3, 3).unwrap());
         assert_eq!(plans[0].points[0].wait_min, 480 + 2 * DAY - 540);
+    }
+
+    #[test]
+    fn later_first_legs_survive_label_pruning() {
+        // 甲→乙 上午四趟，下午还有一趟 12:00→13:00；乙→丙 14:00 开。
+        // 旧口径每站只留最早 3 条标签，会在乙把下午的首段剪掉，只剩早班方案。
+        let fixture = build(&[
+            spec("G1", &[("甲", 360, 360), ("乙", 420, 420)]),
+            spec("G2", &[("甲", 380, 380), ("乙", 440, 440)]),
+            spec("G3", &[("甲", 400, 400), ("乙", 460, 460)]),
+            spec("G4", &[("甲", 420, 420), ("乙", 480, 480)]),
+            spec("G5", &[("甲", 720, 720), ("乙", 780, 780)]),
+            spec("G6", &[("乙", 840, 840), ("丙", 900, 900)]),
+        ]);
+        let mut query = TransferQuery::new(&[], &[], date());
+        query.max_wait = Some(90);
+        query.max_per_first_leg = 0;
+        let plans = fixture.search(&["甲"], &["丙"], query);
+        assert_eq!(plans.len(), 1, "下午首段不该被早班标签挤掉");
+        assert_eq!(plans[0].legs[0].code, "G5");
+        assert_eq!(plans[0].points[0].wait_min, 60);
     }
 
     #[test]

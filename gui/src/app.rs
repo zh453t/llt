@@ -1228,6 +1228,8 @@ impl LltApp {
             let mut request = TransferQuery::new(&plan.from, &plan.to, plan.date);
             request.max_wait = Some(self.route_state.max_wait_min());
             request.max_transfers = OD_TRANSFER_STOPS;
+            // 同城异站换乘（如 良乡→北京西 后从 北京南 去南京）本身就是可走的换乘方案。
+            request.allow_cross_station = true;
             // 直达走站站结果那一路，这里只要真的换乘过的方案，别重复也别占 `limit`。
             request.min_transfers = 1;
             request.depart_after = 0;
