@@ -50,7 +50,8 @@ pwsh -File scripts\debug\scenario.ps1 -Theme dark -Width 420 -Height 800  # 窄�
   网络下画面一致。
 - 自动挑空闲回环端口给 `EGUI_INSPECTION`，不跟本机已开的 5719 窗口或并行场景抢端口。
 - 数据库：`-Database` / `LLT_DB` 指定；否则优先用本机
-  `out\timetable\llt-timetable.sqlite`，没有则退回提交的 `fixtures\llt-timetable.sqlite`。
+  `out\timetable\llt-timetable.sqlite`，没有或结构版本与当前工具不一致（会打印跳过原因）
+  则退回提交的 `fixtures\llt-timetable.sqlite`；显式指定但结构版本不匹配会直接报错。
 - `-SkipBuild` 跳过 cargo build；`-KeepOpen` 跑完保留 GUI 并打印 pid / inspection 地址，
   可接着用 `target\debug\examples\inspect_client.exe --addr <地址> ...` 调试；并行 agent 同时跑
   同一组参数时用 `-OutDir out\agent\<名字>` 各写各的截图/配置（端口本来就会自动避开）。

@@ -7,8 +7,9 @@
     LLT_NOW）、关闭启动时联网检查（LLT_OFFLINE=1），并挑一个空闲端口给
     EGUI_INSPECTION，避免和本机已开的窗口或并行 agent 抢端口。
 
-    需要本地有时刻表数据库：默认读 out\timetable\llt-timetable.sqlite，
-    也可用 -Database 或 LLT_DB 指定。产物（截图、配置）都落在 out\agent\ 下（被忽略）。
+    需要本地有时刻表数据库：默认优先读 out\timetable\llt-timetable.sqlite，
+    结构版本与当前工具不一致时退回提交的 fixtures\llt-timetable.sqlite，也可用 -Database 或
+    LLT_DB 指定（显式指定但结构版本不匹配会直接报错）。产物（截图、配置）都落在 out\agent\ 下（被忽略）。
 
 .PARAMETER Scenario
     场景名，目前有 smoke：站站查询 → 表格 / 路线切换 → 打开车次详情，并逐步断言。
@@ -72,18 +73,75 @@ function Resolve-RepoPath([string]$Path) {
     return [IO.Path]::GetFullPath((Join-Path $repoRoot $Path))
 }
 
+# 从 crates/lltdata 读当前工具要求的结构版本；读不到返回 $null（不因环境差异阻断场景）。
+function Get-ExpectedSchemaVersion {
+    $exportRs = Join-Path $repoRoot 'crates\lltdata\src\export.rs'
+    if (-not (Test-Path -LiteralPath $exportRs -PathType Leaf)) { return $null }
+    $match = Select-String -LiteralPath $exportRs -Pattern 'pub const SCHEMA_VERSION: i64 = (\d+);' |
+        Select-Object -First 1
+    if ($match) { return $match.Matches[0].Groups[1].Value }
+    return $null
+}
+
+# 读库里的 meta.schema_version。没有 Python / 打不开 / 没 meta 表时返回 $null，
+# 由调用方按「不兼容」处理。
+function Get-DbSchemaVersion([string]$Path) {
+    $code = @'
+import sqlite3, sys
+from pathlib import Path
+try:
+    uri = Path(sys.argv[1]).resolve().as_uri() + '?mode=ro'
+    with sqlite3.connect(uri, uri=True) as conn:
+        row = conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+    if row and row[0]:
+        print(row[0])
+except Exception:
+    sys.exit(1)
+'@
+    try {
+        $output = & python -c $code $Path 2>$null
+        if ($LASTEXITCODE -ne 0) { return $null }
+        $text = ($output | Select-Object -First 1)
+        if ($text) { return "$text".Trim() }
+    } catch { }
+    return $null
+}
+
+$expectedSchema = Get-ExpectedSchemaVersion
 $explicitDb = if ($Database) { $Database } elseif ($env:LLT_DB) { $env:LLT_DB } else { $null }
 if ($explicitDb) {
     $dbPath = Resolve-RepoPath $explicitDb
     if (-not (Test-Path -LiteralPath $dbPath -PathType Leaf)) {
         throw "找不到指定的时刻表数据库：$dbPath（-Database / LLT_DB）"
     }
+    $actualSchema = Get-DbSchemaVersion $dbPath
+    if ($expectedSchema -and $actualSchema -ne $expectedSchema) {
+        $found = if ($actualSchema) { "v$actualSchema" } else { '未知（打不开或无 meta 表）' }
+        throw "指定的时刻表数据库结构版本为 $found，当前工具需要 v$expectedSchema；请用 llt build 重建或换一份库：$dbPath"
+    }
 } else {
-    # 有本机完整库就用它（数据更全）；干净检出 / CI 退回提交的迷你 fixture。
+    # 本机完整库更全，但结构过旧时会直接落到「数据需要重建」页：先比结构版本，
+    # 不一致就退回提交的迷你 fixture（干净检出 / CI 本来就走 fixture）。
     $localDb = Join-Path $repoRoot 'out\timetable\llt-timetable.sqlite'
     $fixtureDb = Join-Path $repoRoot 'fixtures\llt-timetable.sqlite'
-    $dbPath = if (Test-Path -LiteralPath $localDb -PathType Leaf) { $localDb } else { $fixtureDb }
-    if (-not (Test-Path -LiteralPath $dbPath -PathType Leaf)) {
+    $fixtureExists = Test-Path -LiteralPath $fixtureDb -PathType Leaf
+    $localExists = Test-Path -LiteralPath $localDb -PathType Leaf
+    $dbPath = $null
+    if ($localExists) {
+        $localSchema = Get-DbSchemaVersion $localDb
+        if (-not $expectedSchema -or $localSchema -eq $expectedSchema) {
+            $dbPath = $localDb
+        } elseif ($fixtureExists) {
+            $found = if ($localSchema) { "v$localSchema" } else { '未知' }
+            Write-Host "==> 跳过本机库 out\timetable\llt-timetable.sqlite（结构版本 $found，当前需要 v$expectedSchema），改用 fixtures\llt-timetable.sqlite"
+            $dbPath = $fixtureDb
+        } else {
+            $found = if ($localSchema) { "v$localSchema" } else { '未知' }
+            throw "本机时刻表数据库结构版本为 $found，当前工具需要 v$expectedSchema，且没有可退回的 $fixtureDb；请重建本机库"
+        }
+    } elseif ($fixtureExists) {
+        $dbPath = $fixtureDb
+    } else {
         throw "找不到时刻表数据库：$localDb 与 $fixtureDb 都不存在（先准备数据，或用 -Database 指定）"
     }
 }
