@@ -1599,16 +1599,16 @@ impl LltApp {
                 // 结果列挤没），那种情况下不画这颗按钮，免得点了没反应。
                 if width >= WIDE_MIN_WIDTH && self.tab != Tab::Data && !self.detail_open() {
                     let label = if self.rail_collapsed {
-                        "参数 ▶"
+                        "左栏：收起"
                     } else {
-                        "参数 ◀"
+                        "左栏：展开"
                     };
                     if ui
                         .add(egui::Button::new(meta(label)))
                         .on_hover_text(if self.rail_collapsed {
-                            "展开左栏：查询条件与筛选"
+                            "点击展开左栏"
                         } else {
-                            "收起左栏，结果区占满宽度"
+                            "点击收起左栏"
                         })
                         .clicked()
                     {
@@ -1726,8 +1726,8 @@ impl LltApp {
         }
         let next = self.od_view.switched();
         let tip = match next {
-            OdView::Route => "路线视图：按同一个出发站 / 到达站给出走法",
-            OdView::Table => "回到直达车次表格",
+            OdView::Route => "路线视图（包含中转车次）",
+            OdView::Table => "表格视图",
         };
         if ui
             .add(egui::Button::new(meta(self.od_view.next_label())))
@@ -2234,8 +2234,8 @@ impl LltApp {
                 Col::Km => right_label(ui, "-"),
                 Col::Days => right_label(ui, format!("{} 天", timetable.days())),
                 Col::Date => {
-                    ui.label(meta(format!("{day} · 在线")).color(theme::accent(ui)))
-                        .on_hover_text("12306 在线查询日期（本地库没有这趟车）");
+                    ui.label(meta(format!("{day} (在线)")).color(theme::accent(ui)))
+                        .on_hover_text("12306 在线查询日期");
                 }
             },
         );
@@ -2921,8 +2921,8 @@ impl LltApp {
                 if ui
                     .selectable_label(self.od_view == view, meta(label))
                     .on_hover_text(match view {
-                        OdView::Table => "直达车次表格",
-                        OdView::Route => "按同一个出发站 / 到达站给出走法（含中转）",
+                        OdView::Table => "表格视图：显示直达车次",
+                        OdView::Route => "路线视图（含中转路线）",
                     })
                     .clicked()
                 {
@@ -3555,7 +3555,7 @@ impl LltApp {
                         .color(ui.visuals().hyperlink_color);
                     if ui
                         .add(egui::Link::new(text))
-                        .on_hover_text(format!("回到上一个车次 {previous}"))
+                        .on_hover_text(format!("返回 {previous}"))
                         .clicked()
                     {
                         back = Some(*index);
@@ -4185,7 +4185,7 @@ impl LltApp {
         // 悬停提示也写了去向，旁边再挂一句解释只是噪音。
         if ui
             .add(egui::Button::new(meta(format!("← {label}"))))
-            .on_hover_text(format!("回到上一处：{label}"))
+            .on_hover_text(format!("返回 {label}"))
             .clicked()
         {
             go_back = true;
@@ -4525,7 +4525,7 @@ impl LltApp {
                                             theme::mono(format!("数据 {}", date_ymd(version)))
                                                 .weak(),
                                         )
-                                        .on_hover_text("数据包版本（库内 meta.data_version）");
+                                        .on_hover_text("数据库版本 (meta.data_version)");
                                     }
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         // 右到左：先放的在最右，所以「折叠」落在浅色右边、
