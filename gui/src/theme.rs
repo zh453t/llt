@@ -343,6 +343,10 @@ pub fn link_hot_pad() -> Vec2 {
 
 /// 详情从「底部面板」变成「右侧面板」的宽度；也是自动聚焦的门槛。
 pub const WIDE_MIN_WIDTH: f32 = 820.0;
+/// 桌面路线视图从「单列卡片」换成「首程 / 接续两栏树」的最小可用宽度。
+///
+/// 再窄时右栏会挤到接续车次的一行放不下，退回单列卡片更稳；触摸屏不走两栏树。
+pub const ROUTE_TREE_MIN_WIDTH: f32 = 680.0;
 /// 更窄时详情改为竖排：信息在上、停站表在下。
 pub const STACKED_DETAIL_MAX_WIDTH: f32 = 580.0;
 /// 查询日期与标签页同一行的宽度。
@@ -379,6 +383,16 @@ pub const RAIL_MAX_WIDTH: f32 = 360.0;
 /// 收到这个值）与两侧 [`PANEL_MARGIN_X`] 的面板内边距，72 点刚好把按钮撑到 48 点宽：
 /// 手指仍然点得中，又只占 851×393 横屏的 8%。
 pub const LANDSCAPE_RAIL_WIDTH: f32 = 72.0;
+
+/// 路线树一级节点里单行摘要的高度。
+pub fn route_tree_line_height() -> f32 {
+    FONT_BODY * 1.4
+}
+
+/// 路线树一级节点（两行摘要 + 上下内边距）的行高。
+pub fn route_tree_row_height() -> f32 {
+    route_tree_line_height() * 2.0 + GAP_XS * 2.0
+}
 
 /// 常用间距，全部取 4 的倍数。
 pub const GAP_XS: f32 = 4.0;

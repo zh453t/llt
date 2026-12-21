@@ -11,7 +11,7 @@
 | `gui/src/main.rs` | 桌面入口，壳控制台 / 调 `run_desktop` | 只改桌面启动壳时 |
 | `gui/src/lib.rs` | `Platform`、`ScreenInsets`、`ImeBridge`、`AppControl`、命令行、`run_with`、GPU 后端探测 | 新增平台能力、启动参数、窗口/GPU 选项 |
 | `gui/src/app.rs` | `LltApp` 状态机与全部页面/组件骨架（~12k 行）：顶栏、标签页、站站/车次/车站/设置页、详情、表格、列设置、快捷键、持久化去抖 | 页面布局、控件交互、结果表/停站表/经由表骨架、快捷键 |
-| `gui/src/route.rs` | 路线视图：`Route` / `Leg`、筛选/排序、卡片、参数折叠、在线卡挑选 | 路线数据模型、卡片绘制、中转展示、路线排序 |
+| `gui/src/route.rs` | 路线视图：`Route` / `Leg`、筛选/排序、两栏树与单列卡片、参数折叠、在线组挑选 | 路线数据模型、树/卡片绘制、中转展示、路线排序 |
 | `gui/src/online.rs` | 站站在线票价/余票 worker、缓存、补录、同城别名归并、确定性失败 | 在线查询调度/缓存/接口适配 |
 | `gui/src/fares.rs` | `llt-fares.json` 盘上缓存（只存票价） | 缓存结构/失效/图标标记 |
 | `gui/src/train_online.rs` | 车次页在线查询 worker 与请求状态 | 车次搜索联网查询 |
@@ -57,7 +57,7 @@
 | 加/改站站结果列、显隐与宽度 | `gui/src/columns.rs` | `app.rs::table_specs` + `od_results_ui` 单元格、列设置测试、`cargo test ... columns` |
 | 改结果表骨架/点击/键盘/排序 | `gui/src/app.rs`（`result_table` / `TableCursor` / `sort_*`） | 三张表共用，勿单独复制；`test_ui.rs` 可加 kittest |
 | 改详情/停站表/经由表/经由页 | `gui/src/app.rs`（`detail_ui` / `stops_table_ui` / `via_*` / `entry_bar_ui`） | `docs/gui-notes.md` 详情段；行高/换行/滚动约束 |
-| 改路线视图卡片/筛选/参数/在线选卡 | `gui/src/route.rs` | `RouteState`、`OnlineView`、`online_keys`；`app.rs::od_route_ui` 接线 |
+| 改路线视图树/卡片/筛选/参数/在线选组 | `gui/src/route.rs` | `RouteState`（`selected_primary`）、`OnlineView`、`primary_forest`、`online_keys`；`app.rs::od_route_ui` 接线 |
 | 改站站在线查询/余票/补录/缓存 | `gui/src/online.rs`、`lltnet` | 同城 `aliases`、`fares.rs` 落盘、`online.rs` 测试、`LLT_ONLINE_BASE` |
 | 改车次页在线查询/在线详情 | `gui/src/train_online.rs`、`app.rs::open_online_train` | `detail_lookup` 独立于 `train_lookup`，核对（车次，日期） |
 | 改设置/持久化/配置字段 | `gui/src/config.rs`、`app.rs` | `docs/gui-config.md`、旧键 alias、`persisted` 去抖、备份兼容 |

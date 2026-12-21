@@ -1,6 +1,12 @@
 //! 站站页的「路线」视图：把查询结果摊成一条条行程。
 //!
-//! 排版照 `out/notes/todo.html` 的骨架（本机笔记，不进版本库）：
+//! **桌面宽屏（鼠标且可用宽 ≥ `theme::ROUTE_TREE_MIN_WIDTH`）走两栏树**：左栏按当前
+//! 排序列一级节点（直达各自一条；中转按**第一程**分组，标出可接续几趟），右栏画选中
+//! 节点的行程——中转先画第一程，再以树干分支列出来自转乘站 / 同城站的推荐接续车次
+//! （单首程最多 6 趟，按当前排序挑；每趟带换乘等待、全程到达、全程历时与合计票价，
+//! 可分别展开票务与经停）。选中节点与在线组查询记在 [`RouteState::selected_primary`]。
+//!
+//! 窄窗 / 触摸屏仍是单列行程卡片，骨架照 `out/notes/todo.html`（本机笔记，不进版本库）：
 //!
 //! ```text
 //! 06:12 → 09:48  3小时36分
@@ -27,10 +33,10 @@
 //! 底栏（见 [`sort_ui`]）。触摸屏上这两项折叠成一行摘要（[`summary_ui`]），点开才铺成
 //! 两行——它们各占 45 点，铺开就是屏高的六分之一，卡片只剩一两张。
 //! 只列当天真能走的：当日不开行的一律不列，出发早于窗口的也排出去——列出来却走不了的
-//! 路线比空列表更糟。**直达一条不删**（这是时刻表视图，用户按发车挑）；中转只留
-//! 「同一发车档、同一首段内不受支配」的（见 [`pareto_transfers`]），否则同一对车换个
-//! 中转站、或同一小时里又慢又绕的那几条会把列表占满；不同首段各自保留，
-//! 同城异站换乘（北京西→北京南）也照常列出。
+//! 路线比空列表更糟。**直达一条不删**（这是时刻表视图，用户按发车挑）；树视图的中转
+//! 按 [`primary_forest`] 分组保留同首程下的多趟接续（只去重 / 限趟数 / 按小时限节点数），
+//! 单列卡片仍走 [`pareto_transfers`] 去掉档内被支配的中转；同城异站换乘（北京西→北京南）
+//! 在两边都照常列出。
 //!
 //! 时间窗口用**小时 / 分钟两个 `DragValue`**，不用「288 项的下拉列表」：`DragValue` 既能
 //! 拖也能点开直接敲数字（键盘输入），也是 egui 作者在 Q&A 里给的做法（emilk/egui#4379）。
@@ -41,7 +47,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use eframe::egui::epaint::MarginF32;
-use eframe::egui::{self, Align, Layout, RichText, Ui};
+use eframe::egui::{self, Align, Layout, RichText, Ui, UiBuilder};
 use jiff::civil::Date;
 use lltdb::date::RunState;
 use lltdb::fare::{Fare, FareQuery, yuan};
@@ -78,6 +84,19 @@ const ONLINE_CARDS: usize = 4;
 /// 挑卡片用的是不含在线价的排序（`listed(…, None)`），按票价排时就是「本地参考价前 8 张」；
 /// 去重后通常 10–12 个站对，刚好顶到 `online::MAX_PAIRS`。
 const ONLINE_CARDS_FARE: usize = 8;
+
+/// 每条首程向 `lltdb` 要多少套接续。
+///
+/// 默认查询只留 3 套，换排序（按票价 / 历时）时容易把真正合适的接续挡在结果外；
+/// 这里多要一些，再由树视图按当前排序留前 [`TRANSFER_CHILDREN_PER_BRANCH`] 趟。
+/// 真正的上限仍是查询自己的 `limit`（`app::OD_TRANSFER_LIMIT`）。
+pub(crate) const TRANSFER_FETCH_PER_FIRST_LEG: usize = 24;
+
+/// 树里一级节点下最多摆几趟接续：够比较，又不至于把右栏刷成一堵墙。
+const TRANSFER_CHILDREN_PER_BRANCH: usize = 6;
+
+/// 每个发车小时最多保留几个「首程」节点：同一小时里只选最值得看的几条起法。
+const TRANSFER_BRANCHES_PER_BUCKET: usize = 6;
 
 /// 非本日查询时「出发晚于」的默认钟点（小时）：六点以前的车默认不列。
 ///
@@ -356,6 +375,10 @@ pub(crate) struct RouteState {
     /// 会话内有效、不落盘；换查询时跟着 [`RouteState::reset_window`] 收起来，
     /// 和站站页两侧筛选的 `od_filter_open` 同一口径。
     params_open: bool,
+    /// 桌面路线树当前选中的一级节点（首程的 `LegKey`）。
+    ///
+    /// 为空时自动落在排序后的第一个节点；换查询时清掉（`reset_window`）。
+    selected_primary: Option<LegKey>,
 }
 
 impl Default for RouteState {
@@ -372,6 +395,7 @@ impl Default for RouteState {
             max_wait_hours: 14,
             params_dirty: false,
             params_open: false,
+            selected_primary: None,
         }
     }
 }
@@ -395,6 +419,7 @@ impl RouteState {
     pub(crate) fn reset_window(&mut self, date_is_today: bool, now_min: i64) {
         // 新查询从摘要态开始：结果区是这一页的主体，参数只在要调的时候铺开。
         self.params_open = false;
+        self.selected_primary = None;
         self.today = date_is_today;
         self.after = if date_is_today {
             next_minute(now_min)
@@ -572,44 +597,162 @@ pub(crate) fn listed<'a>(
     sorted(pareto_transfers(visible), state.sort, online)
 }
 
-/// 这次要给哪些站对查在线：[`ONLINE_CARDS`] 张**中转**卡（按票价排时
-/// [`ONLINE_CARDS_FARE`] 张）+ 用户点开的卡。
+/// 路线树的一级节点：一条直达，或共享同一第一程的一组中转方案。
+struct Primary<'a> {
+    /// 第一程（直达就是那一趟）的身份，也是树里的选中键。
+    key: LegKey,
+    /// 节点下的行程：直达一条；中转按当前排序排好，只留最好的几趟接续。
+    routes: Vec<&'a Route>,
+}
+
+impl Primary<'_> {
+    fn is_transfer(&self) -> bool {
+        self.routes
+            .first()
+            .is_some_and(|route| route.legs.len() > 1)
+    }
+
+    fn first_leg(&self) -> Option<&Leg> {
+        self.routes.first().and_then(|route| route.legs.first())
+    }
+}
+
+/// 一条中转路线在「第一程之后」的身份：去掉首段后的各段。
 ///
-/// 直达不用单独列：它们全在查询那一板（同城归一后的 1 个站对）里，零额外请求。
+/// 同一第一程下可能因为换乘站 / 接续车次不同出现多条路线；只按剩余段去重，
+/// 不把「到不同换乘站」误合并。
+fn tail_key(route: &Route) -> Vec<LegKey> {
+    route.legs.iter().skip(1).map(Leg::key).collect()
+}
+
+/// 把当前窗口内能走的路线整理成树：
+/// - 直达各自成一个一级节点（一条不删）；
+/// - 中转按**第一程**分组，组内按当前排序留前 [`TRANSFER_CHILDREN_PER_BRANCH`] 趟接续；
+/// - 节点按各自最好的一条行程排序（当前排序键），中转节点再按首程发车小时限量。
+///
+/// 旧单列卡片里的 [`pareto_transfers`] 会把同一首程下「到得晚」的接续全删掉；
+/// 树视图要保留同一首程下的多个接续供比较，所以这里只做组内去重 / 限量，不互相支配。
+fn primary_forest<'a>(
+    routes: &'a [Route],
+    state: &RouteState,
+    online: Option<OnlineView<'_>>,
+) -> Vec<Primary<'a>> {
+    let visible = routes
+        .iter()
+        .filter(|route| keeps(route, state))
+        .collect::<Vec<_>>();
+    if visible.is_empty() {
+        return Vec::new();
+    }
+    let fastest_transfer = visible
+        .iter()
+        .filter(|route| route.legs.len() > 1)
+        .map(|route| route.total_min())
+        .min()
+        .unwrap_or(0);
+
+    let mut primaries: Vec<Primary<'a>> = Vec::new();
+    let mut groups: BTreeMap<LegKey, Vec<&'a Route>> = BTreeMap::new();
+    for route in visible {
+        let Some(first) = route.legs.first() else {
+            continue;
+        };
+        if route.legs.len() == 1 {
+            primaries.push(Primary {
+                key: first.key(),
+                routes: vec![route],
+            });
+            continue;
+        }
+        if fastest_transfer > 0 && route.total_min() > fastest_transfer * TRANSFER_MAX_SLOWDOWN {
+            continue;
+        }
+        groups.entry(first.key()).or_default().push(route);
+    }
+    for (key, mut children) in groups {
+        children.sort_by_cached_key(|route| child_order_key(route, state.sort, online));
+        let mut seen: BTreeSet<Vec<LegKey>> = BTreeSet::new();
+        children.retain(|route| seen.insert(tail_key(route)));
+        children.truncate(TRANSFER_CHILDREN_PER_BRANCH);
+        if children.is_empty() {
+            continue;
+        }
+        primaries.push(Primary {
+            key,
+            routes: children,
+        });
+    }
+    primaries.sort_by_cached_key(|primary| {
+        primary.routes.first().map_or((u8::MAX, true, 0), |route| {
+            sort_order_key(route, state.sort, online)
+        })
+    });
+    let mut per_hour: BTreeMap<i64, usize> = BTreeMap::new();
+    primaries.retain(|primary| {
+        if !primary.is_transfer() {
+            return true;
+        }
+        let Some(first) = primary.first_leg() else {
+            return false;
+        };
+        let slot = first.depart_min.div_euclid(TRANSFER_BUCKET_MIN);
+        let count = per_hour.entry(slot).or_default();
+        if *count >= TRANSFER_BRANCHES_PER_BUCKET {
+            false
+        } else {
+            *count += 1;
+            true
+        }
+    });
+    primaries
+}
+
+/// 这次要给哪些站对查在线：前 [`ONLINE_CARDS`] 个中转**首程组**（按票价排时
+/// [`ONLINE_CARDS_FARE`] 个）+ 当前选中的 / 用户展开过的那些组。
+///
+/// 同一组下的所有接续共用首程站对与（通常）同一个终到站对，所以组级挑选比
+/// 按「卡片张数」更贴近树视图的一次展示量；直达仍在查询那一板里，不单独排。
 /// 集合**不随滚动变化**——拿视口当触发条件会让请求全废在滚动里。
 ///
-/// 传进来的 `listed` 必须是不含在线价的排序（`listed(…, None)`）：票价排序键里有
-/// 实时价，拿它挑卡片会形成「排序 → 要查的卡 → 新数据 → 换排序」的回环；
-/// 按本地参考价挑，集合就是稳定的（按票价排时它正好是「本地价最便宜的几张」）。
-pub(crate) fn online_keys(listed: &[&Route], state: &RouteState, date: Date) -> Vec<OnlineKey> {
+/// 传进来的 `state` 必须是不含在线价的排序（这里内部用 `None` 算树）：
+/// 票价排序键里有实时价，拿在线数据决定要查哪些组会形成「排序 → 要查的卡 →
+/// 新数据 → 换排序」的回环。
+pub(crate) fn online_keys(routes: &[Route], state: &RouteState, date: Date) -> Vec<OnlineKey> {
     let quota = if state.sort.key == SortKey::Fare {
         ONLINE_CARDS_FARE
     } else {
         ONLINE_CARDS
     };
+    let forest = primary_forest(routes, state, None);
     let mut keys: Vec<OnlineKey> = Vec::new();
-    let mut transfers = 0;
-    for route in listed {
-        let opened = route
-            .card_key()
-            .is_some_and(|key| state.online_wanted.contains(&key));
-        if route.legs.len() > 1 {
-            if !opened && transfers >= quota {
+    let mut transfer_groups = 0usize;
+    for primary in &forest {
+        let wanted = primary.routes.iter().any(|route| {
+            route
+                .card_key()
+                .is_some_and(|key| state.online_wanted.contains(&key))
+        });
+        let selected = state.selected_primary.as_ref() == Some(&primary.key);
+        if primary.is_transfer() {
+            let include = wanted || selected || transfer_groups < quota;
+            transfer_groups += 1;
+            if !include {
                 continue;
             }
-            transfers += 1;
-        } else if !opened {
+        } else if !wanted {
             // 直达的那一板已经在查了，不必再排。
             continue;
         }
-        for leg in &route.legs {
-            let key = OnlineKey {
-                from: leg.from_station.clone(),
-                to: leg.to_station.clone(),
-                date: leg_date(date, leg),
-            };
-            if !keys.contains(&key) {
-                keys.push(key);
+        for route in &primary.routes {
+            for leg in &route.legs {
+                let key = OnlineKey {
+                    from: leg.from_station.clone(),
+                    to: leg.to_station.clone(),
+                    date: leg_date(date, leg),
+                };
+                if !keys.contains(&key) {
+                    keys.push(key);
+                }
             }
         }
     }
@@ -663,6 +806,34 @@ const ROUTE_SORT_OPTIONS: &[(SortKey, &str)] = &[
     (SortKey::Fare, "票价"),
 ];
 
+/// 一条路线在给定排序下的完整键（升 / 降序只翻数值列，缺值恒在最后）。
+fn sort_order_key(
+    route: &Route,
+    sort: SortState,
+    online: Option<OnlineView<'_>>,
+) -> (u8, bool, i64) {
+    let (tier, missing, value) = route_sort_key(route, sort.key, online);
+    let value = if sort.desc { -value } else { value };
+    (tier, missing, value)
+}
+
+/// 同一首程组里的接续排序：先按整条路线口径，再按接续段自己的发车时刻分先后。
+///
+/// 「出发」排序下组内每条路线的首程发车都相同，没有这一层就退回成输入顺序。
+fn child_order_key(
+    route: &Route,
+    sort: SortState,
+    online: Option<OnlineView<'_>>,
+) -> ((u8, bool, i64), i64, i64) {
+    let base = sort_order_key(route, sort, online);
+    let (depart, arrive) = match route.legs.get(1) {
+        Some(leg) => (leg.depart_min, route.arrive_min()),
+        None => (route.depart_min(), route.arrive_min()),
+    };
+    let depart = if sort.desc { -depart } else { depart };
+    (base, depart, arrive)
+}
+
 /// 按 `sort` 排一遍（升 / 降序只翻符号，缺值不存在）。
 fn sorted<'a>(
     routes: Vec<&'a Route>,
@@ -670,11 +841,7 @@ fn sorted<'a>(
     online: Option<OnlineView<'_>>,
 ) -> Vec<&'a Route> {
     let mut routes = routes;
-    routes.sort_by_cached_key(|route| {
-        let (tier, missing, value) = route_sort_key(route, sort.key, online);
-        let value = if sort.desc { -value } else { value };
-        (tier, missing, value)
-    });
+    routes.sort_by_cached_key(|route| sort_order_key(route, sort, online));
     routes
 }
 
@@ -689,7 +856,7 @@ pub(crate) struct RouteAction {
     pub retry_online: bool,
 }
 
-/// 路线清单：顶上一行条件，下面一条一条的行程卡片，整块竖向滚动。
+/// 路线清单：顶上一行条件；桌面宽屏是「首程 / 接续」两栏树，其余是单列卡片。
 ///
 /// 返回这一段里点开的车次与票务明细的回执（见 [`RouteAction`]）。
 pub(crate) fn cards_ui(
@@ -707,6 +874,35 @@ pub(crate) fn cards_ui(
         CardHeader::None => {}
     }
     let mut action = RouteAction::default();
+    let tree = theme::pointer() == theme::Pointer::Mouse
+        && ui.available_width() >= theme::ROUTE_TREE_MIN_WIDTH;
+    if tree {
+        let forest = primary_forest(routes, state, online);
+        if forest.is_empty() {
+            empty_state(
+                ui,
+                "路线",
+                "这个时间之后没有当天开行的车了，把「出发晚于」调早一点看看。",
+            );
+            return action;
+        }
+        fare_fill_groups_ui(ui, &forest, state, online);
+        tree_ui(ui, &forest, state, db, online, &mut action);
+        return action;
+    }
+    cards_legacy_ui(ui, routes, state, db, online, &mut action);
+    action
+}
+
+/// 单列卡片视图（窄窗 / 触摸屏）：保持原来的平铺行程卡片。
+fn cards_legacy_ui(
+    ui: &mut Ui,
+    routes: &[Route],
+    state: &mut RouteState,
+    db: Option<&Db>,
+    online: Option<OnlineView<'_>>,
+    action: &mut RouteAction,
+) {
     // 先按窗口筛，再删档内被支配的中转，最后才排序：窗口一动，筛的就是新的那一批。
     // 这里传入在线上下文：票价排序排的必须是卡上显示的那个数。
     let listed = listed(routes, state, online);
@@ -716,7 +912,7 @@ pub(crate) fn cards_ui(
             "路线",
             "这个时间之后没有当天开行的车了，把「出发晚于」调早一点看看。",
         );
-        return action;
+        return;
     }
     // 按票价排时会多要几张卡的实时价（`ONLINE_CARDS_FARE`），价格陆续到达、顺序跟着调；
     // 把「已经全是实时价」的数摆出来，那次重排才有解释。
@@ -750,10 +946,337 @@ pub(crate) fn cards_ui(
                     ui.separator();
                     ui.add_space(theme::GAP_S);
                 }
-                card_ui(ui, route, state, db, online, &mut action);
+                card_ui(ui, route, state, db, online, action);
             }
         });
-    action
+}
+
+/// 桌面路线树的补全进度：按「首程组」计数（[`online_keys`] 按组配额）。
+fn fare_fill_groups_ui(
+    ui: &mut Ui,
+    forest: &[Primary<'_>],
+    state: &RouteState,
+    online: Option<OnlineView<'_>>,
+) {
+    let Some(view) = online else {
+        return;
+    };
+    if state.sort.key != SortKey::Fare {
+        return;
+    }
+    let groups = forest
+        .iter()
+        .filter(|primary| primary.is_transfer())
+        .take(ONLINE_CARDS_FARE)
+        .collect::<Vec<_>>();
+    let target = groups.len();
+    let filled = groups
+        .iter()
+        .filter(|primary| {
+            primary
+                .routes
+                .iter()
+                .all(|route| route.priced_all_online(view))
+        })
+        .count();
+    if filled < target {
+        ui.label(meta(format!("票价补全 {filled}/{target}")).weak())
+            .on_hover_text(FARE_FILL_TIP);
+        ui.add_space(theme::GAP_XS);
+    }
+}
+
+/// 两栏树：左栏按当前排序列一级节点（直达 / 第一程），右栏展示选中节点的明细与接续。
+fn tree_ui(
+    ui: &mut Ui,
+    forest: &[Primary<'_>],
+    state: &mut RouteState,
+    db: Option<&Db>,
+    online: Option<OnlineView<'_>>,
+    action: &mut RouteAction,
+) {
+    let selected = forest
+        .iter()
+        .position(|primary| state.selected_primary.as_ref() == Some(&primary.key))
+        .unwrap_or(0);
+    let selected_key = forest[selected].key.clone();
+    if state.selected_primary.as_ref() != Some(&selected_key) {
+        state.selected_primary = Some(selected_key);
+    }
+    let height = ui.available_height().max(theme::control_height());
+    let total_width = ui.available_width();
+    let left_width = (total_width * 0.36).clamp(260.0, 360.0);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = theme::GAP_S;
+        ui.allocate_ui_with_layout(
+            egui::vec2(left_width, height),
+            Layout::top_down(Align::Min),
+            |ui| {
+                ui.set_min_size(egui::vec2(left_width, height));
+                egui::ScrollArea::vertical()
+                    .id_salt("route_primary_tree")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        primary_list_ui(ui, forest, selected, state);
+                    });
+            },
+        );
+        ui.separator();
+        let right_width = ui.available_width();
+        ui.allocate_ui_with_layout(
+            egui::vec2(right_width, height),
+            Layout::top_down(Align::Min),
+            |ui| {
+                ui.set_min_size(egui::vec2(right_width, height));
+                egui::ScrollArea::vertical()
+                    .id_salt("route_branch_tree")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        branch_detail_ui(ui, &forest[selected], state, db, online, action);
+                    });
+            },
+        );
+    });
+}
+
+/// 左栏：一级节点列表，点击切换右栏。
+fn primary_list_ui(ui: &mut Ui, forest: &[Primary<'_>], selected: usize, state: &mut RouteState) {
+    for (index, primary) in forest.iter().enumerate() {
+        if primary_row_ui(ui, primary, index == selected) {
+            state.selected_primary = Some(primary.key.clone());
+        }
+        ui.add_space(theme::GAP_XS);
+    }
+}
+
+/// 左栏一行一级节点：两行摘要（时刻 + 车次 + 数量 / 站名 + 首程或全程历时）。
+fn primary_row_ui(ui: &mut Ui, primary: &Primary<'_>, selected: bool) -> bool {
+    let Some(first) = primary.first_leg() else {
+        return false;
+    };
+    let Some(route) = primary.routes.first() else {
+        return false;
+    };
+    let base = first.depart_min;
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), theme::route_tree_row_height()),
+        egui::Sense::hover(),
+    );
+    let hovered = ui
+        .ctx()
+        .pointer_hover_pos()
+        .is_some_and(|pos| rect.contains(pos));
+    if selected || hovered {
+        let fill = if selected {
+            ui.visuals().widgets.active.weak_bg_fill
+        } else {
+            ui.visuals().widgets.hovered.weak_bg_fill
+        };
+        ui.painter().rect_filled(rect, 4.0, fill);
+    }
+    if selected {
+        ui.painter().rect_filled(
+            egui::Rect::from_min_size(rect.left_top(), egui::vec2(3.0, rect.height())),
+            1.5,
+            theme::accent(ui),
+        );
+    }
+    let inner = rect.shrink2(egui::vec2(theme::GAP_S, theme::GAP_XS));
+    ui.scope_builder(
+        UiBuilder::new()
+            .max_rect(inner)
+            .layout(Layout::top_down(Align::Min)),
+        |ui| {
+            ui.spacing_mut().interact_size.y = theme::route_tree_line_height();
+            ui.spacing_mut().item_spacing = egui::vec2(theme::GAP_S, theme::GAP_XS);
+            let transfer = primary.is_transfer();
+            let last = route.legs.last().unwrap_or(first);
+            let (depart, arrive, arrive_min, station_text, metric) = if transfer {
+                (
+                    first.depart.as_str(),
+                    first.arrive.as_str(),
+                    first.arrive_min,
+                    format!("{} → {}", first.from_station, first.to_station),
+                    format!("首程 {}", fmt_duration(first.duration_min)),
+                )
+            } else {
+                (
+                    first.depart.as_str(),
+                    last.arrive.as_str(),
+                    route.arrive_min(),
+                    format!("{} → {}", first.from_station, last.to_station),
+                    format!("全程 {}", fmt_duration(route.total_min())),
+                )
+            };
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::GAP_S;
+                let times = format!("{depart} → {}", timed_text(arrive, arrive_min, base));
+                ui.label(theme::mono(times).strong());
+                ui.label(bold(&first.train));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let tag = if transfer {
+                        format!("{} 个接续", primary.routes.len())
+                    } else {
+                        "直达".to_owned()
+                    };
+                    ui.label(meta(tag).weak());
+                });
+            });
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::GAP_S;
+                ui.label(meta(station_text).weak());
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(meta(metric).weak());
+                });
+            });
+        },
+    );
+    // 命中区在内容之后再登记：盖在文字标签之上，整行（包括文字）都点得中。
+    let response = ui
+        .interact(
+            rect,
+            ui.make_persistent_id(("route_primary", &primary.key)),
+            egui::Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let response = if primary.is_transfer() {
+        response.on_hover_text(format!(
+            "查看 {} 到 {} 后的接续车次",
+            first.train, first.to_station
+        ))
+    } else {
+        response.on_hover_text(format!("查看 {} 直达行程", first.train))
+    };
+    response.clicked()
+}
+
+/// 右栏：选中的直达行程，或「第一程 + 推荐接续」的树状分支。
+fn branch_detail_ui(
+    ui: &mut Ui,
+    primary: &Primary<'_>,
+    state: &mut RouteState,
+    db: Option<&Db>,
+    online: Option<OnlineView<'_>>,
+    action: &mut RouteAction,
+) {
+    if !primary.is_transfer() {
+        if let Some(route) = primary.routes.first() {
+            card_ui(ui, route, state, db, online, action);
+        }
+        return;
+    }
+    let (Some(first), Some(first_route)) = (primary.first_leg(), primary.routes.first()) else {
+        return;
+    };
+    let base = first_route.depart_min();
+    let first_card = first_route.card_key();
+    station_ui(
+        ui,
+        &first.from_station,
+        &first.depart,
+        first.depart_min,
+        base,
+    );
+    leg_ui(ui, first, first_card, state, db, online, action);
+    station_ui(ui, &first.to_station, &first.arrive, first.arrive_min, base);
+    ui.add_space(theme::GAP_S);
+    ui.label(bold(format!("可接续 {} 趟", primary.routes.len())));
+    ui.add_space(theme::GAP_XS);
+    let mut rects = Vec::with_capacity(primary.routes.len());
+    ui.vertical(|ui| {
+        for (index, route) in primary.routes.iter().enumerate() {
+            if index > 0 {
+                ui.add_space(theme::GAP_XS);
+            }
+            rects.push(branch_child_ui(ui, first, route, state, db, online, action));
+        }
+    });
+    paint_branch_lines(ui, &rects);
+}
+
+/// 右栏一条接续分支：换乘 / 全程摘要 + 与第一程同款的「上车站 → 车次块 → 下车站」。
+///
+/// 接续段的上下车站与第一程一样用 [`station_ui`] 的粗体站名 + 等宽时刻；
+/// 等待 / 全程历时 / 合计票价收在分支顶上的一行摘要里，不和站名抢层级。
+fn branch_child_ui(
+    ui: &mut Ui,
+    first: &Leg,
+    route: &Route,
+    state: &mut RouteState,
+    db: Option<&Db>,
+    online: Option<OnlineView<'_>>,
+    action: &mut RouteAction,
+) -> egui::Rect {
+    let base = first.depart_min;
+    let frame = egui::Frame::new()
+        .inner_margin(MarginF32::symmetric(theme::GAP_M, theme::GAP_S))
+        .fill(ui.visuals().faint_bg_color);
+    let built = frame.show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        let Some(onward) = route.legs.get(1) else {
+            return;
+        };
+        let wait = onward.wait_min.unwrap_or(0);
+        let cross_station = onward.from_index != first.to_index;
+        ui.scope(|ui| {
+            ui.spacing_mut().interact_size.y = theme::route_tree_line_height();
+            ui.spacing_mut().item_spacing.x = theme::GAP_S;
+            ui.spacing_mut().item_spacing.y = theme::GAP_XS;
+            ui.horizontal_wrapped(|ui| {
+                let wait_text = if cross_station {
+                    format!("异站换乘 {}", fmt_duration(wait))
+                } else {
+                    format!("换乘 {}", fmt_duration(wait))
+                };
+                if cross_station {
+                    ui.label(
+                        RichText::new(wait_text)
+                            .size(theme::FONT_META)
+                            .color(theme::accent(ui)),
+                    );
+                } else {
+                    ui.label(meta(wait_text).weak());
+                }
+                ui.label(meta(format!("全程 {}", fmt_duration(route.total_min()))).weak());
+                ui.label(meta("合计").weak());
+                fare_total_ui(ui, route, online);
+            });
+        });
+        for (index, leg) in route.legs.iter().enumerate().skip(1) {
+            if index > 1
+                && let Some(wait) = leg.wait_min
+            {
+                ui.label(meta(format!("换乘 {}", fmt_duration(wait))).weak());
+            }
+            station_ui(ui, &leg.from_station, &leg.depart, leg.depart_min, base);
+            leg_ui(ui, leg, route.card_key(), state, db, online, action);
+            station_ui(ui, &leg.to_station, &leg.arrive, leg.arrive_min, base);
+        }
+    });
+    built.response.rect
+}
+
+/// 在接续列表左侧画出树干与每条分支的短横线（树状层级提示）。
+fn paint_branch_lines(ui: &Ui, rects: &[egui::Rect]) {
+    let Some(first_rect) = rects.first() else {
+        return;
+    };
+    let line_x = first_rect.left() + theme::GAP_XS;
+    let stroke = egui::Stroke::new(1.0, ui.visuals().weak_text_color());
+    let row_center =
+        |rect: &egui::Rect| rect.top() + theme::GAP_S + theme::route_tree_line_height() * 0.5;
+    if let Some(last_rect) = rects.last()
+        && rects.len() > 1
+    {
+        let top = row_center(first_rect);
+        let bottom = row_center(last_rect);
+        ui.painter().vline(line_x, top..=bottom, stroke);
+    }
+    for rect in rects {
+        let y = row_center(rect);
+        ui.painter()
+            .hline(line_x..=rect.left() + theme::GAP_M, y, stroke);
+    }
 }
 
 /// 时 / 分两个 `DragValue`：拖动改数，点一下（或双击）直接敲数字。
@@ -918,42 +1441,15 @@ fn card_ui(
     let total = route.total_min();
     // 跨天是行程的第一性问题，标在到达时间后面、与时间同格式（`17:16 (+1)`）。
     let base = first.depart_min;
-    let arrival = match day_offset(route.arrive_min(), base) {
-        Some(days) => format!("{} → {} (+{days})", first.depart, last.arrive),
-        None => format!("{} → {}", first.depart, last.arrive),
-    };
+    let arrival = format!(
+        "{} → {}",
+        first.depart,
+        timed_text(&last.arrive, route.arrive_min(), base)
+    );
     ui.horizontal_wrapped(|ui| {
         ui.label(bold(arrival));
         ui.label(meta(fmt_duration(total)).weak());
-        // 开关打开就用 12306 实时价（缺哪段就退回那段的本地参考价），合计始终等于
-        // 下面各段显示的数之和——用户能对着加。
-        let mixed = online.is_some_and(|view| !route.priced_all_online(view));
-        // 盘上缓存顶着的那几张卡：价是真的，但是上次查的（`(旧)`）。
-        let stale = match (online, mixed) {
-            (Some(view), false) => route.stale_at(view),
-            _ => None,
-        };
-        fare_ui(
-            ui,
-            route.fare_total_of(online),
-            match (online.is_some(), mixed, stale) {
-                (_, true, _) => FARE_MIXED_TOTAL_TIP,
-                (true, false, Some(_)) => FARE_STALE_TOTAL_TIP,
-                (true, false, None) => FARE_ONLINE_TOTAL_TIP,
-                (false, false, _) => FARE_TOTAL_TIP,
-            },
-        );
-        // 混了本地参考价就标一个 (估)：按票价排时它归到未查全档，不拿它和旁边的
-        // 完整实价直接比大小；不标出来，用户会以为两把尺子一样。
-        if mixed {
-            ui.label(meta(FARE_MIXED_MARK).weak())
-                .on_hover_text(FARE_MIXED_TOTAL_TIP);
-        }
-        // 旧价同理：数是 12306 的真价，但不是今天查的，别当成刚查过的。
-        if let Some(at) = stale {
-            ui.label(meta(FARE_STALE_MARK).weak())
-                .on_hover_text(format!("{} 查询的旧价格", fares::stale_label(at)));
-        }
+        fare_total_ui(ui, route, online);
         if !route.running() {
             ui.label(meta("当日不开行").weak());
         }
@@ -983,6 +1479,14 @@ fn card_ui(
 fn day_offset(minute: i64, base: i64) -> Option<i64> {
     let days = minute.div_euclid(24 * 60) - base.div_euclid(24 * 60);
     (days > 0).then_some(days)
+}
+
+/// 时刻 + 跨天标记（`17:16 (+1)`）；`base` 口径同 [`day_offset`]。
+fn timed_text(time: &str, minute: i64, base: i64) -> String {
+    match day_offset(minute, base) {
+        Some(days) => format!("{time} (+{days})"),
+        None => time.to_owned(),
+    }
 }
 
 /// 一段票价的角注：这是本地参考价，别当成 12306 实价。
@@ -1125,15 +1629,45 @@ fn fare_ui(ui: &mut Ui, fare: Option<i64>, tip: &str) {
     ui.label(text).on_hover_text(tip);
 }
 
+/// 整条路线的合计票价与 `(估)` / `(旧)` 标记（卡片抬头与树右栏的接续共用口径）。
+fn fare_total_ui(ui: &mut Ui, route: &Route, online: Option<OnlineView<'_>>) {
+    // 开关打开就用 12306 实时价（缺哪段就退回那段的本地参考价），合计始终等于
+    // 下面各段显示的数之和——用户能对着加。
+    let mixed = online.is_some_and(|view| !route.priced_all_online(view));
+    // 盘上缓存顶着的那几张卡：价是真的，但是上次查的（`(旧)`）。
+    let stale = match (online, mixed) {
+        (Some(view), false) => route.stale_at(view),
+        _ => None,
+    };
+    fare_ui(
+        ui,
+        route.fare_total_of(online),
+        match (online.is_some(), mixed, stale) {
+            (_, true, _) => FARE_MIXED_TOTAL_TIP,
+            (true, false, Some(_)) => FARE_STALE_TOTAL_TIP,
+            (true, false, None) => FARE_ONLINE_TOTAL_TIP,
+            (false, false, _) => FARE_TOTAL_TIP,
+        },
+    );
+    // 混了本地参考价就标一个 (估)：按票价排时它归到未查全档，不拿它和旁边的
+    // 完整实价直接比大小；不标出来，用户会以为两把尺子一样。
+    if mixed {
+        ui.label(meta(FARE_MIXED_MARK).weak())
+            .on_hover_text(FARE_MIXED_TOTAL_TIP);
+    }
+    // 旧价同理：数是 12306 的真价，但不是今天查的，别当成刚查过的。
+    if let Some(at) = stale {
+        ui.label(meta(FARE_STALE_MARK).weak())
+            .on_hover_text(format!("{} 查询的旧价格", fares::stale_label(at)));
+    }
+}
+
 /// 上车站 / 下车站那一行：站名（粗体）+ 时刻（等宽）+ 跨天的 `(+N)`。
 ///
 /// `minute` 是查询日 00:00 起的分钟，`base` 是本卡首段的发车分钟；时间与标记
 /// 拼在同一个等宽 label 里，窄窗换行时不会与时刻拆开。
 fn station_ui(ui: &mut Ui, station: &str, time: &str, minute: i64, base: i64) {
-    let clock = match day_offset(minute, base) {
-        Some(days) => format!("{time} (+{days})"),
-        None => time.to_owned(),
-    };
+    let clock = timed_text(time, minute, base);
     ui.horizontal(|ui| {
         ui.label(bold(station));
         ui.spacing_mut().item_spacing.x = theme::GAP_XS;
@@ -2509,6 +3043,160 @@ mod tests {
         }
     }
 
+    /// 同一首程（车次 1，站 10 → 站 100，08:00 → 09:00）接不同续程的路线。
+    fn branch_route(first: &Leg, train: i64, depart: i64, arrive: i64) -> Route {
+        let mut onward = timed_leg(train, 100, 20, depart, arrive);
+        onward.wait_min = Some(depart - first.arrive_min);
+        Route {
+            legs: vec![first.clone(), onward],
+        }
+    }
+
+    /// 树按第一程分组：同一首程的多趟接续都留下并按当前排序排好，不同首程各成节点。
+    #[test]
+    fn tree_groups_transfers_by_first_leg_and_keeps_onward_choices() {
+        let first = timed_leg(1, 10, 100, 480, 540);
+        let later_first = timed_leg(4, 10, 100, 500, 560);
+        let mut routes = vec![
+            branch_route(&first, 3, 700, 800),
+            branch_route(&first, 2, 570, 660),
+            branch_route(&later_first, 5, 590, 680),
+            timed_route(10, 20, 600, 780, 1),
+        ];
+        routes[3].legs[0].train_index = 9;
+        routes[3].legs[0].train = "G9".to_owned();
+        let state = RouteState::default();
+        let forest = primary_forest(&routes, &state, None);
+        assert_eq!(forest.len(), 3, "两个首程节点 + 一条直达");
+        assert_eq!(forest[0].key, first.key(), "按发车排序，最早的 first 在前");
+        assert!(forest[0].is_transfer());
+        let trains: Vec<&str> = forest[0]
+            .routes
+            .iter()
+            .map(|route| route.legs[1].train.as_str())
+            .collect();
+        assert_eq!(trains, ["G2", "G3"], "同一首程下保留两趟接续，按接续发车排");
+        assert_eq!(forest[1].key, later_first.key());
+        assert!(!forest[2].is_transfer(), "直达自成一个一级节点");
+        assert_eq!(forest[2].routes.len(), 1);
+
+        let ascending = RouteState {
+            sort: SortState {
+                key: SortKey::Depart,
+                desc: true,
+            },
+            ..RouteState::default()
+        };
+        let forest = primary_forest(&routes, &ascending, None);
+        let group = forest
+            .iter()
+            .find(|primary| primary.key == first.key())
+            .expect("降序排序下仍保留首程组");
+        let trains: Vec<&str> = group
+            .routes
+            .iter()
+            .map(|route| route.legs[1].train.as_str())
+            .collect();
+        assert_eq!(trains, ["G3", "G2"], "降序时组内接续也按接续发车倒排");
+    }
+
+    /// 一棵分支最多摆六趟接续：同首程要多少给多少，右栏不至于无限长。
+    #[test]
+    fn tree_caps_one_branch_to_six_onward_choices() {
+        let first = timed_leg(1, 10, 100, 480, 540);
+        let routes: Vec<Route> = (0..8)
+            .map(|index| branch_route(&first, 10 + index, 570 + index * 20, 660 + index * 20))
+            .collect();
+        let state = RouteState::default();
+        let forest = primary_forest(&routes, &state, None);
+        assert_eq!(forest.len(), 1);
+        assert_eq!(forest[0].routes.len(), TRANSFER_CHILDREN_PER_BRANCH);
+        let trains: Vec<&str> = forest[0]
+            .routes
+            .iter()
+            .map(|route| route.legs[1].train.as_str())
+            .collect();
+        assert_eq!(trains, ["G10", "G11", "G12", "G13", "G14", "G15"]);
+    }
+
+    /// 桌面宽屏路线视图：左栏首程节点（含接续数），右栏第一程 + 接续分支；
+    /// 点另一条一级节点（直达）右栏就切到它。
+    #[test]
+    fn wide_route_tree_groups_children_and_switches_primary() {
+        struct TreeState {
+            route: RouteState,
+            opened: Option<i64>,
+        }
+        let first = timed_leg(1, 10, 100, 480, 540);
+        let mut direct = timed_route(10, 20, 600, 780, 1);
+        direct.legs[0].train_index = 9;
+        direct.legs[0].train = "G9".to_owned();
+        let routes = vec![
+            branch_route(&first, 2, 570, 660),
+            branch_route(&first, 3, 600, 700),
+            direct,
+        ];
+        let direct_key = routes[2].legs[0].key();
+        let mut harness = ui_harness(
+            egui::Vec2::new(920.0, 460.0),
+            TreeState {
+                route: RouteState::default(),
+                opened: None,
+            },
+            move |ui, state| {
+                let action = cards_ui(ui, &routes, &mut state.route, None, None, CardHeader::None);
+                if let Some(id) = action.open_train {
+                    state.opened = Some(id);
+                }
+            },
+        );
+        assert!(
+            harness.query_by_label("2 个接续").is_some(),
+            "左栏一级节点标出该首程有几趟接续"
+        );
+        assert!(
+            harness.query_by_label("可接续 2 趟").is_some(),
+            "右栏展开选中首程的接续分支"
+        );
+        assert!(
+            harness.query_by_label("换乘 30分").is_some()
+                && harness.query_by_label("换乘 1小时00分").is_some(),
+            "每趟接续带上自己的换乘等待"
+        );
+        assert!(
+            harness.query_all_by_label("G2").count() >= 1
+                && harness.query_all_by_label("G3").count() >= 1,
+            "同一首程下的两趟接续车次都要列出来"
+        );
+        assert!(
+            harness.query_all_by_label("站20").count() >= 2,
+            "每趟接续的终到站也要像第一程那样单独成行（粗体站名 + 时刻）"
+        );
+        assert!(
+            harness.query_by_label("第一程").is_none()
+                && harness
+                    .query_by_label("点车次看详情，点展开看票价与经停")
+                    .is_none(),
+            "不再用弱化说明行占位，车站与车次本身承担层级"
+        );
+
+        harness.get_by_label("10:00 → 13:00").click();
+        harness.run();
+        assert_eq!(
+            harness.state().route.selected_primary,
+            Some(direct_key),
+            "点直达一级节点应切换右栏"
+        );
+        assert!(
+            harness.query_all_by_label("G9").count() >= 2,
+            "右栏切到直达后，卡片里也画出这趟车"
+        );
+        assert!(
+            harness.query_by_label("可接续 2 趟").is_none(),
+            "右栏不再显示上一个首程的分支"
+        );
+    }
+
     /// 测试用的查询日。
     fn test_date() -> Date {
         Date::new(2027, 3, 1).unwrap()
@@ -2526,8 +3214,7 @@ mod tests {
         let mut state = RouteState::default();
         let date = test_date();
 
-        let shown = listed(&routes, &state, None);
-        let keys = online_keys(&shown, &state, date);
+        let keys = online_keys(&routes, &state, date);
         // 前 4 张中转 × 2 段；直达不单独排（它已经在查询那一板里）。
         assert_eq!(keys.len(), ONLINE_CARDS * 2, "只查前几张中转");
         // 第 5、6 张（中转站 站104 / 站105）不在前几张里。
@@ -2547,8 +3234,7 @@ mod tests {
             key: SortKey::Fare,
             desc: false,
         };
-        let shown = listed(&routes, &state, None);
-        let keys = online_keys(&shown, &state, date);
+        let keys = online_keys(&routes, &state, date);
         assert_eq!(
             keys.len(),
             ONLINE_CARDS_FARE * 2,
@@ -2560,10 +3246,16 @@ mod tests {
         // 点开第 10 张：它即使排在后面也要查。
         let opened = routes[9].card_key().unwrap();
         state.online_wanted.insert(opened);
-        let shown = listed(&routes, &state, None);
-        let keys = online_keys(&shown, &state, date);
+        let keys = online_keys(&routes, &state, date);
         assert_eq!(keys.len(), ONLINE_CARDS_FARE * 2 + 2, "点开的那张也排进去");
         assert!(keys.iter().any(|key| key.from == "站109"));
+
+        // 树里选中的首程节点也始终排进去（即使排在额度之外）。
+        state.online_wanted.clear();
+        state.selected_primary = Some(routes[8].legs[0].key());
+        let keys = online_keys(&routes, &state, date);
+        assert!(keys.iter().any(|key| key.from == "站108"), "选中的组要查");
+        assert_eq!(keys.len(), ONLINE_CARDS_FARE * 2 + 2, "额度外只多这一个组");
     }
 
     /// 跨天的那一段要按它自己的出发日期查（不是查询日）。
@@ -2578,8 +3270,7 @@ mod tests {
         };
         let state = RouteState::default();
         let date = test_date();
-        let shown = listed(std::slice::from_ref(&route), &state, None);
-        let keys = online_keys(&shown, &state, date);
+        let keys = online_keys(std::slice::from_ref(&route), &state, date);
         assert_eq!(keys.len(), 2);
         assert_eq!(keys[0].date, date);
         assert_eq!(keys[1].date, date.tomorrow().unwrap(), "次日那一段按次日查");

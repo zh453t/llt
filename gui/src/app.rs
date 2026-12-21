@@ -1234,6 +1234,9 @@ impl LltApp {
             request.min_transfers = 1;
             request.depart_after = 0;
             request.limit = OD_TRANSFER_LIMIT;
+            // 路线树按首程分组，组内要留多趟接续比较：多要一些，别让默认的 3 套
+            // 在换排序时把合适的选择挡在外面（树视图再按当前排序留前几趟）。
+            request.max_per_first_leg = route::TRANSFER_FETCH_PER_FIRST_LEG;
             db.transfer_search(&request)
         };
         match outcome {
@@ -3010,7 +3013,6 @@ impl LltApp {
         // 集合不随滚动变化；也不跟在线数据变，所以这里传 `None`（按本地参考价排），
         // 排序键里的实时价不会反过来改集合。身份（起终站 + 日期）变了才换代。
         let online_view = if self.online_enabled {
-            let listed = route::listed(&routes, &self.route_state, None);
             let mut keys: Vec<crate::online::Key> = Vec::new();
             let mut query = None;
             if let (Some(from), Some(to)) =
@@ -3027,7 +3029,7 @@ impl LltApp {
                     date,
                 });
             }
-            keys.extend(route::online_keys(&listed, &self.route_state, date));
+            keys.extend(route::online_keys(&routes, &self.route_state, date));
             let aliases = self.od_online_aliases();
             match query {
                 Some(query) => {
