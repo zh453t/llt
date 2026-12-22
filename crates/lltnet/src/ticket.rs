@@ -334,9 +334,9 @@ impl OnlineTicket {
             .find_map(|seat| self.price_tenths(*seat).map(|price| (*seat, price)))
     }
 
-    /// 这趟车是否正常开行（按钮文案里带「停运」的不算）。
+    /// 这趟车是否正常开行 / 在售（按钮文案里带「停运」或「暂停发售」的不算）。
     pub fn is_running(&self) -> bool {
-        !self.button_text.contains("停运")
+        !self.button_text.contains("停运") && !self.button_text.contains("暂停")
     }
 
     /// 当前是否可以购票。
@@ -817,5 +817,18 @@ mod tests {
         // 正常余票响应、非 JSON 都不算换路径。
         assert_eq!(parse_rotated_ticket_path(&sample_body()), None);
         assert_eq!(parse_rotated_ticket_path("<html></html>"), None);
+    }
+
+    /// 12306 用按钮文案表示停运 / 暂停发售；这些车次不该算正常开行。
+    #[test]
+    fn paused_and_suspended_trains_are_not_running() {
+        let ticket = |button: &str| OnlineTicket {
+            code: "G1057".to_owned(),
+            button_text: button.to_owned(),
+            ..Default::default()
+        };
+        assert!(ticket("预订").is_running());
+        assert!(!ticket("列车停运").is_running());
+        assert!(!ticket("列车运行图调整,暂停发售").is_running());
     }
 }

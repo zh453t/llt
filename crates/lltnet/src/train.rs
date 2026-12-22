@@ -150,20 +150,32 @@ pub fn parse_train_timetable(body: &str) -> Result<TrainTimetable> {
     Ok(timetable)
 }
 
-/// 本地车次号里的 `B` 后缀（`G532B`）是本地数据的标记，12306 只认基础号。
+/// 本地车次号末尾的方案后缀（`B` / `C` / `D` / `E`）是本地数据的标记，12306 只认基础号。
+///
+/// 后缀只在车次号主体（含数字）后面出现：`G532B` / `G1015C` / `Y8125D` 都去掉末尾字母，
+/// `G1` / `1461` 这类本来没有后缀的原样保留。
 pub fn base_code(code: &str) -> &str {
     let code = code.trim();
-    code.strip_suffix('B').unwrap_or(code)
+    let bytes = code.as_bytes();
+    let mut end = bytes.len();
+    while end > 0 && bytes[end - 1].is_ascii_alphabetic() {
+        end -= 1;
+    }
+    if end < bytes.len() && bytes[..end].iter().any(u8::is_ascii_digit) {
+        &code[..end]
+    } else {
+        code
+    }
 }
 
 /// 本地车次号与 12306 返回的车次号是不是同一趟。
 ///
 /// 本地库有几种与 12306 不同的写法：
-/// - `B` 后缀：`G532B` 对应 12306 的 `G532`；
+/// - 方案后缀：`G532B` / `G1015C` 对应 12306 的 `G532` / `G1015`；
 /// - 方向写法：`Z132/Z133` 是同一趟车两个方向，12306 只返回其中一条；
 /// - 大小写：统一按不敏感比较。
 ///
-/// `local` 与 `online` 两侧的 `B` 后缀都会去掉（本地同时写了 `C5225/C5228B` 这种）。
+/// `local` 与 `online` 两侧的末尾后缀都会去掉（本地同时写了 `C5225/C5228B` 这种）。
 pub fn code_matches(local: &str, online: &str) -> bool {
     let online = base_code(online);
     if online.is_empty() {
@@ -177,8 +189,8 @@ pub fn code_matches(local: &str, online: &str) -> bool {
 
 /// 本地记录 → 12306 接口能认的**单个**车次号。
 ///
-/// 本地可能写 `Z132/Z133`（方向）或 `G532B`（带 `B` 后缀），这两种 12306 都不认：
-/// 取 `/` 前第一段、去掉 `B`。列车状态这类只能问一个车次号的接口用它。
+/// 本地可能写 `Z132/Z133`（方向）或 `G532B` / `G1015C`（带方案后缀），这两种 12306 都不认：
+/// 取 `/` 前第一段、去掉末尾方案后缀。列车状态这类只能问一个车次号的接口用它。
 pub fn query_code(code: &str) -> &str {
     base_code(code.split('/').next().unwrap_or_default())
 }
@@ -348,17 +360,27 @@ mod tests {
         assert!(code_matches("Z132/Z133", "z132"));
         assert!(code_matches("G532B", "G532"));
         assert!(code_matches("C5225/C5228B", "C5228"));
-        // 在线号带 B 后缀时同样去掉再比。
+        // 方案后缀不只 B：C / D / E 也要能对上。
+        assert!(code_matches("G1015C", "G1015"));
+        assert!(code_matches("G511C", "G511"));
+        assert!(code_matches("Y8125D", "Y8125"));
+        assert!(code_matches("Y8126E", "Y8126"));
+        // 在线号带后缀时同样去掉再比。
         assert!(code_matches("G532", "G532B"));
         assert!(!code_matches("G1", "G2"));
         assert!(!code_matches("", "G1"));
         assert!(!code_matches("G1", ""));
         assert_eq!(base_code(" G532B "), "G532");
+        assert_eq!(base_code("G1015C"), "G1015");
+        assert_eq!(base_code("Y8125D"), "Y8125");
         assert_eq!(base_code("G1"), "G1");
-        // 给接口只留一个号：先取方向写法的一段，再去 `B`。
+        assert_eq!(base_code("1461"), "1461");
+        assert_eq!(base_code("G"), "G");
+        // 给接口只留一个号：先取方向写法的一段，再去后缀。
         assert_eq!(query_code("Z132/Z133"), "Z132");
         assert_eq!(query_code(" C5225/C5228B "), "C5225");
         assert_eq!(query_code("G532B"), "G532");
+        assert_eq!(query_code("G1015C"), "G1015");
         assert_eq!(query_code(""), "");
     }
 

@@ -3157,6 +3157,10 @@ impl LltApp {
                 if !online_row_in_groups(&row.ticket, from_group, to_group) {
                     continue;
                 }
+                // 余票板里停运 / 暂停发售的占位行不能补成「当日开行」的新车次。
+                if !row.ticket.is_running() {
+                    continue;
+                }
                 let from = row.ticket.from_station_name.trim();
                 let to = row.ticket.to_station_name.trim();
                 if local.iter().any(|hit| {
@@ -3384,10 +3388,12 @@ impl LltApp {
         // 盘上旧价按每一行自己的站对取：同城查询里不同行可能落在不同的站对上。
         let online_rows: Vec<OdOnline> = if self.online_enabled {
             rows.iter()
-                .map(|hit| {
+                .enumerate()
+                .map(|(index, hit)| {
                     let row = self.online.row(date, hit);
                     OdOnline {
                         enabled: true,
+                        running: index < running_count,
                         row,
                         stale_at: row.and(self.online.stale_at(
                             date,
@@ -10226,6 +10232,8 @@ fn online_offer(row: &OnlineRow, mask: SeatMask) -> Option<OnlineOffer> {
 #[derive(Clone, Copy)]
 struct OdOnline<'a> {
     enabled: bool,
+    /// 这一行在结果表里是否属于「当日开行」组（灰着的行不显示在线票价 / 余票）。
+    running: bool,
     row: Option<&'a OnlineRow>,
     stale_at: Option<i64>,
     pending: bool,
@@ -10237,6 +10245,7 @@ impl OdOnline<'_> {
     fn off() -> Self {
         Self {
             enabled: false,
+            running: true,
             row: None,
             stale_at: None,
             pending: false,
@@ -10247,7 +10256,13 @@ impl OdOnline<'_> {
     /// 在线开着、行上却还没有数据时：这一格写什么、悬停解释什么。
     /// 盘上旧价 / 新鲜结果都算有数据，返回 `None` 交给正常渲染。
     fn waiting(&self) -> Option<(&'static str, &'static str)> {
-        if !self.enabled || self.row.is_some() {
+        if !self.enabled {
+            return None;
+        }
+        if !self.running {
+            return Some(("—", "当日不开行的车次不显示在线票价与余票"));
+        }
+        if self.row.is_some() {
             return None;
         }
         Some(if self.pending {
@@ -10829,7 +10844,11 @@ fn ticket_tip(ticket: &OnlineTicket) -> String {
         lines.push("12306 没有返回这趟车的余票".to_owned());
     }
     if !ticket.is_running() {
-        lines.push("列车停运".to_owned());
+        lines.push(if ticket.button_text.contains("暂停") {
+            ticket.button_text.clone()
+        } else {
+            "列车停运".to_owned()
+        });
     } else if !ticket.can_buy() {
         lines.push("当前不可购票".to_owned());
     }

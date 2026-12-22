@@ -67,7 +67,7 @@ if let Some(train) = board.find("G1") {
   标出「同样的条件重发也没用」的那几种（配置错、站名没电报码、12306 拒绝查询）。
 - 价格统一用「角」传递（`parse_tenths` / `format_tenths`）：余票接口的 `yp_info_new`
   与细分票价接口口径一致，直接跟本地票价表对得上。
-- 车次号对齐（本地 `G532B` / `Z132/Z133` ↔ 12306 `G532` / `Z133`）在
+- 车次号对齐（本地 `G532B` / `G1015C` / `Z132/Z133` ↔ 12306 `G532` / `G1015` / `Z133`）在
   `train::base_code` / `train::code_matches`，给接口单个车次号时用 `train::query_code`，
   不要在调用方各写一份。
 - 时刻与历时口径也在本 crate：`train::parse_clock` / `train::parse_duration`，

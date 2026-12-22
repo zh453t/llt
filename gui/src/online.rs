@@ -172,7 +172,8 @@ fn rows_from_board(board: TicketBoard) -> HashMap<String, OnlineRow> {
         .collect()
 }
 
-/// 按车次号取一行；大小写不敏感，兼容本地 `G532B` / `G532` / `Z132/Z133` 这些写法。
+/// 按车次号取一行；大小写不敏感，兼容本地方案后缀（`G532B` / `G1015C`）与
+/// 方向写法 `Z132/Z133` 这些写法。
 fn find_row<'a>(rows: &'a HashMap<String, OnlineRow>, code: &str) -> Option<&'a OnlineRow> {
     rows.get(code)
         .or_else(|| rows.get(lltnet::train::base_code(code)))
@@ -184,7 +185,7 @@ fn find_row<'a>(rows: &'a HashMap<String, OnlineRow>, code: &str) -> Option<&'a 
 }
 
 /// 列车状态接口只能问一个车次号：取出发站显示的那个、空时退回全名，
-/// 去掉本地数据的 `B` 后缀与 `/` 后的另一方向（12306 只认 `G532`，查 `G532B` 会说未查到）。
+/// 去掉本地数据的方案后缀与 `/` 后的另一方向（12306 只认 `G532`，查 `G532B` 会说未查到）。
 fn status_code(hit: &OdResult) -> &str {
     let code = if hit.display_train.is_empty() {
         &hit.code
@@ -603,11 +604,20 @@ impl OnlineQueries {
         }
     }
 
-    /// 列车状态是否明确为「本日不开行」（含「未查到该车次」）。
+    /// 列车状态是否明确为「本日不开行」（含「未查到该车次」与在线明确停运 / 暂停发售）。
     ///
     /// 状态缓存过期后仍保留上一次结果；`ensure_status` 会按 TTL 重新补查，
     /// 避免过期瞬间把已经判为不开行的行又弹回开行组。
+    ///
+    /// 12306 余票板子里也会出现「列车停运 / 列车运行图调整,暂停发售」的占位行：
+    /// 它们同样不是当天能坐的车，按不开行分组，别再显示成「当日开行、没有票价」。
     pub fn status_not_running(&self, date: Date, hit: &OdResult) -> bool {
+        if self
+            .row(date, hit)
+            .is_some_and(|row| !row.ticket.is_running())
+        {
+            return true;
+        }
         let code = status_code(hit);
         if code.is_empty() {
             return false;
@@ -637,7 +647,13 @@ impl OnlineQueries {
     }
 
     /// 当前日期 + 结果行的在线票价与余票。
+    ///
+    /// 只在本地判定「当日开行」的行上匹配：本地库里同号的旧区间（已过期）和新方案
+    /// 会落在同一基础车次号上，若不看 `state`，灰着的旧车也会拿到新车的实时票价。
     pub fn row(&self, date: Date, hit: &OdResult) -> Option<&OnlineRow> {
+        if hit.state != lltdb::date::RunState::Running {
+            return None;
+        }
         let key = self.key(date, &hit.from_station, &hit.to_station);
         let rows = self.rows_for_display(&key)?;
         find_row(rows, &hit.display_train).or_else(|| {
@@ -1437,5 +1453,63 @@ mod tests {
             ticket.availability(SeatClass::Swz),
             TicketAvailability::SoldOut
         );
+    }
+
+    /// 本地同号的旧区间（已过期）不能拿在线数据：灰着的行不该显示实时票价。
+    #[test]
+    fn non_running_rows_do_not_borrow_online_data() {
+        let date = Date::new(2027, 1, 2).unwrap();
+        let mut online = OnlineQueries::default();
+        let paused = OnlineRow {
+            fare: OnlineFare::default(),
+            ticket: OnlineTicket {
+                code: "G1057".to_owned(),
+                button_text: "列车运行图调整,暂停发售".to_owned(),
+                ..Default::default()
+            },
+        };
+        online.seed_for_test(date, "北京南", "南京南", vec![paused]);
+
+        let mut hit = od_hit("G1057", "G1057");
+        hit.from_station = "北京南".to_owned();
+        hit.to_station = "南京南".to_owned();
+        assert!(online.row(date, &hit).is_some(), "开行行应该能匹配到在线行");
+        assert!(
+            online.status_not_running(date, &hit),
+            "暂停发售的在线行按不开行分组，不能再挂在开行组里没有票价"
+        );
+
+        let mut expired = od_hit("G1057", "G1057");
+        expired.from_station = "北京南".to_owned();
+        expired.to_station = "南京南".to_owned();
+        expired.state = lltdb::date::RunState::Expired;
+        assert!(
+            online.row(date, &expired).is_none(),
+            "当日不开行的行不能显示在线票价 / 余票"
+        );
+    }
+
+    /// 本地方案后缀 C 也要能和 12306 的基础车次号匹配。
+    #[test]
+    fn row_matches_suffix_c_and_strips_suffix_for_status() {
+        let date = Date::new(2027, 1, 2).unwrap();
+        let mut online = OnlineQueries::default();
+        let row = OnlineRow {
+            fare: OnlineFare::default(),
+            ticket: OnlineTicket {
+                code: "G1015".to_owned(),
+                button_text: "预订".to_owned(),
+                ..Default::default()
+            },
+        };
+        online.seed_for_test(date, "北京南", "南京南", vec![row]);
+        let mut hit = od_hit("G1015C", "G1015C");
+        hit.from_station = "北京南".to_owned();
+        hit.to_station = "南京南".to_owned();
+        assert!(
+            online.row(date, &hit).is_some(),
+            "G1015C 要能匹配在线 G1015"
+        );
+        assert!(!online.status_not_running(date, &hit));
     }
 }
