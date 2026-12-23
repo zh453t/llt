@@ -3667,17 +3667,12 @@ impl LltApp {
             // 开行计划是「区间 + 周期」算出来的，在线数据只有一个日期的时刻表。
             available: !online,
         };
-        let open = if online {
+        let open = online.then(|| {
             format!(
                 "在线时刻表 · {} 开行（12306）",
                 date_ymd(detail.summary.date_from)
             )
-        } else {
-            format!(
-                "开行 {}",
-                date_window(detail.summary.date_from, detail.summary.date_to)
-            )
-        };
+        });
         let mut header = HeaderState {
             open,
             close_label,
@@ -5724,9 +5719,11 @@ fn table_head_right(ui: &mut Ui, text: &str) {
     right_label(ui, bold(text).size(theme::FONT_META).color(color));
 }
 
-/// 详情标题区：车次号（粗体）+ 线路 + 开行区间 + 关闭按钮。
+/// 详情标题区：车次号（粗体）+ 线路 + 关闭按钮。
 ///
-/// 不随宽度改变结构：车次号一行、线路一行、开行区间一行，窄侧栏与底部面板一致。
+/// 不随宽度改变结构：车次号一行、线路一行，窄侧栏与底部面板一致。
+/// 在线时刻表在抬头补一行「在线时刻表 · 日期 开行（12306）」；本地车次的
+/// 开行区间改画在开行计划下方（见 `run_plan_ui`）。
 /// 上一个看过的车次；和当前车次相同（理论上不会）时不显示，避免出现「← 自己」。
 fn previous_code<'a>(
     previous: &'a Option<(i64, String)>,
@@ -5742,10 +5739,11 @@ fn previous_code<'a>(
 /// 有值时在「关闭」左边给一条「← G105」的回头路。
 /// 详情标题栏的入参与回执。
 ///
-/// 摞成结构体是为了不把参数写成八股：`open` 是开行区间文案，`close_label` 决定
-/// 按钮写「关闭」还是「返回」（面板 / 整页），`close` 与 `back` 是这一帧的回执。
+/// 摞成结构体是为了不把参数写成八股：`open` 是在线时刻表的抬头说明（本地车次为
+/// `None`，开行区间画在开行计划下方），`close_label` 决定按钮写「关闭」还是「返回」
+/// （面板 / 整页），`close` 与 `back` 是这一帧的回执。
 struct HeaderState<'a> {
-    open: String,
+    open: Option<String>,
     close_label: &'a str,
     close: bool,
     back: Option<DetailLink>,
@@ -5894,8 +5892,10 @@ fn header_ui(
         ui.add_space(2.0);
         ui.label(RichText::new(&route).size(theme::FONT_BODY));
     }
-    ui.add_space(2.0);
-    ui.label(meta(state.open.clone()).weak());
+    if let Some(open) = &state.open {
+        ui.add_space(2.0);
+        ui.label(meta(open.clone()).weak());
+    }
 }
 
 /// 停站表要占多宽：列比可用宽度窄时就是可用宽度（铺满），否则是各列自然宽度之和。
@@ -7288,8 +7288,8 @@ fn run_plan_ui(
                 ui.label(bold("开行计划").size(theme::FONT_BODY));
                 ui.add_space(theme::GAP_S);
             }
-            // 开行区间在标题下面已经写过一遍（`开行 2026-11-25 ~ 2080-12-31`），
-            // 这里不再重复：重复的区间会把翻月挤到只剩省略号。
+            // 开行区间画在月历下方，不再塞进抬头；翻月按钮左边只留标题。
+            // 区间文案与旧抬头一致（`开行 2026-11-25 ~ 2026-12-27`）。
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 // 翻月：方形按钮、与控件同高，字形放大到 19 点再加粗。
                 // 之前用 13 点的小字跟日历格子同宽，落在按钮里像两个小点，
@@ -7431,6 +7431,14 @@ fn run_plan_ui(
         legend_swatch(ui, SwatchKind::Plain, dim_fg, dim_fg, "区间外 / 已过期");
         legend_swatch(ui, SwatchKind::Plain, running_fg, running_fg, "查询日");
     });
+    ui.add_space(theme::GAP_XS);
+    ui.label(
+        meta(format!(
+            "开行 {}",
+            date_window(train.date_from, train.date_to)
+        ))
+        .weak(),
+    );
 }
 
 /// 图例小方块的三种画法，与格子里的表现一一对应。
@@ -12292,6 +12300,18 @@ mod tests {
             labels.iter().any(|label| label == "2026 年 11 月"),
             "月历抬头应直接显示月份：{labels:?}"
         );
+        let plan_index = labels
+            .iter()
+            .position(|label| label == "开行计划")
+            .expect("应画出开行计划标题");
+        let window_index = labels
+            .iter()
+            .position(|label| label == "开行 2026-11-01 ~ 2026-11-30")
+            .expect("开行区间应画在开行计划下方");
+        assert!(
+            window_index > plan_index,
+            "开行区间应位于开行计划下方：{labels:?}"
+        );
         assert!(
             !labels.iter().any(|label| label == "查看"),
             "桌面不该再保留「开行计划 查看」入口：{labels:?}"
@@ -12301,6 +12321,12 @@ mod tests {
         assert!(
             !labels.iter().any(|label| label == "开行计划"),
             "在线时刻表没有开行计划，不该画月历：{labels:?}"
+        );
+        assert!(
+            !labels
+                .iter()
+                .any(|label| label == "开行 2026-11-01 ~ 2026-11-30"),
+            "在线时刻表不画开行计划，也不画开行区间：{labels:?}"
         );
     }
 
