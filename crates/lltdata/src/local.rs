@@ -9,13 +9,15 @@ use rusqlite::{Connection, OpenFlags};
 use crate::export::{META_JSON, REQUIRED_CSVS};
 
 /// 当前版本写入的全部表；缺任何一张都说明库是旧工具建的或没写完。
-pub const REQUIRED_TABLES: [&str; 15] = [
+pub const REQUIRED_TABLES: [&str; 17] = [
     "meta",
     "stations",
     "trains",
     "stops",
     "lines",
     "line_stations",
+    "route_lines",
+    "route_nodes",
     "train_routes",
     "duties",
     "duty_segments",

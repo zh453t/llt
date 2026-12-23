@@ -35,6 +35,8 @@ def row_counts(conn: sqlite3.Connection) -> dict[str, int]:
         "stops",
         "lines",
         "line_stations",
+        "route_lines",
+        "route_nodes",
         "train_routes",
         "duties",
         "duty_segments",
@@ -64,9 +66,6 @@ def render_block(db: Path) -> str:
     conn = sqlite3.connect(db)
     try:
         counts = row_counts(conn)
-        route_station_points = scalar(
-            conn, "select count(*) from train_routes where is_station = 1"
-        )
         max_stops = scalar(
             conn,
             "select max(n) from (select count(*) n from stops group by train_index)",
@@ -101,6 +100,8 @@ def render_block(db: Path) -> str:
     changes = meta_values.get("train_change_count") or "0"
     turn_trains = meta_values.get("turn_train_count") or "0"
     turn_stations = meta_values.get("turn_station_count") or "0"
+    route_points = int(meta_values.get("route_point_count") or 0)
+    route_station_points = int(meta_values.get("route_point_station_count") or 0)
 
     prefix_text = " / ".join(f"{prefix} {count:,}" for prefix, count in prefix_rows)
     longest_text = (
@@ -115,7 +116,8 @@ def render_block(db: Path) -> str:
         f"* 规模：{counts['trains']:,} 趟车 / {counts['stations']:,} 站 / {counts['stops']:,} 条停站",
         (
             f"* 附加表：{counts['lines']:,} 条线路 / {counts['line_stations']:,} 个线路节点；"
-            f"{counts['train_routes']:,} 个经由点（{route_station_points:,} 个车站）；"
+            f"{counts['train_routes']:,} 趟车经由（共 {route_points:,} 个经由点，"
+            f"其中 {route_station_points:,} 个车站）；"
             f"{counts['duties']:,} 条交路 / {counts['duty_segments']:,} 个交路段 / "
             f"{counts['duty_trains']:,} 个交路车次；{counts['dining_cars']:,} 条餐车"
         ),

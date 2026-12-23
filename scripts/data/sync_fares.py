@@ -637,7 +637,9 @@ def import_fares(target: sqlite3.Connection, cache: sqlite3.Connection, day: str
 
     stops_by_train: dict[int, list[str]] = {}
     for train_index, station in target.execute(
-        "SELECT train_index, station FROM stops ORDER BY train_index, seq"
+        "SELECT s.train_index, st.station FROM stops s "
+        "JOIN stations st ON st.station_index = s.station_index "
+        "ORDER BY s.train_index, s.seq"
     ):
         stops_by_train.setdefault(train_index, []).append(station)
 

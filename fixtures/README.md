@@ -1,7 +1,7 @@
 # fixtures
 
 `llt-timetable.sqlite` 是 `lltdb` / CLI `query` / `lltdata::local` 测试默认读取的
-**迷你时刻表库**（约 130 KB，由 `scripts/data/make_fixture.py` 生成）。
+**迷你时刻表库**（约 110 KB，由 `scripts/data/make_fixture.py` 生成）。
 
 它只带测试断言需要的固定样例：G1（北京南 06:30 → 上海虹桥 11:24）、35 趟
 `G101…G135`、`G54` / `Z54` 重号、`Z322/Z323`（成都西显示 Z322、广元调向显示 Z323）、

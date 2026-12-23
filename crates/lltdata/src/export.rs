@@ -1,14 +1,12 @@
 //! 导出：SQLite（默认）或 CSV（`--csv`）。
 //!
-//! `stations` / `trains` / `stops` 三张表与 `tools/decode_llt.py` 一致（`stops` 另多
-//! `platform` 列，写站台），另外还会写入附加表：
-//!
 //! ```sql
 //! meta         (key, value)
 //! lines        (line_code, line_name)                     线路
 //! line_stations(line_code, seq, station, tele_code, flag, km)
-//! train_routes (train_index, seq, station, line, km,
-//!               is_station, station_index)                车次经由（已展开）
+//! route_lines  (line_id, name)                           经由里出现的线路名（含跨线合并名）
+//! route_nodes  (node_id, name)                           经由里的非车站点名（线路所等）
+//! train_routes (train_index, points BLOB)                车次经由（按车次压缩的点序列）
 //! duties       (duty_id, start_date, end_date, company, formation, chain)   交路
 //! duty_segments(duty_id, seq, label, code)
 //! duty_trains  (train_index, duty_id, seq)          交路段 -> 车次（构建时解析）
@@ -24,6 +22,7 @@
 //! public_fares (train_index, stops, fares)              12306 公布票价（脚本同步写入）
 //! ```
 
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -42,8 +41,10 @@ pub const SQLITE_FILE: &str = "llt-timetable.sqlite";
 /// `meta.schema_version`，表结构变化时 +1
 /// （2 = 经由 / 交路 / 餐车；3 = 经由点标注是否为车站；4 = 同城车站；
 /// 5 = 停站增加 `display_train` / `platform`；6 = 车次增加 `type_id`，票价表；
-/// 7 = 停站增加 `is_turn`（调向站）；8 = ？；9 = `public_fares`（12306 公布票价））。
-pub const SCHEMA_VERSION: i64 = 9;
+/// 7 = 停站增加 `is_turn`（调向站）；8 = ？；9 = `public_fares`（12306 公布票价）；
+/// 10 = 删冗余索引；`stops` 改 `WITHOUT ROWID` 并去掉可推导列；
+/// `train_routes` 改按车次压缩 BLOB + `route_lines` / `route_nodes` 字典）。
+pub const SCHEMA_VERSION: i64 = 10;
 
 /// SQLite `application_id`：`"LLT"` + 版本 1，用于识别本工具生成的库。
 const APPLICATION_ID: i64 = 0x4C4C_5401;
@@ -129,38 +130,43 @@ CREATE TABLE trains (train_index INTEGER PRIMARY KEY, train TEXT NOT NULL,
 -- 开行周期（t.rule）：period 天一轮，mask 的第 k 位为 1 表示第 k 天开行。
 CREATE TABLE train_rules (rule_index INTEGER PRIMARY KEY,
     period INTEGER NOT NULL, mask INTEGER NOT NULL);
-CREATE TABLE stops (train_index INTEGER, train TEXT, display_train TEXT, seq INTEGER,
-    station_index INTEGER, station TEXT, km INTEGER, arrive TEXT, depart TEXT,
-    dwell_min INTEGER, day INTEGER, arrive_min INTEGER, depart_min INTEGER,
+CREATE TABLE stops (
+    train_index INTEGER NOT NULL,
+    seq INTEGER NOT NULL,
+    station_index INTEGER NOT NULL,
+    display_train TEXT NOT NULL,
+    km INTEGER NOT NULL,
+    arrive_min INTEGER NOT NULL,
+    depart_min INTEGER NOT NULL,
     platform TEXT,
     -- extra.dat S4：该站是这趟车的调向站。
     is_turn INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (train_index, seq));
+    -- 时刻 / 停留 / 第几天都从累计分钟推导，避免同一事实存两份。
+    arrive TEXT GENERATED ALWAYS AS
+        (printf('%02d:%02d', (arrive_min % 1440) / 60, arrive_min % 60)) VIRTUAL,
+    depart TEXT GENERATED ALWAYS AS
+        (printf('%02d:%02d', (depart_min % 1440) / 60, depart_min % 60)) VIRTUAL,
+    dwell_min INTEGER GENERATED ALWAYS AS (depart_min - arrive_min) VIRTUAL,
+    day INTEGER GENERATED ALWAYS AS (arrive_min / 1440 + 1) VIRTUAL,
+    PRIMARY KEY (train_index, seq)
+) WITHOUT ROWID;
 CREATE INDEX stops_station ON stops(station_index);
-CREATE INDEX stops_train ON stops(train_index, seq);
-CREATE INDEX trains_no ON trains(train_no);
-CREATE INDEX trains_code ON trains(train);
 CREATE TABLE lines (line_code INTEGER PRIMARY KEY, line_name TEXT NOT NULL);
 CREATE TABLE line_stations (line_code INTEGER NOT NULL, seq INTEGER NOT NULL,
     station TEXT NOT NULL, tele_code TEXT, flag INTEGER, km INTEGER,
     PRIMARY KEY (line_code, seq)) WITHOUT ROWID;
-CREATE TABLE train_routes (train_index INTEGER NOT NULL, seq INTEGER NOT NULL,
-    station TEXT NOT NULL, line TEXT NOT NULL, km INTEGER NOT NULL,
-    -- is_station 是 station_index 的派生值：有下标就是车站，没有就不是。
-    is_station INTEGER NOT NULL CHECK (is_station IN (0, 1)),
-    station_index INTEGER,
-    CHECK ((is_station = 1) = (station_index IS NOT NULL)),
-    PRIMARY KEY (train_index, seq)) WITHOUT ROWID;
-CREATE INDEX train_routes_station ON train_routes(station_index);
+-- 经由名 / 非车站经由点名（线路所等）；`train_routes` 只存 id + 里程增量。
+CREATE TABLE route_lines (line_id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+CREATE TABLE route_nodes (node_id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+-- 每个车次一行：点按站序连续排开，不存 seq 和点数；格式见 `write_train_routes`。
+CREATE TABLE train_routes (train_index INTEGER PRIMARY KEY, points BLOB NOT NULL);
 CREATE TABLE duties (duty_id INTEGER PRIMARY KEY, start_date INTEGER NOT NULL,
     end_date INTEGER NOT NULL, company TEXT NOT NULL, formation TEXT NOT NULL,
     chain TEXT NOT NULL);
 CREATE TABLE duty_segments (duty_id INTEGER NOT NULL, seq INTEGER NOT NULL,
     label TEXT NOT NULL, code TEXT NOT NULL, PRIMARY KEY (duty_id, seq)) WITHOUT ROWID;
-CREATE INDEX duty_segments_code ON duty_segments(code);
 CREATE TABLE duty_trains (train_index INTEGER NOT NULL, duty_id INTEGER NOT NULL,
     seq INTEGER NOT NULL, PRIMARY KEY (train_index, duty_id, seq)) WITHOUT ROWID;
-CREATE INDEX duty_trains_duty ON duty_trains(duty_id, seq);
 CREATE TABLE dining_cars (train_index INTEGER NOT NULL, start_date INTEGER NOT NULL,
     end_date INTEGER NOT NULL, coach TEXT NOT NULL,
     PRIMARY KEY (train_index, start_date, coach)) WITHOUT ROWID;
@@ -735,25 +741,21 @@ fn write_sqlite_at(path: &Path, data: &Dataset, extras: &Extras, meta: &Meta) ->
 
     {
         let mut insert = tx.prepare(
-            "INSERT INTO stops VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            "INSERT INTO stops (train_index, seq, station_index, display_train, km,
+                                arrive_min, depart_min, platform, is_turn)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         )?;
         for train in &data.trains {
             for (index, stop) in train.stops.iter().enumerate() {
                 insert.execute(params![
                     i64::from(train.index),
-                    train.code,
-                    stop.display_train,
                     (index + 1) as i64,
                     i64::from(stop.station_index),
-                    stop.station,
+                    stop.display_train,
                     i64::from(stop.km),
-                    stop.arrive,
-                    stop.depart,
-                    i64::from(stop.dwell),
-                    i64::from(stop.day),
                     i64::from(stop.arrive_min),
                     i64::from(stop.depart_min),
-                    stop.platform,
+                    (!stop.platform.is_empty()).then_some(stop.platform.as_str()),
                     i64::from(stop.is_turn),
                 ])?;
             }
@@ -763,6 +765,8 @@ fn write_sqlite_at(path: &Path, data: &Dataset, extras: &Extras, meta: &Meta) ->
     write_extras(&tx, extras)?;
 
     tx.commit().context("提交 SQLite 事务失败")?;
+    conn.execute_batch("VACUUM;")
+        .context("压缩 SQLite 文件失败")?;
     drop(conn);
     Ok(())
 }
@@ -793,25 +797,7 @@ fn write_extras(tx: &rusqlite::Transaction<'_>, extras: &Extras) -> Result<()> {
         }
     }
 
-    {
-        let mut insert =
-            tx.prepare("INSERT INTO train_routes VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")?;
-        for via in &extras.vias {
-            for (index, point) in via.points.iter().enumerate() {
-                // 经由点是否是 s.i 里的车站；不是则多半是线路所 / 信号所。
-                let station_index = extras.station_of(&point.station);
-                insert.execute(params![
-                    via.train_index as i64,
-                    (index + 1) as i64,
-                    point.station,
-                    point.line,
-                    point.km,
-                    i64::from(station_index.is_some()),
-                    station_index.map(|value| value as i64),
-                ])?;
-            }
-        }
-    }
+    write_train_routes(tx, extras)?;
 
     if let Some(duties) = &extras.duties {
         let mut insert_duty = tx.prepare("INSERT INTO duties VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?;
@@ -960,6 +946,96 @@ fn write_extras(tx: &rusqlite::Transaction<'_>, extras: &Extras) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// 写 `train_routes`：每个车次一行紧凑 BLOB。
+///
+/// 点按站序连续排开，不存点数和 `seq`（读端按读到的第几个点给 `seq`）。每点三个
+/// 无符号 LEB128 数：
+/// 1. `km` 相对上一点的增量（zigzag，首点从 0 起算）；
+/// 2. 站点：车站 `station_index << 1`（最低位 0），非车站 `node_id << 1 | 1`；
+/// 3. 线路 `line_id`（1 起）。
+///
+/// `route_lines` / `route_nodes` 存名字，按出现频次从高到低分小编号（同频按名字排序）。
+/// 读取端在 `lltdb::extras::Db::via_points`，两边格式必须一致。
+fn write_train_routes(tx: &rusqlite::Transaction<'_>, extras: &Extras) -> Result<()> {
+    let mut line_counts: HashMap<&str, usize> = HashMap::new();
+    let mut node_counts: HashMap<&str, usize> = HashMap::new();
+    for via in &extras.vias {
+        for point in &via.points {
+            *line_counts.entry(point.line.as_str()).or_default() += 1;
+            if extras.station_of(&point.station).is_none() {
+                *node_counts.entry(point.station.as_str()).or_default() += 1;
+            }
+        }
+    }
+
+    let mut lines: Vec<(&str, usize)> = line_counts.into_iter().collect();
+    lines.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    let line_ids: HashMap<&str, i64> = lines
+        .iter()
+        .enumerate()
+        .map(|(index, (name, _))| (*name, index as i64 + 1))
+        .collect();
+    let mut nodes: Vec<(&str, usize)> = node_counts.into_iter().collect();
+    nodes.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    let node_ids: HashMap<&str, i64> = nodes
+        .iter()
+        .enumerate()
+        .map(|(index, (name, _))| (*name, index as i64 + 1))
+        .collect();
+
+    {
+        let mut insert = tx.prepare("INSERT INTO route_lines VALUES (?1, ?2)")?;
+        for (index, (name, _)) in lines.iter().enumerate() {
+            insert.execute(params![index as i64 + 1, *name])?;
+        }
+    }
+    {
+        let mut insert = tx.prepare("INSERT INTO route_nodes VALUES (?1, ?2)")?;
+        for (index, (name, _)) in nodes.iter().enumerate() {
+            insert.execute(params![index as i64 + 1, *name])?;
+        }
+    }
+
+    let mut insert = tx.prepare("INSERT INTO train_routes VALUES (?1, ?2)")?;
+    for via in &extras.vias {
+        let mut blob = Vec::new();
+        let mut km = 0i64;
+        for point in &via.points {
+            let delta = point.km - km;
+            km = point.km;
+            write_varint(&mut blob, zigzag(delta));
+            let code = match extras.station_of(&point.station) {
+                Some(index) => (index as u64) << 1,
+                None => (node_ids[point.station.as_str()] as u64) << 1 | 1,
+            };
+            write_varint(&mut blob, code);
+            write_varint(&mut blob, line_ids[point.line.as_str()] as u64);
+        }
+        insert.execute(params![via.train_index as i64, blob])?;
+    }
+    Ok(())
+}
+
+/// 有符号整数映射到无符号（-1 -> 1，1 -> 2，……）。
+fn zigzag(value: i64) -> u64 {
+    ((value as u64) << 1) ^ ((value >> 63) as u64)
+}
+
+/// 无符号 LEB128。
+fn write_varint(out: &mut Vec<u8>, mut value: u64) {
+    loop {
+        let mut byte = (value & 0x7F) as u8;
+        value >>= 7;
+        if value != 0 {
+            byte |= 0x80;
+        }
+        out.push(byte);
+        if value == 0 {
+            return;
+        }
+    }
 }
 
 /// `extra.dat` 的调向站里没能对应到停站的条数（正常应为 0）。
@@ -1112,8 +1188,8 @@ mod tests {
             depart: depart.to_owned(),
             dwell: 2,
             day: 1,
-            arrive_min: index * 60,
-            depart_min: index * 60 + 2,
+            arrive_min: (8 + index) * 60,
+            depart_min: (8 + index) * 60 + 2,
         };
         Dataset {
             stations: vec!["甲".to_owned(), "乙".to_owned()],
@@ -1410,37 +1486,141 @@ mod tests {
     }
 
     #[test]
-    fn train_routes_reject_inconsistent_is_station() {
+    fn sqlite_stops_derive_time_columns() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("db.sqlite");
         write_sqlite(&path, &sample(), &sample_extras(), &sample_meta()).unwrap();
         let conn = Connection::open(&path).unwrap();
 
-        // is_station = 1 却没有 station_index
-        let missing_index = conn.execute(
-            "INSERT INTO train_routes VALUES (0, 99, '丙', '京沪线', 200, 1, NULL)",
-            [],
+        let first: (String, String, i64, i64, Option<String>) = conn
+            .query_row(
+                "SELECT arrive, depart, dwell_min, day, platform FROM stops
+                 WHERE train_index = 0 AND seq = 1",
+                [],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            first,
+            (
+                "08:00".to_owned(),
+                "08:02".to_owned(),
+                2,
+                1,
+                Some("3".to_owned())
+            )
         );
-        assert!(missing_index.is_err(), "is_station=1 必须带 station_index");
+        let second: (String, String, i64, i64, Option<String>) = conn
+            .query_row(
+                "SELECT arrive, depart, dwell_min, day, platform FROM stops
+                 WHERE train_index = 0 AND seq = 2",
+                [],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(second, ("09:00".to_owned(), "09:02".to_owned(), 2, 1, None));
+    }
 
-        // is_station = 0 却给了 station_index
-        let extra_index = conn.execute(
-            "INSERT INTO train_routes VALUES (0, 98, '丙', '京沪线', 200, 0, 0)",
-            [],
-        );
-        assert!(extra_index.is_err(), "is_station=0 不应带 station_index");
+    #[test]
+    fn sqlite_drops_redundant_indexes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("db.sqlite");
+        write_sqlite(&path, &sample(), &sample_extras(), &sample_meta()).unwrap();
+        let conn = Connection::open(&path).unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN (
+                     'stops_train', 'trains_code', 'trains_no', 'train_routes_station',
+                     'duty_segments_code', 'duty_trains_duty')",
+            )
+            .unwrap();
+        let names: Vec<String> = stmt
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert!(names.is_empty(), "不应再建冗余 / 无效索引：{names:?}");
 
-        // 一致的两行可以写入
-        conn.execute(
-            "INSERT INTO train_routes VALUES (0, 99, '丙', '京沪线', 200, 1, 1)",
-            [],
-        )
-        .unwrap();
-        conn.execute(
-            "INSERT INTO train_routes VALUES (0, 97, '丁所', '京沪线', 210, 0, NULL)",
-            [],
-        )
-        .unwrap();
+        let stops_sql: String = conn
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'stops'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(stops_sql.contains("WITHOUT ROWID"), "{stops_sql}");
+        assert!(stops_sql.contains("GENERATED ALWAYS AS"), "{stops_sql}");
+    }
+
+    #[test]
+    fn sqlite_train_routes_roundtrip() {
+        use crate::routes::ViaPoint;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("db.sqlite");
+        let mut extras = sample_extras();
+        extras.vias[0].points = vec![
+            ViaPoint {
+                station: "甲".to_owned(),
+                line: "京沪线".to_owned(),
+                km: 0,
+            },
+            ViaPoint {
+                station: "丙所".to_owned(),
+                line: "京沪线".to_owned(),
+                km: 50,
+            },
+            ViaPoint {
+                station: "乙".to_owned(),
+                line: "京沪线".to_owned(),
+                km: 100,
+            },
+        ];
+        write_sqlite(&path, &sample(), &extras, &sample_meta()).unwrap();
+
+        {
+            let conn = Connection::open(&path).unwrap();
+            let lines: i64 = conn
+                .query_row("SELECT count(*) FROM route_lines", [], |row| row.get(0))
+                .unwrap();
+            let nodes: i64 = conn
+                .query_row("SELECT count(*) FROM route_nodes", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!((lines, nodes), (1, 1));
+        }
+
+        let db = lltdb::Db::open(&path).unwrap();
+        let points = db.via_points(0).unwrap();
+        assert_eq!(points.len(), 3);
+        assert_eq!(points[0].seq, 1);
+        assert_eq!(points[0].station, "甲");
+        assert!(points[0].is_station);
+        assert_eq!(points[0].station_index, Some(0));
+        assert_eq!(points[0].km, 0);
+        assert_eq!(points[1].station, "丙所");
+        assert!(!points[1].is_station);
+        assert_eq!(points[1].station_index, None);
+        assert_eq!(points[1].km, 50);
+        assert_eq!(points[2].station, "乙");
+        assert_eq!(points[2].km, 100);
+        assert!(points.iter().all(|point| point.line == "京沪线"));
+        assert!(db.via_points(-1).unwrap().is_empty());
     }
 
     #[test]

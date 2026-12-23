@@ -44,23 +44,23 @@ CREATE TABLE trains (
     seat_mask INTEGER NOT NULL DEFAULT 65535
 );
 CREATE TABLE stops (
-    train_index INTEGER,
-    train TEXT,
-    display_train TEXT,
-    seq INTEGER,
-    station_index INTEGER,
-    station TEXT,
-    km INTEGER,
-    arrive TEXT,
-    depart TEXT,
-    dwell_min INTEGER,
-    day INTEGER,
-    arrive_min INTEGER,
-    depart_min INTEGER,
+    train_index INTEGER NOT NULL,
+    seq INTEGER NOT NULL,
+    station_index INTEGER NOT NULL,
+    display_train TEXT NOT NULL,
+    km INTEGER NOT NULL,
+    arrive_min INTEGER NOT NULL,
+    depart_min INTEGER NOT NULL,
     platform TEXT,
     is_turn INTEGER NOT NULL DEFAULT 0,
+    arrive TEXT GENERATED ALWAYS AS
+        (printf('%02d:%02d', (arrive_min % 1440) / 60, arrive_min % 60)) VIRTUAL,
+    depart TEXT GENERATED ALWAYS AS
+        (printf('%02d:%02d', (depart_min % 1440) / 60, depart_min % 60)) VIRTUAL,
+    dwell_min INTEGER GENERATED ALWAYS AS (depart_min - arrive_min) VIRTUAL,
+    day INTEGER GENERATED ALWAYS AS (arrive_min / 1440 + 1) VIRTUAL,
     PRIMARY KEY (train_index, seq)
-);
+) WITHOUT ROWID;
 CREATE TABLE train_rules (
     rule_index INTEGER PRIMARY KEY,
     period INTEGER NOT NULL,
@@ -76,17 +76,9 @@ CREATE TABLE line_stations (
     km INTEGER,
     PRIMARY KEY (line_code, seq)
 ) WITHOUT ROWID;
-CREATE TABLE train_routes (
-    train_index INTEGER NOT NULL,
-    seq INTEGER NOT NULL,
-    station TEXT NOT NULL,
-    line TEXT NOT NULL,
-    km INTEGER NOT NULL,
-    is_station INTEGER NOT NULL CHECK (is_station IN (0, 1)),
-    station_index INTEGER,
-    CHECK ((is_station = 1) = (station_index IS NOT NULL)),
-    PRIMARY KEY (train_index, seq)
-) WITHOUT ROWID;
+CREATE TABLE route_lines (line_id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+CREATE TABLE route_nodes (node_id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+CREATE TABLE train_routes (train_index INTEGER PRIMARY KEY, points BLOB NOT NULL);
 CREATE TABLE duties (
     duty_id INTEGER PRIMARY KEY,
     start_date INTEGER NOT NULL,
@@ -177,11 +169,7 @@ CREATE TABLE public_fares (
     stops INTEGER NOT NULL,
     fares BLOB NOT NULL
 );
-CREATE INDEX stops_train ON stops(train_index, seq);
 CREATE INDEX stops_station ON stops(station_index);
-CREATE INDEX trains_code ON trains(train);
-CREATE INDEX trains_no ON trains(train_no);
-CREATE INDEX train_routes_station ON train_routes(station_index);
 CREATE INDEX same_city_members_station ON same_city_members(station_index);
 """
 
@@ -227,10 +215,6 @@ STATION_NAMES = [
     "南京",
     "一步滩",
 ]
-
-
-def time_text(minutes: int) -> str:
-    return f"{(minutes // 60) % 24:02d}:{minutes % 60:02d}"
 
 
 def train_no(code: str) -> str:
@@ -281,19 +265,13 @@ def build() -> dict[str, list[tuple]]:
             stops.append(
                 (
                     index,
-                    code,
-                    spec.get("display_train", code),
                     seq,
                     station_index[station],
-                    station,
+                    spec.get("display_train", code),
                     spec["km"],
-                    time_text(arrive_min),
-                    time_text(depart_min),
-                    spec.get("dwell_min", depart_min - arrive_min),
-                    spec.get("day", 1),
                     arrive_min,
                     depart_min,
-                    "",
+                    None,
                     spec.get("is_turn", 0),
                 )
             )
@@ -445,7 +423,7 @@ def build() -> dict[str, list[tuple]]:
     meta = {
         "data_version": str(DATA_VERSION),
         "data_date": DATA_DATE,
-        "schema_version": "9",
+        "schema_version": "10",
         "generator": "llt fixture",
         "built_at": "2026-12-10T00:00:00Z",
         "station_count": str(len(stations)),
@@ -488,7 +466,7 @@ def write_database(out: Path) -> None:
             rows["trains"],
         )
         conn.executemany(
-            "INSERT INTO stops VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO stops VALUES (?,?,?,?,?,?,?,?,?)",
             rows["stops"],
         )
         conn.executemany("INSERT INTO same_city_groups VALUES (?,?,?,?)", rows["same_city_groups"])

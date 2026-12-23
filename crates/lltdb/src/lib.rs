@@ -8,12 +8,15 @@
 //! stations(station_index, station)
 //! trains  (train_index, train, train_no, type, date_from, date_to,
 //!          total_km, days, first_station, last_station)
-//! stops   (train_index, train, seq, station_index, station, km,
-//!          arrive, depart, dwell_min, day, arrive_min, depart_min)
+//! stops   (train_index, seq, station_index, display_train, km,
+//!          arrive_min, depart_min, platform, is_turn,
+//!          -- 以下为生成列（从累计分钟推导）：
+//!          arrive, depart, dwell_min, day)
 //! ```
 //!
-//! 附加表（经由 / 交路 / 餐车 / 同城 / 票价）见 [`extras`] 与 [`fare`]；
-//! 查询只接受完整 schema 的库，结构不符应在 `llt build` 阶段重建。
+//! `stops` 的站名从 `stations` 连接得到；经由按车次压缩在 `train_routes`，
+//! 详见 [`extras`] 与 [`fare`]；查询只接受完整 schema 的库，结构不符应在
+//! `llt build` 阶段重建。
 
 // 公开项都要有文档：这一层是 GUI / CLI / 数据管线的共同契约，`cargo doc` 应该能直接看。
 #![warn(missing_docs)]
@@ -36,9 +39,9 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params, params_fro
 const TRAIN_COLUMNS: &str = "train_index, train, type, first_station, last_station, total_km, \
                             days, date_from, date_to, rule_index, type_id";
 
-/// 停站行的列（完整 schema）。
-const STOP_COLUMNS: &str = "seq, station, station_index, arrive, depart, dwell_min, km, day, \
-                           arrive_min, depart_min, display_train, platform, is_turn";
+/// 停站行的列（完整 schema；站名从 `stations` 连接）。
+const STOP_COLUMNS: &str = "s.seq, st.station, s.station_index, s.arrive, s.depart, s.dwell_min, s.km, \
+                            s.day, s.arrive_min, s.depart_min, s.display_train, s.platform, s.is_turn";
 
 /// 库里的行数，界面「当前数据」栏显示用。
 #[derive(Clone, Copy, Debug, Default)]
@@ -290,6 +293,8 @@ pub struct Db {
     rules: OnceLock<HashMap<i64, (i64, i64)>>,
     /// 中转换乘用的全库停站图：第一次转移查询时构建，之后复用（见 [`transfer`]）。
     ride_graph: OnceLock<transfer::RideGraph>,
+    /// 经由表的站名 / 线路名 / 非车站点名缓存（第一次 `via_points` 时装入）。
+    route_names: OnceLock<extras::RouteNames>,
 }
 
 impl Db {
@@ -332,6 +337,7 @@ impl Db {
             has_public_fares,
             rules: OnceLock::new(),
             ride_graph: OnceLock::new(),
+            route_names: OnceLock::new(),
         })
     }
 
@@ -493,10 +499,11 @@ impl Db {
             .collect::<Vec<_>>()
             .join(",");
         let sql = format!(
-            "SELECT s.station, t.train_index, t.train, t.type, t.first_station, t.last_station,
+            "SELECT st.station, t.train_index, t.train, t.type, t.first_station, t.last_station,
                     s.arrive, s.depart, s.dwell_min, s.km, t.date_from, t.date_to,
                     t.rule_index, s.display_train, s.arrive_min, s.depart_min
              FROM stops s
+             JOIN stations st ON st.station_index = s.station_index
              JOIN trains t ON t.train_index = s.train_index
              WHERE s.station_index IN ({placeholders})
              ORDER BY s.depart, s.depart_min, t.train"
@@ -583,11 +590,13 @@ impl Db {
             "SELECT t.train_index, t.train, t.type, t.first_station, t.last_station,
                     s1.depart, s1.depart_min, s1.km,
                     s2.arrive, s2.arrive_min, s2.km,
-                    s1.station, s2.station,
+                    sf.station, st.station,
                     t.date_from, t.date_to, t.rule_index, s1.display_train,
                     s1.station_index, s2.station_index, t.seat_mask
              FROM stops s1
+             JOIN stations sf ON sf.station_index = s1.station_index
              JOIN stops s2 ON s2.train_index = s1.train_index AND s2.seq > s1.seq
+             JOIN stations st ON st.station_index = s2.station_index
              JOIN trains t ON t.train_index = s1.train_index
              WHERE s1.station_index IN ({from_marks})
                AND s2.station_index IN ({to_marks})
@@ -713,7 +722,9 @@ impl Db {
         )?;
 
         let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT {STOP_COLUMNS} FROM stops WHERE train_index = ?1 ORDER BY seq"
+            "SELECT {STOP_COLUMNS} FROM stops s
+             JOIN stations st ON st.station_index = s.station_index
+             WHERE s.train_index = ?1 ORDER BY s.seq"
         ))?;
         let mut stops = stmt
             .query_map([train_index], |row| {
@@ -940,7 +951,9 @@ mod tests {
         let conn = Connection::open(&path).unwrap();
         let (train_index, station): (i64, String) = conn
             .query_row(
-                "SELECT train_index, station FROM stops WHERE is_turn = 1 LIMIT 1",
+                "SELECT s.train_index, st.station FROM stops s
+                 JOIN stations st ON st.station_index = s.station_index
+                 WHERE s.is_turn = 1 LIMIT 1",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
@@ -1280,7 +1293,9 @@ mod tests {
         let stored_day: i64 = db
             .conn
             .query_row(
-                "SELECT day FROM stops WHERE train_index = ?1 AND station = ?2",
+                "SELECT s.day FROM stops s
+                 JOIN stations st ON st.station_index = s.station_index
+                 WHERE s.train_index = ?1 AND st.station = ?2",
                 rusqlite::params![crossing.train_index, crossing.from_station],
                 |row| row.get(0),
             )

@@ -244,8 +244,8 @@ N5    新空调特快  北京西 → 南宁      2495     3  2026-11-25 起
 `is_group_head`，便于需要精确复刻 App `OooO0Oo()` 行为的调用方。
 
 `is_station` 与 `station_index` 是同一事实的两种表示，互为充要条件：
-`is_station = 1` 当且仅当 `station_index IS NOT NULL`（DDL 里用
-`CHECK ((is_station = 1) = (station_index IS NOT NULL))` 固化，写库时不会出现不一致）。
+`is_station = 1` 当且仅当 `station_index IS NOT NULL`。`train_routes.points` 里站点码
+最低位区分车站 / 非车站，解码时成对给出，不会出现不一致；
 保留布尔是为了过滤/展示直观，保留下标是为了能 join `stations`。
 
 ### 同城车站（「模糊站名」）
@@ -295,8 +295,8 @@ N5    新空调特快  北京西 → 南宁      2495     3  2026-11-25 起
 
 ## 产物
 
-`SQLite` 的表结构与 `tools/decode_llt.py` 完全一致（含 `meta`、附加表与票价表），
-两边生成的库可以互相替代：
+`SQLite` 的表结构由 `llt build` 定义（当前 schema 10，含 `meta`、附加表与票价表）；
+`--csv` 与 Python 版同名 CSV 的列集合一致，旧 schema 的库用新版重建：
 
 | 文件 | 内容 |
 |---|---|
@@ -318,7 +318,8 @@ SQLite 里的附加表（Rust 与 Python 两个生成器都会写入）：
 | 表 | 内容 |
 |---|---|
 | `lines` / `line_stations` | `routes.dat` 的线路及其有序节点（站名、电报码、里程） |
-| `train_routes` | 车次经由展开结果，每行一个点（`train_index, seq, station, line, km, is_station, station_index`） |
+| `route_lines` / `route_nodes` | 经由名与非车站经由点名（线路所等）的字典表 |
+| `train_routes` | 车次经由（按车次一行）：`train_index` + 压缩的 `points` BLOB，逐点解码见 `lltdb::extras` / `train_routes.csv` |
 | `duties` / `duty_segments` | 交路（`jlb.dat`）：日期区间、担当企业、编组、交路串与拆段 |
 | `duty_trains` | 「交路段 ↔ 车次」映射（构建时解析），`duties_for(train_index)` 直接走索引 |
 | `dining_cars` | 餐车车厢与生效区间 |
@@ -329,18 +330,20 @@ SQLite 里的附加表（Rust 与 Python 两个生成器都会写入）：
 | `price_pairs` / `price_items` | `p*` / `pk*` / `rwp` / `dwp`：特殊计价站对与价目（`kind` / `item` / `seq` 保持原始顺序） |
 | `public_fares` | 12306 公布票价（`scripts/data/sync_fares.py` 写入）：`train_index` / `stops` / 压缩的 `fares` BLOB；有值时优先于本地估算 |
 
-`stops` 的 `display_train` / `platform` / `is_turn` 分别来自 `xw.dat` / `plat.dat` / `extra.dat` S4；
+`stops` 不存车次/站名文本与到发时刻文本：车次/站名从 `trains` / `stations` 连接，
+`arrive` / `depart` / `dwell_min` / `day` 由 `arrive_min` / `depart_min` 生成；
+`display_train` / `platform` / `is_turn` 分别来自 `xw.dat` / `plat.dat` / `extra.dat` S4；
 `extra.dat` 的复兴号三色与市域列车按项目决定不落库。
 
 查询示例：
 
 ```sql
--- 某趟车的经由（is_station = 0 的是线路所 / 信号所等搜不到的站）
-SELECT seq, station, line, km, is_station, station_index
-FROM train_routes WHERE train_index = 6012 ORDER BY seq;
--- 只取真正可以按车站搜索的点
-SELECT seq, station, km FROM train_routes
-WHERE train_index = 6012 AND is_station = 1 ORDER BY seq;
+-- 某趟车的经由按车次压缩在 train_routes.points（BLOB），SQL 不直接展开；
+-- 逐点查看用 `llt query stops <车次>` 或 `--csv` 的 train_routes.csv。
+-- 某趟车的停站（站名从 stations 连接；arrive / depart 等由累计分钟生成）
+SELECT s.seq, st.station, s.arrive, s.depart, s.km
+FROM stops s JOIN stations st ON st.station_index = s.station_index
+WHERE s.train_index = 98 ORDER BY s.seq;
 -- 某趟车所属交路（已按 train_index 解析好；Z158/5 与 Z155/Z158 这类写法也能命中）
 SELECT d.company, d.formation, d.chain, t.seq AS chain_position
 FROM duties d JOIN duty_trains t ON t.duty_id = d.duty_id
@@ -349,7 +352,9 @@ WHERE t.train_index = 6012 ORDER BY d.start_date;
 SELECT seq, station, km FROM line_stations
 WHERE line_code = (SELECT line_code FROM lines WHERE line_name = '京沪高速线') ORDER BY seq;
 -- 某趟车的调向站（is_turn 是「车次 × 车站」标记，不是车站属性）
-SELECT seq, station, km FROM stops WHERE train_index = 98 AND is_turn = 1 ORDER BY seq;
+SELECT s.seq, st.station, s.km FROM stops s
+JOIN stations st ON st.station_index = s.station_index
+WHERE s.train_index = 98 AND s.is_turn = 1 ORDER BY s.seq;
 -- 某站的同城组（「模糊站名」候选）：组头 + 成员
 SELECT g.group_id, g.group_name, g.is_city_node,
        COALESCE(g.head_station_index, g.group_id) AS node, g.group_name AS station
@@ -387,7 +392,7 @@ CSV 与 Python 版的 BOM / 行尾 / 引号规则、列集合相同。
 
 | key | 含义 |
 |---|---|
-| `schema_version` | 表结构版本（当前 9） |
+| `schema_version` | 表结构版本（当前 10） |
 | `generator` | 生成工具，如 `llt 0.3.0` |
 | `data_version` / `data_date` | `ver.txt` 原文 / `2026-12-12` |
 | `built_at` | 本库生成时间（UTC，RFC3339，精确到秒） |

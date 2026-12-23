@@ -5,7 +5,9 @@
 //! ```sql
 //! lines        (line_code, line_name)
 //! line_stations(line_code, seq, station, tele_code, flag, km)
-//! train_routes (train_index, seq, station, line, km)          经由（已展开）
+//! route_lines  (line_id, name)                          经由线路名（含跨线合并名）
+//! route_nodes  (node_id, name)                          非车站经由点名（线路所等）
+//! train_routes (train_index, points BLOB)               经由（按车次压缩的点序列）
 //! duties       (duty_id, start_date, end_date, company, formation, chain)
 //! duty_segments(duty_id, seq, label, code)
 //! duty_trains  (train_index, duty_id, seq)      交路段 -> 车次（构建时解析）
@@ -16,9 +18,15 @@
 //! tele_aliases (station, tele_code)
 //! ```
 //!
+//! `train_routes.points` 的点按站序连续排列，每点三个 LEB128 数：`km` 增量
+//! （zigzag，首点从 0 起）、站点码（车站 `station_index << 1`，非车站
+//! `node_id << 1 | 1`）、线路 `line_id`；`seq` 由读取顺序生成。
+//!
 //! 这些表由 `llt build` 一次写全；查询按完整 schema 直接读取，不再做缺表回退。
 
 use std::collections::HashMap;
+
+use rusqlite::OptionalExtension;
 
 use crate::{Db, int, text};
 
@@ -124,26 +132,110 @@ impl DiningCar {
     }
 }
 
+/// 解码经由用的名称表；第一次 `via_points` 时装载，之后跟着 [`Db`] 复用。
+pub(crate) struct RouteNames {
+    stations: HashMap<i64, String>,
+    lines: Vec<String>,
+    nodes: Vec<String>,
+}
+
+impl RouteNames {
+    fn load(conn: &rusqlite::Connection) -> rusqlite::Result<Self> {
+        let mut stations = HashMap::new();
+        let mut stmt = conn.prepare("SELECT station_index, station FROM stations")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            stations.insert(int(row, 0)?, text(row, 1)?);
+        }
+        let mut lines = Vec::new();
+        let mut stmt = conn.prepare("SELECT name FROM route_lines ORDER BY line_id")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            lines.push(text(row, 0)?);
+        }
+        let mut nodes = Vec::new();
+        let mut stmt = conn.prepare("SELECT name FROM route_nodes ORDER BY node_id")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            nodes.push(text(row, 0)?);
+        }
+        Ok(Self {
+            stations,
+            lines,
+            nodes,
+        })
+    }
+}
+
 impl Db {
     /// 某趟车的经由（按站序）。
     pub fn via_points(&self, train_index: i64) -> rusqlite::Result<Vec<ViaPoint>> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT seq, station, line, km, is_station, station_index FROM train_routes
-             WHERE train_index = ?1 ORDER BY seq",
-        )?;
-        let points = stmt
-            .query_map([train_index], |row| {
-                Ok(ViaPoint {
-                    seq: int(row, 0)?,
-                    station: text(row, 1)?,
-                    line: text(row, 2)?,
-                    km: int(row, 3)?,
-                    is_station: int(row, 4)? != 0,
-                    station_index: row.get::<_, Option<i64>>(5)?,
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let blob: Option<Vec<u8>> = self
+            .conn
+            .prepare_cached("SELECT points FROM train_routes WHERE train_index = ?1")?
+            .query_row([train_index], |row| row.get(0))
+            .optional()?;
+        let Some(blob) = blob else {
+            return Ok(Vec::new());
+        };
+        let names = self.route_names()?;
+        let mut points = Vec::new();
+        let mut cursor = 0usize;
+        let mut km = 0i64;
+        while cursor < blob.len() {
+            let delta = unzigzag(
+                read_varint(&blob, &mut cursor).ok_or_else(|| corrupt("经由 km 增量被截断"))?,
+            );
+            km = km
+                .checked_add(delta)
+                .ok_or_else(|| corrupt("经由 km 溢出"))?;
+            let code =
+                read_varint(&blob, &mut cursor).ok_or_else(|| corrupt("经由站点码被截断"))?;
+            let is_station = code & 1 == 0;
+            let raw = code >> 1;
+            let (station, station_index) = if is_station {
+                let index = i64::try_from(raw).map_err(|_| corrupt("经由车站下标越界"))?;
+                let name = names
+                    .stations
+                    .get(&index)
+                    .cloned()
+                    .ok_or_else(|| corrupt("经由车站不在 stations 表里"))?;
+                (name, Some(index))
+            } else {
+                let name = usize::try_from(raw)
+                    .ok()
+                    .and_then(|id| id.checked_sub(1))
+                    .and_then(|id| names.nodes.get(id))
+                    .cloned()
+                    .ok_or_else(|| corrupt("经由点不在 route_nodes 表里"))?;
+                (name, None)
+            };
+            let line_raw =
+                read_varint(&blob, &mut cursor).ok_or_else(|| corrupt("经由线路码被截断"))?;
+            let line = usize::try_from(line_raw)
+                .ok()
+                .and_then(|id| id.checked_sub(1))
+                .and_then(|id| names.lines.get(id))
+                .cloned()
+                .ok_or_else(|| corrupt("线路不在 route_lines 表里"))?;
+            points.push(ViaPoint {
+                seq: points.len() as i64 + 1,
+                station,
+                line,
+                km,
+                is_station,
+                station_index,
+            });
+        }
         Ok(points)
+    }
+
+    fn route_names(&self) -> rusqlite::Result<&RouteNames> {
+        if self.route_names.get().is_none() {
+            let names = RouteNames::load(&self.conn)?;
+            let _ = self.route_names.set(names);
+        }
+        Ok(self.route_names.get().expect("刚写入的经由名称表"))
     }
 
     /// 某趟车所属的交路。同一车次可能有多个日期区间，按起始日排序。
@@ -431,6 +523,38 @@ impl Db {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(cars)
     }
+}
+
+/// 解码无符号 LEB128（与 `lltdata::export` 的写入端成对）。
+fn read_varint(blob: &[u8], cursor: &mut usize) -> Option<u64> {
+    let mut value = 0u64;
+    let mut shift = 0u32;
+    loop {
+        let byte = *blob.get(*cursor)?;
+        *cursor += 1;
+        value |= u64::from(byte & 0x7F) << shift;
+        if byte & 0x80 == 0 {
+            return Some(value);
+        }
+        shift += 7;
+        if shift >= 64 {
+            return None;
+        }
+    }
+}
+
+/// 有符号 zigzag 解码。
+fn unzigzag(value: u64) -> i64 {
+    ((value >> 1) as i64) ^ (-((value & 1) as i64))
+}
+
+/// 经由 BLOB 损坏时的错误（不静默丢点）。
+fn corrupt(message: &str) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(
+        0,
+        rusqlite::types::Type::Blob,
+        Box::new(std::io::Error::other(message.to_owned())),
+    )
 }
 
 #[cfg(test)]
