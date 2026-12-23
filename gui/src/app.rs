@@ -7276,6 +7276,7 @@ fn run_plan_ui(
     }
 
     let cell = theme::plan_cell_size(ui.available_width());
+    let cell_height = theme::plan_cell_height(cell);
     // 星期表头与日期格固定 7 列、格间距 2 点：月份选择器要和这块网格右对齐，
     // 不能按弹窗/侧栏的整个宽度右对齐（那样会跑到日历右边去）。
     let grid_width = cell * 7.0 + 2.0 * 6.0;
@@ -7352,7 +7353,8 @@ fn run_plan_ui(
     // 星期表头：只写一个字，和格子同宽，对齐天然成立。
     ui.horizontal(|ui| {
         for name in ["一", "二", "三", "四", "五", "六", "日"] {
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(cell, cell * 0.7), Sense::hover());
+            let (rect, _) =
+                ui.allocate_exact_size(egui::vec2(cell, cell_height * 0.7), Sense::hover());
             ui.painter().text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
@@ -7369,7 +7371,7 @@ fn run_plan_ui(
                 let index = week * 7 + weekday - lead;
                 if !(0..days).contains(&index) {
                     // 月首、月末的空格：占位保持列对齐。
-                    ui.allocate_exact_size(egui::vec2(cell, cell), Sense::hover());
+                    ui.allocate_exact_size(egui::vec2(cell, cell_height), Sense::hover());
                     continue;
                 }
                 let day = index + 1;
@@ -7377,7 +7379,7 @@ fn run_plan_ui(
                 let state =
                     lltdb::date::run_state(train.date_from, train.date_to, date, period, mask);
                 let (rect, response) =
-                    ui.allocate_exact_size(egui::vec2(cell, cell), Sense::hover());
+                    ui.allocate_exact_size(egui::vec2(cell, cell_height), Sense::hover());
                 let painter = ui.painter();
                 let running = state == lltdb::date::RunState::Running;
                 if running {
@@ -12243,7 +12245,7 @@ mod tests {
                 _ => {}
             }
         }
-        let render = |available: bool| -> (Vec<String>, i64) {
+        let render = |available: bool, width: f32| -> (Vec<String>, i64, f32) {
             let ctx = egui::Context::default();
             theme::install(&ctx, theme::Pointer::Mouse);
             let mut train = summary(20261101, 20261130);
@@ -12257,10 +12259,11 @@ mod tests {
             )]);
             let mut month = 0;
             let mut link = None;
+            let used_width = std::cell::Cell::new(0.0_f32);
             let mut output = ctx.run_ui(Default::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     ui.allocate_ui_with_layout(
-                        egui::vec2(320.0, 520.0),
+                        egui::vec2(width, 520.0),
                         Layout::top_down(Align::Min),
                         |ui| {
                             let mut plan = RunPlan {
@@ -12277,6 +12280,7 @@ mod tests {
                                 &mut link,
                                 &mut plan,
                             );
+                            used_width.set(ui.min_rect().width());
                         },
                     );
                 });
@@ -12287,11 +12291,15 @@ mod tests {
             for clipped in &output.shapes {
                 collect_text(&clipped.shape, &mut labels);
             }
-            (labels, month)
+            (labels, month, used_width.get())
         };
 
-        let (labels, month) = render(true);
+        let (labels, month, used_width) = render(true, 520.0);
         assert_eq!(month, 202611, "月历应按查询日期落在 2026 年 11 月");
+        assert!(
+            used_width >= 520.0 - 0.5,
+            "月历应铺满详情栏宽度：{used_width}"
+        );
         assert!(
             labels.iter().any(|label| label == "开行计划"),
             "桌面杂项下方应直接画出开行计划月历：{labels:?}"
@@ -12317,7 +12325,7 @@ mod tests {
             "桌面不该再保留「开行计划 查看」入口：{labels:?}"
         );
 
-        let (labels, _) = render(false);
+        let (labels, _, _) = render(false, 320.0);
         assert!(
             !labels.iter().any(|label| label == "开行计划"),
             "在线时刻表没有开行计划，不该画月历：{labels:?}"
