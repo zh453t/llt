@@ -104,12 +104,11 @@
 - **详情里的滚动区 id 带 `detail_gen`**（`id_salt(("detail_page_scroll", gen))`、
   `("detail_side_scroll", gen)` 等）：`select_train` 每开一次车次就加一，新页面从页首开始，
   不继承上一趟车翻到的位置。新加详情内滚动区/表格时也要把这个世代拼进去。
-- **详情的入口（经由 / 开行计划）走同一条 `entry_bar_ui`**：一条上细线 + 一行格子 +
-  一条下细线，格子自己只管标题/摘要/尾部「查看 ▸」。不要再手写行（以前三份手写：
-  `via_header_ui` / `via_page_trigger` / `run_plan_entry`，行高、箭头、细线各不同，
-  叠在一起就是双线加错位）。宽屏侧栏把两个入口并排一行（经由分剩下的宽度，开行计划
-  按 `entry_natural_width` 定宽）；窄屏和手机整页仍是一行一个。格子内部间距显式 `add_space`
-  给了，子 `Ui` 的 `item_spacing.x` 要置 0，否则会叠成两倍、定宽算不准就会挤成叠字。
+- **详情的经由入口走 `entry_bar_ui`**：一条上细线 + 一行格子 + 一条下细线，格子自己只管
+  标题/摘要/尾部「查看 ▸」。不要再手写行（以前三份手写：`via_header_ui` / `via_page_trigger` /
+  `run_plan_entry`，行高、箭头、细线各不同，叠在一起就是双线加错位）。宽屏、窄屏和手机整页
+  都是一行一个经由格。格子内部间距显式 `add_space` 给了，子 `Ui` 的 `item_spacing.x` 要置 0，
+  否则会叠成两倍、挤成叠字。
 - **宽屏的经由是右侧分栏不是就地展开**：点入口条上的「经由」由 `body` 从窗口右侧分出
   `via_right` 面板（先 show 的右面板占最右，详情栏左移），内容画在 `LltApp::via_side_ui`；
   窗口分不出空间时触屏转 `via_touch_page_ui` 整页、桌面转 `via_page_ui` 弹窗。
@@ -122,7 +121,9 @@
   `via_head_width` / `via_legend_width` 算，改动抬头里的间距、文案或图例项时两处要同步
   （`legend_width_matches_rendered_legend` 守着图例那一份）。不要再把图例固定单占一行：
   它的行高是按控件高（`interact_size.y`）兜底的，白白吃掉表格将近一行。
-- **开行计划那格不写灰字摘要**：抬头下面已经写过开行区间，再挂一串「区间 · 月历」只是噪声。
+- **开行计划与手机端统一**：月历直接内嵌在杂项（用时 / 交路 / 车型 / 餐车）下方，桌面不再
+  画入口、不弹 Modal；抬头下面已经写过开行区间，月历抬头里也不重复。在线时刻表不画月历
+  （只有一天的时刻表，推不出「明天开不开」）。
 - **经由表里跨线站的线路名按 `/` 拆成多行**（`A/B` → 每条线一行，桌面与手机同一套）：
   行高用 `via_row_height` 按段数放大后交给 `heterogeneous_rows`（`rows` 会按固定行高
   把第二条切掉）。不要再按指针类型分叉出「桌面截断 / 手机换行」两套读法。
@@ -249,10 +250,10 @@
 - **结果表的键盘操作统一走 `result_table` + `TableCursor`**：方向键 / Home / End / PageUp /
   PageDown 移动光标并**立即切详情**（调用方拿返回的 id 走 `select_train`），目标行用
   `ui.scroll_to_rect` 滚到可视区（表格外层已有滚动区，`TableBuilder::scroll_to_row` 在这里
-  不起作用）。`select_train` 换车次时**不关**经由 / 开行计划窗口，只整体替换 detail 与 extras；
+  不起作用）。`select_train` 换车次时**不关**经由窗口，只整体替换 detail 与 extras；
   新车上没有经由数据时才收起。行只给 `Sense::CLICK`，不要再让它抢键盘焦点；单行搜索框里
   `↑` / `↓` 会把键盘交给表格（`stop_text_input`），其它键仍归输入框。弹窗 / 模态打开时默认
-  不碰按键，只有经由页 / 开行计划（`through_modal`）允许继续切车次。新增结果表直接复用，
+  不碰按键，只有经由页（`through_modal`）允许继续切车次。新增结果表直接复用，
   不要自己读键。
 - **结果表排序**：`od_sort` / `station_sort` 是会话状态；桌面画在表格上方，`bottom_bar()`
   时画在底栏动作行上方（`action_bar`），别两处都画。排序后**每一帧**都把光标按 id 重新定位
@@ -428,7 +429,7 @@
   command:false`，用 `Modifiers::COMMAND` 匹配不上。
 - **切页与 Esc 在 `handle_tab_keys` / `handle_escape` 统一处理**：`←/→` 调 `switch_tab(tab, false)`
   （不抢输入框焦点，便于连续翻页），点击标签页用 `switch_tab(tab, true)`；`Esc` 按
-  「表格列清单 → 开行计划 → 经由 → 详情」顺序收；没有可关的东西时**不要消费 Esc**，
+  「表格列清单 → 经由 → 详情」顺序收；没有可关的东西时**不要消费 Esc**，
   这样日期选择这类 egui 原生弹窗才能自己收到 Esc（消费了它们就关不掉）。
 - **宽度阈值集中**在 `theme`：`WIDE_MIN_WIDTH`、`STACKED_DETAIL_MAX_WIDTH`、
   `INLINE_DATE_MIN_WIDTH`、`TRAIN_COLUMNS_MIN_WIDTH`、`STATION_COLUMNS_MIN_WIDTH`、

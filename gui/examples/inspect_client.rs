@@ -561,7 +561,7 @@ fn smoke(client: &mut Client, out: &Path) -> Result<()> {
     ))?;
     let tree = client.tree()?;
     tree.assert_text("开行计划")
-        .context("打开车次详情后没有开行计划入口")?;
+        .context("打开车次详情后没有开行计划月历")?;
     tree.assert_text("关闭")
         .context("打开车次详情后没有关闭按钮")?;
     client.screenshot(&out.join("04-detail.png"), 1.0)?;

@@ -279,9 +279,6 @@ pub struct LltApp {
     /// 开行周期表：`rule_index -> (period, mask)`，打开数据库时一次读全。
     /// 详情里开行计划日历正在看的月份（`yyyymm`），换车次时按查询日期重置。
     plan_month: i64,
-    /// 桌面端的开行计划弹窗是否打开，以及打开时的窗口尺寸（变了就关）。
-    plan_page_open: bool,
-    plan_page_size: Option<egui::Vec2>,
 
     tab: Tab,
     /// 深浅色偏好（`ThemeChoice`），改了就落盘。
@@ -603,8 +600,6 @@ impl LltApp {
             error: None,
             window_fitted: false,
             plan_month: 0,
-            plan_page_open: false,
-            plan_page_size: None,
             platform,
             safe_area: crate::ScreenInsets::default(),
             inset_probe_at: None,
@@ -1306,7 +1301,7 @@ impl LltApp {
             self.reopen_online_detail();
             return;
         }
-        // 换车次时把日历拨回查询日期那一月；已经打开的经由 / 开行计划不关，
+        // 换车次时把日历拨回查询日期那一月；已经打开的经由窗口不关，
         // 内容跟着新选中的车次走（详情与 extras 在本函数末尾整体替换）。
         self.plan_month = 0;
         // 换到本地车次以后，上一帧还在等的在线详情不能再顶掉它。
@@ -1341,7 +1336,7 @@ impl LltApp {
         if let Some(err) = error {
             self.error = Some(err);
         }
-        // 新车上没有经由 / 开行计划数据时，开着的窗口没有内容可替换，只能收起。
+        // 新车上没有经由数据时，开着的窗口没有内容可替换，只能收起。
         if extras.via.is_empty() {
             self.via_page_open = false;
             self.via_page_size = None;
@@ -1426,7 +1421,6 @@ impl LltApp {
         self.via_page_open = false;
         self.via_page_size = None;
         self.via_side_open = false;
-        self.plan_page_open = false;
     }
 
     /// 把一份在线时刻表换成详情页（`online_detail` 造出来的 `TrainDetail`）。
@@ -1458,7 +1452,6 @@ impl LltApp {
         self.via_page_open = false;
         self.via_page_size = None;
         self.via_side_open = false;
-        self.plan_page_open = false;
     }
 
     /// 在等的在线详情拿到时刻表了没有：拿到了就换成详情页（每帧 `poll` 之后调）。
@@ -2077,7 +2070,7 @@ impl LltApp {
             &rows,
             running_count,
             &mut self.table_cursor,
-            self.via_page_open || self.plan_page_open,
+            self.via_page_open,
             "train_results",
             self.train_columns.as_deref(),
         );
@@ -2491,7 +2484,7 @@ impl LltApp {
             &rows,
             running_count,
             &mut self.table_cursor,
-            self.via_page_open || self.plan_page_open,
+            self.via_page_open,
             "station_board",
             show_station,
             self.station_columns.as_deref(),
@@ -3418,7 +3411,7 @@ impl LltApp {
             &rows,
             running_count,
             &mut self.table_cursor,
-            self.via_page_open || self.plan_page_open,
+            self.via_page_open,
             self.db.as_ref(),
             &mut self.fare_cache,
             &online_rows,
@@ -3617,9 +3610,6 @@ impl LltApp {
         let mut via_page_open = self.via_page_open;
         // 宽屏经由分栏的开关：入口条点一下切换，`body` 里据此分出右栏。
         let mut via_side_open = self.via_side_open;
-        // 桌面端的开行计划弹窗：和经由一样，点入口才开。
-        let mut plan_page_open = self.plan_page_open;
-        let mut plan_page_size = self.plan_page_size;
         // 模态窗按「去掉系统栏」的尺寸排版，否则整页会画到状态栏下面。
         let screen = self.safe_screen(ui.ctx());
         // 窗口尺寸变了就收起经由页，避免模态停在旧位置；`None` 是「还没画过」
@@ -3642,7 +3632,7 @@ impl LltApp {
         } else {
             columns::StopColumn::ALL
         };
-        // 开行计划日历：周期表只读、月份要写回界面状态（两处是不同的字段）。
+        // 开行计划日历：周期表只读、月份要写回界面状态。
         let rules = match &self.db {
             Some(db) => db.rules(),
             None => &EMPTY_RULES,
@@ -3650,10 +3640,6 @@ impl LltApp {
         let mut plan = RunPlan {
             rules,
             month: &mut self.plan_month,
-            open: &mut plan_page_open,
-            // 默认由杂项自己画一行入口；宽屏侧栏把它挪到入口条里，见下面的
-            // `plan.entry = false`。
-            entry: true,
             // 开行计划是「区间 + 周期」算出来的，在线数据只有一个日期的时刻表。
             available: !online,
         };
@@ -3847,13 +3833,13 @@ impl LltApp {
                 });
             });
         } else {
-            // 宽屏侧栏：抬头固定，入口条（经由 | 开行计划）固定在时刻表上方——
-            // 经由与开行计划是详情的两条支线，翻停站表时要随时点得到，不能跟着
-            // 内容滚走。下面是一个两向滚动块，按「时刻表 → 杂项」排：时刻表是
-            // 详情的主体放最前，杂项跟在表后一起滚。点「经由」分出右侧的
-            // `via_right` 分栏（`body` 里画，同点车次分出详情栏）；表格列多时
-            // 横向自己滑，杂项画在「摆回视口左沿」的子 Ui 里、钉在视口宽度上，
-            // 不跟着横移（同手机整页的做法）。
+            // 宽屏侧栏：抬头固定，经由入口固定在时刻表上方——翻停站表时要
+            // 随时点得到，不能跟着内容滚走。下面是一个两向滚动块，按
+            // 「时刻表 → 杂项」排：时刻表是详情的主体放最前，杂项（含开行计划
+            // 月历）跟在表后一起滚。点「经由」分出右侧的 `via_right` 分栏
+            // （`body` 里画，同点车次分出详情栏）；表格列多时横向自己滑，杂项
+            // 画在「摆回视口左沿」的子 Ui 里、钉在视口宽度上，不跟着横移
+            // （同手机整页的做法）。
             let has_via = !extras.via.is_empty();
             header_ui(
                 ui,
@@ -3870,44 +3856,28 @@ impl LltApp {
                 screen,
             );
             ui.add_space(theme::GAP_S);
-            // 宽屏的开行计划入口在下面的入口条里，和经由同一行。
-            plan.entry = false;
-            // 入口条：经由占剩下的宽度（它带一串摘要），开行计划按自身文字宽度。
-            // 它自带上下两条细线，接在抬头下面就是分隔线，别再补 `separator()`。
-            // 在线详情既没经由也没开行计划，这条入口条整条不画。
-            if online {
-                ui.separator();
-            } else {
+            // 入口条只留经由（它自带上下两条细线，接在抬头下面就是分隔线，
+            // 别再补 `separator()`）；在线详情没有经由，画一条分隔线即可。
+            // 开行计划和手机端一样内嵌在杂项下方，不放进入口条。
+            if has_via {
                 let summary = via_entry_summary(&extras.via);
-                let mut entries = Vec::new();
-                if has_via {
-                    entries.push(Entry {
-                        id: "via-side",
-                        title: "经由",
-                        summary: &summary,
-                        hint: "",
-                        arrow: Some(via_side_open),
-                        width: None,
-                        hover: if via_side_open {
-                            "收起经由分栏"
-                        } else {
-                            "在右侧分出经由表"
-                        },
-                    });
+                let entries = [Entry {
+                    id: "via-side",
+                    title: "经由",
+                    summary: &summary,
+                    hint: "",
+                    arrow: Some(via_side_open),
+                    hover: if via_side_open {
+                        "收起经由分栏"
+                    } else {
+                        "在右侧分出经由表"
+                    },
+                }];
+                if entry_bar_ui(ui, &entries) == Some("via-side") {
+                    via_side_open = !via_side_open;
                 }
-                let plan_entry = plan_entry(None);
-                let plan_width = entry_natural_width(ui, &plan_entry);
-                entries.push(Entry {
-                    width: Some(plan_width),
-                    ..plan_entry
-                });
-                match entry_bar_ui(ui, &entries) {
-                    Some("via-side") => via_side_open = !via_side_open,
-                    // `plan_page_open` 的借用已经在 `plan.open` 里，
-                    // 这里只能顺着写，不能再碰本地变量。
-                    Some("run-plan") => *plan.open = true,
-                    _ => {}
-                }
+            } else {
+                ui.separator();
             }
             ui.add_space(theme::GAP_S);
             let page_left = ui.available_rect_before_wrap().left();
@@ -3993,23 +3963,6 @@ impl LltApp {
                 screen,
             );
         }
-        if plan_page_open {
-            // 刚打开时记下尺寸；窗口一变就关页，避免弹窗位置与大小错位。
-            if plan_page_size.is_none() {
-                plan_page_size = Some(screen);
-            }
-            run_plan_page_ui(
-                ui,
-                &detail.summary,
-                rules,
-                &mut self.plan_month,
-                &mut plan_page_open,
-                screen,
-                date,
-            );
-        }
-        self.plan_page_open = plan_page_open;
-        self.plan_page_size = if plan_page_open { plan_page_size } else { None };
         if header.close {
             close = true;
         }
@@ -4907,7 +4860,7 @@ impl LltApp {
 
     /// 系统「返回」（Android 的左/右边缘滑动、返回键都是它）。
     ///
-    /// 顺序与常见手机应用一致：先关最上面那层自己开的页面（列清单 → 开行计划 →
+    /// 顺序与常见手机应用一致：先关最上面那层自己开的页面（列清单 →
     /// 经由 → 车次详情），再退掉「从详情跳到车站」的那一跳，都没有时才把控制权
     /// 交回系统退出应用。软键盘由系统自己先收，不会走到这里。
     fn handle_back(&mut self, ctx: &egui::Context) {
@@ -4916,10 +4869,6 @@ impl LltApp {
         }
         if close_columns_ui(ctx) {
             // 列清单：返回键先收它，再轮到详情/退出。
-        } else if self.plan_page_open {
-            // 开行计划是从详情里打开的模态，先于经由 / 详情收。
-            self.plan_page_open = false;
-            self.plan_page_size = None;
         } else if self.via_side_open {
             // 宽屏经由分栏：它比经由弹窗更靠「外」，先收它。
             self.via_side_open = false;
@@ -4951,10 +4900,10 @@ impl LltApp {
                 .is_none_or(|detail| detail.summary.index == point.train_index)
     }
 
-    /// 桌面键盘：Esc 依次收起列设置 / 开行计划 / 经由 / 车次详情。
+    /// 桌面键盘：Esc 依次收起列设置 / 经由 / 车次详情。
     ///
     /// 文本输入与日期选择这类 egui 弹窗自己处理 Escape，这里不抢；
-    /// 列设置、经由页、开行计划是应用自己的模态，由这里统一收。
+    /// 列设置、经由页是应用自己的模态，由这里统一收。
     fn handle_escape(&mut self, ctx: &egui::Context) {
         if ctx.text_edit_focused() {
             return;
@@ -4963,8 +4912,6 @@ impl LltApp {
         // 留给 egui 的日期选择 / 下拉（它们只在没被吃掉时才能收到 Esc）。
         let target = if columns_ui_open(ctx) {
             Some(EscapeTarget::Columns)
-        } else if self.plan_page_open {
-            Some(EscapeTarget::Plan)
         } else if self.via_page_open {
             Some(EscapeTarget::ViaPage)
         } else if self.via_side_open {
@@ -4983,10 +4930,6 @@ impl LltApp {
         match target {
             EscapeTarget::Columns => {
                 close_columns_ui(ctx);
-            }
-            EscapeTarget::Plan => {
-                self.plan_page_open = false;
-                self.plan_page_size = None;
             }
             EscapeTarget::ViaPage => {
                 self.via_page_open = false;
@@ -7022,9 +6965,8 @@ fn text_width(ui: &Ui, text: &str, font: egui::FontId) -> f32 {
 
 /// 明细页入口条里的一格：折叠三角 + 标题 + 弱化摘要 + 尾部「查看 ▸」。
 ///
-/// 以前这三处入口各写了一份（窄屏的经由、宽屏的经由折叠标题、桌面的开行计划）：
-/// 行高两套、细线一处两条一处一条、箭头一处左一处右，叠在一起就是「双线 + 错位」。
-/// 现在统一成这一个格子，差别只剩字段。
+/// 经由（窄屏、宽屏、宽屏分栏）走这一个格子：行高、细线、箭头只有一套，
+/// 不会再叠成「双线 + 错位」。
 struct Entry<'a> {
     /// 悬停/点击用的 id，同时也是点中后的回传值。
     id: &'a str,
@@ -7036,47 +6978,13 @@ struct Entry<'a> {
     hint: &'a str,
     /// 左端的折叠三角：`Some(展开状态)`；`None` 表示这一格不折叠。
     arrow: Option<bool>,
-    /// 固定宽度；`None` = 分掉剩下的宽度。
-    width: Option<f32>,
     /// 整格的悬停提示，空串表示没有。
     hover: &'a str,
-}
-
-/// 一格入口的自然宽度：标题 + 摘要 + 尾部「查看 ▸」+ 左右内边距。
-///
-/// 两个入口并排时，带长摘要的那格（经由）分剩下的宽度，另一格用这个宽度就够。
-fn entry_natural_width(ui: &Ui, entry: &Entry<'_>) -> f32 {
-    let arrow_width = 14.0;
-    let mut width = 2.0 * theme::GAP_S
-        + text_width(
-            ui,
-            entry.title,
-            egui::FontId::new(theme::FONT_BODY, fonts::bold_family()),
-        );
-    if entry.arrow.is_some() {
-        width += arrow_width + theme::GAP_XS;
-    }
-    if !entry.summary.is_empty() {
-        width += theme::GAP_S
-            + text_width(
-                ui,
-                entry.summary,
-                egui::FontId::proportional(theme::FONT_META),
-            );
-    }
-    if !entry.hint.is_empty() {
-        width += theme::GAP_S
-            + text_width(ui, entry.hint, egui::FontId::proportional(theme::FONT_META))
-            + theme::GAP_XS
-            + arrow_width;
-    }
-    width
 }
 
 /// 入口条：一条上细线 + 一行入口 + 一条下细线，返回被点中那一格的 `id`。
 ///
 /// 细线由这里统一画，调用方前后**只留空白**，不要再补 `ui.separator()`。
-/// 格子之间留 `GAP_M`，悬停底色各管各的 —— 两个入口并排时不会看成一整条。
 fn entry_bar_ui<'a>(ui: &mut Ui, entries: &'a [Entry<'a>]) -> Option<&'a str> {
     if entries.is_empty() {
         return None;
@@ -7085,13 +6993,7 @@ fn entry_bar_ui<'a>(ui: &mut Ui, entries: &'a [Entry<'a>]) -> Option<&'a str> {
     let total = ui.available_width();
     let gap = theme::GAP_M;
     let gaps = gap * (entries.len() - 1) as f32;
-    let fixed: f32 = entries.iter().filter_map(|entry| entry.width).sum();
-    let flex_count = entries.iter().filter(|entry| entry.width.is_none()).count();
-    let flex = if flex_count == 0 {
-        0.0
-    } else {
-        ((total - fixed - gaps) / flex_count as f32).max(48.0)
-    };
+    let width = ((total - gaps) / entries.len() as f32).max(48.0);
 
     let (rect, _) = ui.allocate_exact_size(egui::vec2(total, height), Sense::hover());
     let hairline = egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color);
@@ -7101,7 +7003,6 @@ fn entry_bar_ui<'a>(ui: &mut Ui, entries: &'a [Entry<'a>]) -> Option<&'a str> {
     let mut clicked = None;
     let mut left = rect.left();
     for entry in entries {
-        let width = entry.width.unwrap_or(flex);
         let cell =
             egui::Rect::from_min_size(egui::pos2(left, rect.top()), egui::vec2(width, height));
         if entry_cell_ui(ui, cell, entry) {
@@ -7143,7 +7044,7 @@ fn entry_cell_ui(ui: &mut Ui, cell: egui::Rect, entry: &Entry<'_>) -> bool {
             .layout(Layout::left_to_right(Align::Center)),
     );
     // 间距全由下面显式 `add_space` 给：留默认的 `item_spacing` 会和它叠成两倍，
-    // `entry_natural_width` 算出来的宽度就对不上，格子会挤到叠字。
+    // 格子会被撑宽、挤到叠字。
     row.spacing_mut().item_spacing.x = 0.0;
     row.add_space(theme::GAP_S);
     if let Some(open) = entry.arrow {
@@ -7194,11 +7095,6 @@ struct RunPlan<'a> {
     rules: &'a std::collections::HashMap<i64, (i64, i64)>,
     /// `yyyymm`。
     month: &'a mut i64,
-    /// 桌面端点「开行计划」入口后置真，由详情页画弹窗。
-    open: &'a mut bool,
-    /// 桌面：入口是否由 `extras_ui` 在尾上自己画一行。宽屏把它挪到下面的入口条
-    /// （和经由并排一行），那时传 `false`。
-    entry: bool,
     /// 能不能画开行计划：它靠「开行区间 + 周期掩码」算，在线时刻表只有一个日期。
     available: bool,
 }
@@ -7320,95 +7216,14 @@ fn extras_ui(
         });
     }
 
-    // 手机整页：月历直接内嵌在这页里（本来就是滚动的一页，再开一层弹窗反而绕）；
-    // 桌面只留一行入口——宽屏时入口在下面的入口条里（见 `detail_ui`），
-    // 窄窗口的底部面板没那么宽，入口就接在杂项后面。
+    // 月历直接内嵌在杂项下方（手机整页与桌面详情一致，不再另开弹窗）：
+    // 本来就是滚动的一页，再开一层弹窗反而绕。
     // 在线时刻表不画：「明天开不开」不能拿一天的时刻表去推。
     if !plan.available {
         return;
     }
-    if theme::pointer() == theme::Pointer::Touch {
-        ui.add_space(theme::GAP_S);
-        run_plan_ui(ui, train, plan, true, date);
-    } else if plan.entry {
-        ui.add_space(theme::GAP_S);
-        if run_plan_entry(ui) {
-            *plan.open = true;
-        }
-    }
-}
-
-/// 桌面端的开行计划弹窗：封顶 340×70% 的居中窗口，内容与手机端内嵌的日历一致。
-fn run_plan_page_ui(
-    ui: &mut Ui,
-    train: &TrainSummary,
-    rules: &std::collections::HashMap<i64, (i64, i64)>,
-    month: &mut i64,
-    open: &mut bool,
-    screen: egui::Vec2,
-    date: i64,
-) {
-    // 只约束宽度：日历是定高的，高度交给内容，免得弹窗下面拖一大片空白。
-    let width = (screen.x - 24.0).min(340.0);
-    // 与经由页同一个理由：`Area` 按 id 记尺寸，窗口/转屏改宽度后必须换一份状态。
-    let size_key = (width.round() as i32, screen.y.round() as i32);
-    let frame = egui::Frame::new()
-        .fill(ui.visuals().panel_fill)
-        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-        .corner_radius(egui::CornerRadius::same(10))
-        .inner_margin(12);
-    let mut plan = RunPlan {
-        rules,
-        month,
-        open: &mut false,
-        entry: false,
-        // 这个弹窗只有本地车次会开（在线详情没有开行计划入口）。
-        available: true,
-    };
-    let mut close = false;
-    let _ = egui::Modal::new(egui::Id::unique(("llt-run-plan-page", size_key)))
-        .frame(frame)
-        .backdrop_color(egui::Color32::from_black_alpha(120))
-        .show(ui.ctx(), |ui| {
-            ui.set_min_width(width - 24.0);
-            ui.set_max_width(width - 24.0);
-            ui.horizontal(|ui| {
-                ui.label(bold("开行计划").size(theme::FONT_SECTION));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.add(egui::Button::new(meta("关闭"))).clicked() {
-                        close = true;
-                    }
-                });
-            });
-            ui.add_space(theme::GAP_S);
-            run_plan_ui(ui, train, &mut plan, false, date);
-        });
-    // 与详情整页同一个理由：打开它的那一下点击还没结束，模态背景层会当成
-    // 「点了外面」，于是弹窗刚开就被关。这里只认自己的「关闭」按钮。
-    if close {
-        *open = false;
-    }
-}
-
-/// 「开行计划」入口格：桌面上占一行入口，点开看月历。
-///
-/// 摘要（`2026-07-01 起 · 月历`）不画：同一页的抬头下面已经写过一遍开行区间，
-/// 再挂一串灰字只是噪声。`width` 给定时就是和经由并排时的固定宽。
-fn plan_entry(width: Option<f32>) -> Entry<'static> {
-    Entry {
-        id: "run-plan",
-        title: "开行计划",
-        summary: "",
-        hint: "查看",
-        arrow: None,
-        width,
-        hover: "按日历看这趟车每天开不开行",
-    }
-}
-
-/// 桌面端单独一行的「开行计划」入口（窄窗口的底部详情面板）。
-fn run_plan_entry(ui: &mut Ui) -> bool {
-    entry_bar_ui(ui, &[plan_entry(None)]) == Some("run-plan")
+    ui.add_space(theme::GAP_S);
+    run_plan_ui(ui, train, plan, true, date);
 }
 
 /// 开行计划日历：一天一格，可翻月。
@@ -7645,7 +7460,7 @@ fn month_label(month: i64) -> String {
 
 /// 窄屏时停站表上方的经由入口：整条可点，打开独立经由页。
 ///
-/// 行高、悬停底色、上下两条细线都在 `entry_bar_ui` 里，和宽屏那条「经由 + 开行计划」
+/// 行高、悬停底色、上下两条细线都在 `entry_bar_ui` 里，和宽屏那条「经由」
 /// 入口用的是同一个格子。调用方前后只要各留 `GAP_S`，**不要**再补 `ui.separator()`
 /// ——那样会变成两条线，且入口看上去离上面的细线远、离下面的近。
 fn via_page_trigger(ui: &mut Ui, via: &[ViaPoint], open: &mut bool) {
@@ -7659,7 +7474,6 @@ fn via_page_trigger(ui: &mut Ui, via: &[ViaPoint], open: &mut bool) {
         summary: &summary,
         hint: "查看",
         arrow: None,
-        width: None,
         hover: "打开经由页",
     }];
     if entry_bar_ui(ui, &entries).is_some() {
@@ -9167,7 +8981,6 @@ pub(crate) fn sort_chips(
 /// Esc 一次只关最上面的一层。
 enum EscapeTarget {
     Columns,
-    Plan,
     ViaPage,
     ViaSide,
     Detail,
@@ -9258,7 +9071,7 @@ fn result_table<C: Copy>(
         cursor.row = Some(intent.index);
         cursor.armed = true;
         // 方向键 / Home / End / 翻页都直接切到这一趟（不按 Enter）：
-        // 和点行一样交给调用方 `select_train`，已打开的经由 / 开行计划保持不动。
+        // 和点行一样交给调用方 `select_train`，已打开的经由窗口保持不动。
         opened = Some((rows.id)(intent.index));
     }
     let mut clicked = None;
@@ -9404,7 +9217,7 @@ fn table_keys(
         return None;
     }
     let ctx = ui.ctx();
-    // 经由 / 开行计划这类「详情自己的窗口」打开时仍然允许切车次（内容跟着换）；
+    // 经由这类「详情自己的窗口」打开时仍然允许切车次（内容跟着换）；
     // 列设置、日期弹窗等其它模态照旧挡住方向键。
     if ctx.any_popup_open()
         || (!through_modal && ctx.memory(|memory| memory.top_modal_layer().is_some()))
@@ -12381,6 +12194,83 @@ mod tests {
         assert_eq!(shift_month(202601, -1), 202512);
         assert_eq!(shift_month(202611, 0), 202611);
         assert_eq!(shift_month(202601, 12), 202701);
+    }
+
+    /// 桌面端与手机端一致：开行计划月历直接内嵌在杂项下方，不再只画一行入口等弹窗。
+    #[test]
+    fn desktop_extras_embeds_run_plan_calendar() {
+        fn collect_text(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect_text(shape, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let render = |available: bool| -> (Vec<String>, i64) {
+            let ctx = egui::Context::default();
+            theme::install(&ctx, theme::Pointer::Mouse);
+            let mut train = summary(20261101, 20261130);
+            train.rule_index = Some(1);
+            let rules = std::collections::HashMap::from([(1, (7, 15))]);
+            let mut month = 0;
+            let mut link = None;
+            let mut output = ctx.run_ui(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(320.0, 520.0),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            let mut plan = RunPlan {
+                                rules: &rules,
+                                month: &mut month,
+                                available,
+                            };
+                            extras_ui(
+                                ui,
+                                &train,
+                                &TrainExtras::default(),
+                                &[],
+                                20261110,
+                                &mut link,
+                                &mut plan,
+                            );
+                        },
+                    );
+                });
+            });
+            // 字体纹理增量必须被消费掉，否则 epaint 的 TexturesDelta 在 drop 时 panic。
+            output.textures_delta.clear();
+            let mut labels = Vec::new();
+            for clipped in &output.shapes {
+                collect_text(&clipped.shape, &mut labels);
+            }
+            (labels, month)
+        };
+
+        let (labels, month) = render(true);
+        assert_eq!(month, 202611, "月历应按查询日期落在 2026 年 11 月");
+        assert!(
+            labels.iter().any(|label| label == "开行计划"),
+            "桌面杂项下方应直接画出开行计划月历：{labels:?}"
+        );
+        assert!(
+            labels.iter().any(|label| label == "2026 年 11 月"),
+            "月历抬头应直接显示月份：{labels:?}"
+        );
+        assert!(
+            !labels.iter().any(|label| label == "查看"),
+            "桌面不该再保留「开行计划 查看」入口：{labels:?}"
+        );
+
+        let (labels, _) = render(false);
+        assert!(
+            !labels.iter().any(|label| label == "开行计划"),
+            "在线时刻表没有开行计划，不该画月历：{labels:?}"
+        );
     }
 
     #[test]

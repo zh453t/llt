@@ -74,7 +74,8 @@
   `refresh_od_transfers` 查一次；在线只查「看得见的卡」（`ONLINE_CARDS`/`ONLINE_CARDS_FARE`，
   集合不随滚动变，同一 `QueryId` 内 `adopt_keys` 增量）。路线视图的「经停站展开」点开时查一次并缓存。
   桌面竖屏左栏（`rail`）与横屏入口窄栏（`landscape_rail`）的显隐/折叠状态按 [`docs/gui-notes.md`](../docs/gui-notes.md) 的约定，别把同一入口画两处；排序 chips、在线开关、视图切换各有唯一位置。
-- **详情**：入口（经由 / 开行计划）统一走 `entry_bar_ui`；宽屏经由是右侧 `via_right` 分栏，
+- **详情**：经由入口统一走 `entry_bar_ui`；开行计划与手机端一致，直接内嵌在杂项下方（不画入口、
+  不弹窗，在线详情不画）；宽屏经由是右侧 `via_right` 分栏，
   分栏放不下时触屏转 `via_touch_page_ui` 整页、桌面转 `via_page_ui` 弹窗（允许首帧尺寸 `None`）；
   弹窗与触屏整页共用 `via_page_content_ui`，抬头只一行（图例放不下才换行），图例宽度
   `legend_width_matches_rendered_legend` 守着；跨线线路名按 `/` 拆行并由 `via_row_height` 交给
