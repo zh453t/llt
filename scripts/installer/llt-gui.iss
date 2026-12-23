@@ -12,7 +12,7 @@
   #define MyAppName "路路通"
 #endif
 #ifndef MyAppVersion
-  #define MyAppVersion "0.4.0"
+  #define MyAppVersion "0.5.0"
 #endif
 #ifndef MyAppPublisher
   #define MyAppPublisher "llt"
