@@ -1315,11 +1315,25 @@ fn time_ui(ui: &mut Ui, after: &mut i64) {
 ///
 /// `sort_here` 决定排序 chips 画在哪：桌面画在这些下面，触摸屏画在底栏
 /// （`LltApp::action_bar` 调 [`sort_ui`]），列表上方就只剩输入框与这两项条件。
+/// 结果区够宽（桌面左栏收起）时三组条件并排成多栏，压缩上方高度。
 ///
 /// `fold` 决定要不要折叠：触摸屏（竖屏结果列 / 横屏控件列）为真、桌面左栏为假。
 /// 手机上这两行各 45 点，铺开就是屏高的六分之一，卡片只剩一两张；折叠后是一行
 /// chip（[`summary_ui`]），点开才铺回两行，第二行末尾跟一颗「收起」。
 pub(crate) fn controls_ui(ui: &mut Ui, state: &mut RouteState, sort_here: bool, fold: bool) {
+    // 左栏收起后结果区足够宽：把「出发晚于」「换乘等待上限」「排序」并排成多栏，
+    // 别再竖着叠三行占掉卡片高度（左栏内部宽度窄，不会走到这里）。
+    if !fold && ui.available_width() >= theme::CONTROLS_COLUMNS_MIN_WIDTH {
+        let columns = if sort_here { 3 } else { 2 };
+        ui.columns(columns, |columns| {
+            window_ui(&mut columns[0], state);
+            wait_ui(&mut columns[1], state, false);
+            if sort_here {
+                sort_ui(&mut columns[2], state);
+            }
+        });
+        return;
+    }
     if fold && !state.params_open {
         summary_ui(ui, state);
     } else {
@@ -2407,6 +2421,29 @@ mod tests {
         harness.run();
         assert_eq!(harness.state().sort.key, SortKey::Fare);
         assert!(!harness.state().sort.desc, "换到票价时仍是升序");
+    }
+
+    /// 左栏收起后结果区够宽：路线参数三组并排成多栏，不再竖着叠三行。
+    #[test]
+    fn wide_route_controls_lay_out_in_columns() {
+        let state = RouteState {
+            after: 0,
+            ..RouteState::default()
+        };
+        let harness = ui_harness(egui::Vec2::new(1000.0, 180.0), state, |ui, state| {
+            controls_ui(ui, state, true, false)
+        });
+        let window = harness.get_by_label("出发晚于").rect();
+        let wait = harness.get_by_label("换乘等待上限").rect();
+        let sort = harness.get_by_label("排序").rect();
+        assert!(
+            (window.top() - wait.top()).abs() < 1.5 && (wait.top() - sort.top()).abs() < 1.5,
+            "三组条件应在同一行：出发晚于 {window:?}、换乘等待上限 {wait:?}、排序 {sort:?}"
+        );
+        assert!(
+            window.right() < wait.left() && wait.right() < sort.left(),
+            "三组条件应分栏从左到右排开：{window:?} / {wait:?} / {sort:?}"
+        );
     }
 
     /// 触摸屏的参数折叠：点摘要展开两行，点「收起」回到一行。

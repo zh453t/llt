@@ -389,9 +389,31 @@ pub const RAIL_RESIZE_MAX_WIDTH: f32 = 560.0;
 /// 左右分栏（左栏 / 右详情）拖动边界时给另一侧至少留的宽度。
 pub const SPLIT_MIN_CONTENT_WIDTH: f32 = 360.0;
 
+/// 宽屏右侧详情栏的宽度比例与上下限。
+///
+/// 默认占窗口约 36%，`min` 保证至少 320 点；拖动上限同时给左侧内容留至少
+/// [`SPLIT_MIN_CONTENT_WIDTH`]（有左栏时再扣掉左栏宽度）。
+pub const DETAIL_WIDTH_RATIO: f32 = 0.36;
+pub const DETAIL_MIN_WIDTH: f32 = 320.0;
+pub const DETAIL_DEFAULT_MIN_WIDTH: f32 = 380.0;
+pub const DETAIL_MAX_WIDTH: f32 = 560.0;
+pub const DETAIL_RESIZE_MAX_WIDTH: f32 = 640.0;
+/// 左栏和右详情栏同时展开仍能留下可用结果区的最小窗口宽度。
+///
+/// 低于它时右栏弹出需要暂时让左栏收起（否则结果区不足 [`SPLIT_MIN_CONTENT_WIDTH`]）；
+/// 够宽就不再自动收起左栏，避免结果表忽然左移、控件跳到表格上方。
+pub const RAIL_WITH_DETAIL_MIN_WIDTH: f32 =
+    RAIL_MIN_WIDTH + DETAIL_MIN_WIDTH + SPLIT_MIN_CONTENT_WIDTH;
+
 /// 查询输入框的最大宽度：左栏拖宽或详情栏边界拖动时长度跟着可用宽度变，
 /// 但窗口很宽时不再无限拉成一条（原来的固定上限 200 / 240 会提前卡住）。
 pub const QUERY_INPUT_MAX_WIDTH: f32 = 460.0;
+
+/// 桌面左栏收起后，结果区上方筛选 / 排序 / 在线开关排成多栏的最小可用宽度。
+///
+/// 比 [`WIDE_MIN_WIDTH`] 低一档：详情栏弹出但左栏已收起时，结果区会被压到 700–800 点，
+/// 这时仍应保持多栏，避免控件忽然竖着叠起来把表格推下去。
+pub const CONTROLS_COLUMNS_MIN_WIDTH: f32 = 680.0;
 
 /// 横屏最左边那条竖排入口窄栏的宽度（展开 / 折叠都在）。
 ///

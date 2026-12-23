@@ -59,6 +59,12 @@ const TABLE_SCROLL_BAR: f32 = 8.0;
 type FareCache = std::collections::HashMap<(i64, i64, i64), Option<Fare>>;
 /// 宽屏布局（右侧详情栏、自动聚焦输入框）的最小窗口宽度。
 use theme::WIDE_MIN_WIDTH;
+
+/// 详情栏打开时左栏是否能继续保留：窗口要同时放下左栏、详情与结果区，
+/// 否则两块侧栏会把结果表挤到不可用。
+fn rail_with_detail_fits(width: f32) -> bool {
+    width >= theme::RAIL_WITH_DETAIL_MIN_WIDTH
+}
 /// 读系统栏缩进的最小间隔：软键盘、导航栏、旋转屏幕都会改它，但不必逐帧过 JNI。
 const INSET_PROBE_INTERVAL: Duration = Duration::from_millis(150);
 
@@ -1615,9 +1621,12 @@ impl LltApp {
                 if !self.rail_on {
                     self.od_view_switch(ui);
                 }
-                // 桌面竖屏左栏的开关。详情栏打开时左栏自动让位（两块侧栏一起会把
-                // 结果列挤没），那种情况下不画这颗按钮，免得点了没反应。
-                if width >= WIDE_MIN_WIDTH && self.tab != Tab::Data && !self.detail_open() {
+                // 桌面竖屏左栏的开关。只有窗口窄到容不下「左栏 + 详情 + 结果区」
+                // 时才在详情打开后暂时收起左栏，那种情况下不画这颗按钮，免得点了没反应。
+                if width >= WIDE_MIN_WIDTH
+                    && self.tab != Tab::Data
+                    && (!self.detail_open() || rail_with_detail_fits(width))
+                {
                     let label = if self.rail_collapsed {
                         "左栏：收起"
                     } else {
@@ -2262,6 +2271,59 @@ impl LltApp {
         clicked.is_some()
     }
 
+    /// 同城组内的车站筛选 chips；勾选变化后按新集合重新查一次停站。
+    fn station_filter_ui(&mut self, ui: &mut Ui) {
+        let mut toggle = None;
+        let mut select_all = false;
+        let mut select_none = false;
+        ui.add_space(theme::GAP_XS);
+        ui.scope(|ui| {
+            ui.spacing_mut().interact_size.y = theme::chip_height();
+            ui.spacing_mut().button_padding = theme::chip_padding();
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+                ui.spacing_mut().item_spacing.y = 3.0;
+                ui.label(meta("筛选").weak());
+                ui.add_space(theme::GAP_XS);
+                for option in &self.station_options {
+                    let selected = self.station_selected.contains(&option.index);
+                    if ui
+                        .selectable_label(
+                            selected,
+                            RichText::new(&option.name).size(theme::FONT_META),
+                        )
+                        .clicked()
+                    {
+                        toggle = Some(option.index);
+                    }
+                }
+                ui.add_space(theme::GAP_S);
+                if ui.add(egui::Button::new(meta("全选"))).clicked() {
+                    select_all = true;
+                }
+                if ui.add(egui::Button::new(meta("全不选"))).clicked() {
+                    select_none = true;
+                }
+            });
+        });
+        if let Some(index) = toggle {
+            if !self.station_selected.remove(&index) {
+                self.station_selected.insert(index);
+            }
+            self.reload_station_board();
+        } else if select_all {
+            self.station_selected = self
+                .station_options
+                .iter()
+                .map(|option| option.index)
+                .collect();
+            self.reload_station_board();
+        } else if select_none {
+            self.station_selected.clear();
+            self.reload_station_board();
+        }
+    }
+
     fn station_ui(&mut self, ui: &mut Ui, part: TabPart) {
         let bar = self.bottom_bar();
         let screen = self.safe_screen(ui.ctx());
@@ -2374,54 +2436,32 @@ impl LltApp {
 
         // 同城组内的车站筛选；勾选变化后按新集合重新查一次停站。
         if self.station_options.len() > 1 {
-            let mut toggle = None;
-            let mut select_all = false;
-            let mut select_none = false;
-            ui.add_space(theme::GAP_XS);
-            ui.scope(|ui| {
-                ui.spacing_mut().interact_size.y = theme::chip_height();
-                ui.spacing_mut().button_padding = theme::chip_padding();
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = theme::GAP_XS;
-                    ui.spacing_mut().item_spacing.y = 3.0;
-                    ui.label(meta("筛选").weak());
-                    ui.add_space(theme::GAP_XS);
-                    for option in &self.station_options {
-                        let selected = self.station_selected.contains(&option.index);
-                        if ui
-                            .selectable_label(
-                                selected,
-                                RichText::new(&option.name).size(theme::FONT_META),
-                            )
-                            .clicked()
-                        {
-                            toggle = Some(option.index);
-                        }
+            if part == TabPart::Stacked && self.station_wide_band(ui) {
+                // 左栏收起后结果区变宽：筛选与排序 / 计数并排成两栏，少占表格高度。
+                ui.add_space(theme::GAP_XS);
+                ui.columns(2, |columns| {
+                    self.station_filter_ui(&mut columns[0]);
+                    let (running, not_running) = self.running_split();
+                    let row_count = running + not_running;
+                    let mut sort_changed = false;
+                    if row_count > 1 {
+                        sort_changed = sort_chips(
+                            &mut columns[1],
+                            &mut self.station_sort,
+                            &STATION_SORT_OPTIONS,
+                            &[],
+                        );
                     }
-                    ui.add_space(theme::GAP_S);
-                    if ui.add(egui::Button::new(meta("全选"))).clicked() {
-                        select_all = true;
+                    if row_count > 0 {
+                        columns[1].add_space(theme::GAP_S);
+                        counts_line(&mut columns[1], None, running, not_running);
                     }
-                    if ui.add(egui::Button::new(meta("全不选"))).clicked() {
-                        select_none = true;
+                    if sort_changed {
+                        self.table_cursor.reveal = true;
                     }
                 });
-            });
-            if let Some(index) = toggle {
-                if !self.station_selected.remove(&index) {
-                    self.station_selected.insert(index);
-                }
-                self.reload_station_board();
-            } else if select_all {
-                self.station_selected = self
-                    .station_options
-                    .iter()
-                    .map(|option| option.index)
-                    .collect();
-                self.reload_station_board();
-            } else if select_none {
-                self.station_selected.clear();
-                self.reload_station_board();
+            } else {
+                self.station_filter_ui(ui);
             }
         }
 
@@ -2474,9 +2514,9 @@ impl LltApp {
                 .map(|stop| (stop.train_index, stop.station.clone()))
         };
         // 和站站页一样：桌面端「排序 + 计数」并排一行，窄了计数自动换行；
-        // 触摸屏两者都在底栏，这里不画。
+        // 触摸屏两者都在底栏，这里不画。左栏收起后的两栏带已在上面画过排序与计数。
         let mut sort_changed = false;
-        if !self.bottom_bar() {
+        if !self.bottom_bar() && !self.station_wide_band(ui) {
             ui.horizontal_wrapped(|ui| {
                 if row_count > 1 {
                     sort_changed =
@@ -2583,6 +2623,9 @@ impl LltApp {
         }
         let bar = self.bottom_bar();
         let screen = self.safe_screen(ui.ctx());
+        // 左栏收起后结果区变宽：站站两个输入框不必再撑到 460 点，否则尾部的日期 /
+        // 模糊 / 清空 / 列设置会被挤到第二行（只剩一颗按钮单占一行，白费高度）。
+        let wide_controls = part == TabPart::Stacked && self.results_controls_in_columns(ui);
         // 输入行只放「出发框 ⇌ 到达框」（模糊挪到日期那一行，见下）。站名最长 5 个
         // 汉字（5 × 15 点 = 75），所以输入框下限取 96 点。
         let swap_width = theme::control_height();
@@ -2606,8 +2649,13 @@ impl LltApp {
                 // 所以每个框要多预留一份，否则两个框加起来会超出这一行。
                 const INPUT_CHROME: f32 = 10.0;
                 let rest = ui.available_width();
+                let max_field = if wide_controls {
+                    (rest * 0.22).clamp(140.0, 340.0)
+                } else {
+                    theme::QUERY_INPUT_MAX_WIDTH
+                };
                 let field_width = ((rest - swap_width - theme::GAP_S * 2.0) / 2.0 - INPUT_CHROME)
-                    .clamp(96.0, theme::QUERY_INPUT_MAX_WIDTH);
+                    .clamp(96.0, max_field);
                 // 两个框不再带标签：占位符已经说明了是出发站还是到达站，省下的宽度给输入。
                 let picked = suggestion_keys(ui, "od_candidates_from", &self.od_suggestions);
                 let from_picked = picked.is_some();
@@ -2837,85 +2885,107 @@ impl LltApp {
                 rail_divider(ui);
             }
             let had_filter = self.od_filter_from.is_some() || self.od_filter_to.is_some();
-            // 触摸屏上两组 chips 合起来能铺四行（北京 → 天津 + 模糊就是 4 行 ≈ 屏高
-            // 的六分之一），把结果表挤得只剩六七行；默认收成一行摘要，点摘要才展开
-            // 完整 chips。展开后不再多占一行（「收起」跟在 chips 末尾），桌面一行铺得
-            // 下，保持原样，少一次点击。
-            let foldable = self.bottom_bar();
-            let collapsed = foldable && !self.od_filter_open;
-            ui.add_space(theme::GAP_XS);
-            // 这一块是「筛子」，不是主操作：整块压矮一档，别把表格挤下去。
-            ui.scope(|ui| {
-                ui.spacing_mut().interact_size.y = theme::chip_height();
-                ui.spacing_mut().button_padding = theme::chip_padding();
-                ui.spacing_mut().item_spacing.x = theme::GAP_XS;
-                ui.spacing_mut().item_spacing.y = 3.0;
-                if collapsed {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing.x = theme::GAP_S;
-                        ui.spacing_mut().item_spacing.y = 3.0;
-                        for (label, picked) in [
-                            ("出发", self.od_filter_from.as_deref()),
-                            ("到达", self.od_filter_to.as_deref()),
-                        ] {
-                            let text = format!("{label}：{}", picked.unwrap_or("全部"));
-                            let response = ui.add(egui::Button::new(
-                                RichText::new(text).size(theme::FONT_META),
-                            ));
-                            if response.clicked() {
-                                self.od_filter_open = true;
+            if part == TabPart::Stacked && self.od_wide_controls(ui) {
+                // 桌面左栏收起后结果区变宽：两组筛选与排序、在线开关并排成三栏，
+                // 不再一行一组往下堆。
+                ui.add_space(theme::GAP_XS);
+                let show_sort = self
+                    .od_results
+                    .iter()
+                    .filter(|hit| self.od_filtered(hit))
+                    .count()
+                    > 1;
+                self.od_wide_controls_ui(
+                    ui,
+                    &from_options,
+                    &to_options,
+                    &from_available,
+                    &to_available,
+                    had_filter,
+                    show_sort,
+                );
+            } else {
+                // 触摸屏上两组 chips 合起来能铺四行（北京 → 天津 + 模糊就是 4 行 ≈ 屏高
+                // 的六分之一），把结果表挤得只剩六七行；默认收成一行摘要，点摘要才展开
+                // 完整 chips。展开后不再多占一行（「收起」跟在 chips 末尾），桌面一行铺得
+                // 下，保持原样，少一次点击。
+                let foldable = self.bottom_bar();
+                let collapsed = foldable && !self.od_filter_open;
+                ui.add_space(theme::GAP_XS);
+                // 这一块是「筛子」，不是主操作：整块压矮一档，别把表格挤下去。
+                ui.scope(|ui| {
+                    ui.spacing_mut().interact_size.y = theme::chip_height();
+                    ui.spacing_mut().button_padding = theme::chip_padding();
+                    ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    if collapsed {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = theme::GAP_S;
+                            ui.spacing_mut().item_spacing.y = 3.0;
+                            for (label, picked) in [
+                                ("出发", self.od_filter_from.as_deref()),
+                                ("到达", self.od_filter_to.as_deref()),
+                            ] {
+                                let text = format!("{label}：{}", picked.unwrap_or("全部"));
+                                let response = ui.add(egui::Button::new(
+                                    RichText::new(text).size(theme::FONT_META),
+                                ));
+                                if response.clicked() {
+                                    self.od_filter_open = true;
+                                }
                             }
-                        }
-                        if had_filter && ui.add(egui::Button::new(meta("清除筛选"))).clicked() {
-                            self.od_filter_from = None;
-                            self.od_filter_to = None;
-                        }
-                    });
-                } else {
-                    // 出发、到达**各占一行**：合成一条可换行的流时，两组会在窄栏里从
-                    // 同一行中间接上（「…清河 到达 全部…」），分组边界看不出来；
-                    // 各占一行只多一行高度，换来一眼能分清「这组在筛哪一头」。
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing.x = theme::GAP_XS;
-                        ui.spacing_mut().item_spacing.y = 3.0;
-                        Self::filter_chips(
-                            ui,
-                            "出发",
-                            &from_options,
-                            &from_available,
-                            &mut self.od_filter_from,
-                        );
-                    });
-                    // 两组之间的空隙比一行内的 chip 间距稍大一点：没有「筛选」灰标题后，
-                    // 出发 / 到达两组的边界就靠这一档间距分出来。
-                    ui.add_space(theme::GAP_XS);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing.x = theme::GAP_XS;
-                        ui.spacing_mut().item_spacing.y = 3.0;
-                        Self::filter_chips(
-                            ui,
-                            "到达",
-                            &to_options,
-                            &to_available,
-                            &mut self.od_filter_to,
-                        );
-                        if had_filter {
-                            ui.add_space(theme::GAP_S);
-                            if ui.add(egui::Button::new(meta("清除筛选"))).clicked() {
+                            if had_filter && ui.add(egui::Button::new(meta("清除筛选"))).clicked()
+                            {
                                 self.od_filter_from = None;
                                 self.od_filter_to = None;
-                                self.od_filter_open = false;
                             }
-                        }
-                        if foldable {
-                            ui.add_space(theme::GAP_S);
-                            if ui.add(egui::Button::new(meta("收起"))).clicked() {
-                                self.od_filter_open = false;
+                        });
+                    } else {
+                        // 出发、到达**各占一行**：合成一条可换行的流时，两组会在窄栏里从
+                        // 同一行中间接上（「…清河 到达 全部…」），分组边界看不出来；
+                        // 各占一行只多一行高度，换来一眼能分清「这组在筛哪一头」。
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+                            ui.spacing_mut().item_spacing.y = 3.0;
+                            Self::filter_chips(
+                                ui,
+                                "出发",
+                                &from_options,
+                                &from_available,
+                                &mut self.od_filter_from,
+                            );
+                        });
+                        // 两组之间的空隙比一行内的 chip 间距稍大一点：没有「筛选」灰标题后，
+                        // 出发 / 到达两组的边界就靠这一档间距分出来。
+                        ui.add_space(theme::GAP_XS);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+                            ui.spacing_mut().item_spacing.y = 3.0;
+                            Self::filter_chips(
+                                ui,
+                                "到达",
+                                &to_options,
+                                &to_available,
+                                &mut self.od_filter_to,
+                            );
+                            if had_filter {
+                                ui.add_space(theme::GAP_S);
+                                if ui.add(egui::Button::new(meta("清除筛选"))).clicked() {
+                                    self.od_filter_from = None;
+                                    self.od_filter_to = None;
+                                    self.od_filter_open = false;
+                                }
                             }
-                        }
-                    });
-                }
-            });
+                            if foldable {
+                                ui.add_space(theme::GAP_S);
+                                if ui.add(egui::Button::new(meta("收起"))).clicked() {
+                                    self.od_filter_open = false;
+                                }
+                            }
+                        });
+                    }
+                });
+            }
         }
 
         if part == TabPart::Controls && self.rail_on {
@@ -2923,6 +2993,69 @@ impl LltApp {
         }
         if part == TabPart::Stacked {
             self.od_results_ui(ui);
+        }
+    }
+
+    /// 桌面左栏收起后的站站筛选带：出发 / 到达 / 排序与在线并排三栏。
+    ///
+    /// 多栏只在足够宽时走（[`Self::od_wide_controls`]）；窄栏 / 触摸屏仍按原来的
+    /// 摘要或两行铺。排序与在线开关也在这里画，结果区不再重复一份。
+    #[allow(clippy::too_many_arguments)]
+    fn od_wide_controls_ui(
+        &mut self,
+        ui: &mut Ui,
+        from_options: &BTreeSet<String>,
+        to_options: &BTreeSet<String>,
+        from_available: &BTreeSet<String>,
+        to_available: &BTreeSet<String>,
+        had_filter: bool,
+        show_sort: bool,
+    ) {
+        let mut sort_changed = false;
+        ui.columns(3, |columns| {
+            for column in columns.iter_mut().take(2) {
+                column.spacing_mut().interact_size.y = theme::chip_height();
+                column.spacing_mut().button_padding = theme::chip_padding();
+                column.spacing_mut().item_spacing.x = theme::GAP_XS;
+                column.spacing_mut().item_spacing.y = 3.0;
+            }
+            columns[0].horizontal_wrapped(|ui| {
+                Self::filter_chips(
+                    ui,
+                    "出发",
+                    from_options,
+                    from_available,
+                    &mut self.od_filter_from,
+                );
+            });
+            columns[1].horizontal_wrapped(|ui| {
+                Self::filter_chips(ui, "到达", to_options, to_available, &mut self.od_filter_to);
+                if had_filter {
+                    ui.add_space(theme::GAP_S);
+                    if ui.add(egui::Button::new(meta("清除筛选"))).clicked() {
+                        self.od_filter_from = None;
+                        self.od_filter_to = None;
+                    }
+                }
+            });
+            columns[2].horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::GAP_S;
+                if show_sort {
+                    sort_changed = sort_chips(
+                        ui,
+                        &mut self.od_sort,
+                        od_sort_options(self.online_enabled),
+                        &[(SortKey::Fare, OD_FARE_SORT_TIP)],
+                    );
+                }
+                online_toggle(ui, &mut self.online_enabled, &mut self.online);
+                if self.online_enabled {
+                    online_status(ui, &mut self.online);
+                }
+            });
+        });
+        if sort_changed {
+            self.table_cursor.reveal = true;
         }
     }
 
@@ -3359,25 +3492,33 @@ impl LltApp {
         };
         let mut sort_changed = false;
         if !self.bottom_bar() {
-            ui.horizontal_wrapped(|ui| {
-                if row_count > 1 {
-                    sort_changed = sort_chips(
-                        ui,
-                        &mut self.od_sort,
-                        od_sort_options(self.online_enabled),
-                        &[(SortKey::Fare, OD_FARE_SORT_TIP)],
-                    );
-                    ui.add_space(theme::GAP_S);
-                }
-                counts_line(ui, note, running_count, row_count - running_count);
-                // 在线开关在左栏里（桌面左栏 / 横屏控件列），这里不重复。
-                if !self.side_controls {
-                    ui.add_space(theme::GAP_S);
-                    online_toggle(ui, &mut self.online_enabled, &mut self.online);
-                    ui.add_space(theme::GAP_XS);
-                    online_status(ui, &mut self.online);
-                }
-            });
+            let wide_band = self.od_wide_controls(ui);
+            if wide_band {
+                // 筛选 / 排序 / 在线已经在上方的三栏带里画过了，这里只留统计一行。
+                ui.horizontal(|ui| {
+                    counts_line(ui, note, running_count, row_count - running_count);
+                });
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    if row_count > 1 {
+                        sort_changed = sort_chips(
+                            ui,
+                            &mut self.od_sort,
+                            od_sort_options(self.online_enabled),
+                            &[(SortKey::Fare, OD_FARE_SORT_TIP)],
+                        );
+                        ui.add_space(theme::GAP_S);
+                    }
+                    counts_line(ui, note, running_count, row_count - running_count);
+                    // 在线开关在左栏里（桌面左栏 / 横屏控件列），这里不重复。
+                    if !self.side_controls {
+                        ui.add_space(theme::GAP_S);
+                        online_toggle(ui, &mut self.online_enabled, &mut self.online);
+                        ui.add_space(theme::GAP_XS);
+                        online_status(ui, &mut self.online);
+                    }
+                });
+            }
             ui.add_space(theme::GAP_XS);
         }
         if sort_changed {
@@ -4408,13 +4549,14 @@ impl LltApp {
         // 手机上看整页详情时也不画头部：那一页自己有车次抬头和「返回」，
         // 上面再顶一条「页名 + 查询词」同样是白占一行（竖屏横屏都一样）。
         self.header_visible = !landscape && !touch_page;
-        // 桌面竖屏的左栏：宽够、不是设置页、详情栏没开、用户没收起。
-        // 判断放在 header 之前——左栏里放了「表格 / 路线」切换，顶栏那颗就不画了。
+        // 桌面竖屏的左栏：宽够、不是设置页、用户没收起；详情栏打开时只要窗口还能
+        // 同时放下左栏、详情栏与结果区就继续保留，别让结果表忽然左移、控件跳到
+        // 表格上方。判断放在 header 之前——左栏里放了「表格 / 路线」切换，顶栏那颗就不画了。
         let rail = !landscape
             && !touch_page
-            && !self.detail_open()
             && self.tab != Tab::Data
             && ui.available_width() >= WIDE_MIN_WIDTH
+            && (!self.detail_open() || rail_with_detail_fits(ui.available_width()))
             && !self.rail_collapsed;
         self.rail_on = rail;
         if !landscape && !touch_page {
@@ -4427,13 +4569,21 @@ impl LltApp {
         let mut side_panels = 0.0;
         if self.detail_open() && !touch_page {
             let available = ui.available_width();
+            // 左栏保留时，右侧面板要给左栏留出默认宽度，保证结果区仍不少于
+            // `SPLIT_MIN_CONTENT_WIDTH`；窄到放不下时上面的 `rail` 已经是 false。
+            let rail_reserve = if rail {
+                (available * theme::RAIL_WIDTH_RATIO)
+                    .clamp(theme::RAIL_MIN_WIDTH, theme::RAIL_MAX_WIDTH)
+            } else {
+                0.0
+            };
             if available >= WIDE_MIN_WIDTH {
                 // 宽屏经由分栏：点详情入口条上的「经由」后从右侧再分出一块
                 // （先 show 的右面板占最右，详情栏随之左移）。宽度假定同详情栏的
                 // 36% 分法，下限 300 点保证站点/线路/里程三列都不被挤掉。
                 let via_width = (available * 0.24).clamp(320.0, 400.0);
                 if self.via_side_open && !self.extras.via.is_empty() {
-                    if available >= WIDE_MIN_WIDTH + via_width {
+                    if available >= WIDE_MIN_WIDTH + via_width + rail_reserve {
                         let shown = egui::Panel::right("via_right")
                             .resizable(true)
                             .default_size(via_width)
@@ -4450,14 +4600,20 @@ impl LltApp {
                 }
                 // 宽屏：右侧详情栏占窗口宽度的约 36%，仍保证至少 320 点。
                 // 官方 `Panel::right(...).resizable(true)` 自带拖边界；上限同时给左侧
-                // 内容（含已分出的 `via_right`）留出至少 [`SPLIT_MIN_CONTENT_WIDTH`]。
-                let detail_width = (available * 0.36).clamp(380.0, 560.0);
+                // 内容（含已分出的 `via_right` 与保留的左栏）留出至少 [`SPLIT_MIN_CONTENT_WIDTH`]。
+                let detail_budget =
+                    (available - side_panels - rail_reserve - theme::SPLIT_MIN_CONTENT_WIDTH)
+                        .max(theme::DETAIL_MIN_WIDTH);
+                let detail_width = (available * theme::DETAIL_WIDTH_RATIO)
+                    .clamp(theme::DETAIL_DEFAULT_MIN_WIDTH, theme::DETAIL_MAX_WIDTH)
+                    .min(detail_budget);
                 let detail_max =
-                    (available - side_panels - theme::SPLIT_MIN_CONTENT_WIDTH).clamp(320.0, 640.0);
+                    (available - side_panels - rail_reserve - theme::SPLIT_MIN_CONTENT_WIDTH)
+                        .clamp(theme::DETAIL_MIN_WIDTH, theme::DETAIL_RESIZE_MAX_WIDTH);
                 let shown = egui::Panel::right("detail_right")
                     .resizable(true)
                     .default_size(detail_width)
-                    .min_size(320.0)
+                    .min_size(theme::DETAIL_MIN_WIDTH)
                     .max_size(detail_max)
                     .frame(theme::detail_frame(ui))
                     .show(ui, |ui| self.detail_ui(ui, false, "关闭"));
@@ -4640,6 +4796,43 @@ impl LltApp {
     /// 是否是触摸屏（底栏只在触摸屏上出现；桌面保持原来的三行头部）。
     fn bottom_bar(&self) -> bool {
         self.platform.pointer == theme::Pointer::Touch
+    }
+
+    /// 桌面没有左栏（左栏收起 / 被详情挤掉）且宽度够时，结果区上方的筛选、
+    /// 排序与在线开关排成多栏，横向用满腾出来的空间、少占表格高度。
+    fn results_controls_in_columns(&self, ui: &Ui) -> bool {
+        !self.bottom_bar()
+            && !self.side_controls
+            && ui.available_width() >= theme::CONTROLS_COLUMNS_MIN_WIDTH
+    }
+
+    /// 站站结果里出发 / 到达是否有多座可选车站（决定显示不显示两组筛选）。
+    fn od_has_filter_choices(&self) -> bool {
+        let mut from: Option<&str> = None;
+        let mut to: Option<&str> = None;
+        for hit in &self.od_results {
+            match from {
+                None => from = Some(hit.from_station.as_str()),
+                Some(name) if name != hit.from_station => return true,
+                _ => {}
+            }
+            match to {
+                None => to = Some(hit.to_station.as_str()),
+                Some(name) if name != hit.to_station => return true,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// 站站表格视图在结果区顶上的多栏控件带是否启用（筛选 + 排序 + 在线同一排）。
+    fn od_wide_controls(&self, ui: &Ui) -> bool {
+        self.results_controls_in_columns(ui) && self.od_has_filter_choices()
+    }
+
+    /// 车站页在左栏收起后把同城站筛选与排序并成两栏。
+    fn station_wide_band(&self, ui: &Ui) -> bool {
+        self.results_controls_in_columns(ui) && self.station_options.len() > 1
     }
 
     /// 当前页有没有动作可放：没输入时底栏只剩一条空栏，不如收起来。
@@ -11478,6 +11671,24 @@ mod tests {
             seat_mask: 0xFFFF,
             state: lltdb::date::RunState::Running,
         }
+    }
+
+    /// 详情栏打开时，窗口够宽就保留左栏，不再把所有控件一下挤到结果表上方；
+    /// 只有窄到左右栏 + 结果区放不下才让位。
+    #[test]
+    fn detail_keeps_left_rail_when_window_is_wide_enough() {
+        assert!(
+            rail_with_detail_fits(1280.0),
+            "1280 宽应能同时放下左栏、详情与结果区"
+        );
+        assert!(
+            rail_with_detail_fits(theme::RAIL_WITH_DETAIL_MIN_WIDTH),
+            "临界宽度应保留左栏"
+        );
+        assert!(
+            !rail_with_detail_fits(theme::RAIL_WITH_DETAIL_MIN_WIDTH - 1.0),
+            "低一档才该暂时让位"
+        );
     }
 
     /// 站站按出发时间排：跨天车只能比**钟点**，不能比「自始发日起的累计分钟」。
