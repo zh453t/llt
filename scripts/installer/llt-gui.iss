@@ -1,5 +1,5 @@
 ; ---------------------------------------------------------------------------
-; 路路通离线时刻表 - 桌面 GUI 安装包脚本（Inno Setup 7）
+; 桌面 GUI 安装包脚本
 ;
 ; 源码目录默认是仓库根的 target\release（相对本脚本所在目录解析）。
 ; 可用命令行覆盖下面的 define，例如：
@@ -9,7 +9,7 @@
 
 ; ---- 可用 /d 覆盖的配置 ---------------------------------------------------
 #ifndef MyAppName
-  #define MyAppName "路路通离线时刻表"
+  #define MyAppName "路路通"
 #endif
 #ifndef MyAppVersion
   #define MyAppVersion "0.4.0"
