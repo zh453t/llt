@@ -1,6 +1,6 @@
 //! 票价：普通票价表公式 + `p*` / `pk*` / `rwp` / `dwp` 特殊站对。
 //!
-//! 算法与 `engine.PriceQuery`、`tools/decode_price.py` 一致：
+//! 算法复刻 `engine.PriceQuery`：
 //!
 //! - 先查 `pk*`：站对 + 车型命中就用表里的四组价（硬座 / 软座 / 硬卧 / 软卧）；
 //! - 否则按里程在普通票价表里选一档，按车型 id 分「新空调 / 非空调」与
@@ -87,7 +87,7 @@ pub struct PairFare {
     pub price_a: i64,
     /// 默认两价之二。
     pub price_b: i64,
-    /// `(车型, v2, v1)`：与 `tools/decode_price.py --pair` 的打印顺序一致。
+    /// `(车型, v2, v1)`：与 `llt query pair` 的打印顺序一致。
     pub overrides: Vec<(i64, i64, i64)>,
 }
 

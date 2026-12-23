@@ -85,7 +85,7 @@ APK 另带粗体子集；状态栏 / 导航栏 / 软键盘由平台让开，输�
 
 ## 数据
 
-表结构见 [`../out/timetable/README.md`](../out/timetable/README.md)，实际规模以
+表结构见 `../crates/lltdata/src/export.rs` 的 DDL，实际规模以
 `out/timetable/meta.json` 与 `llt build` 输出为准。界面读 `trains`、`stops`、`stations`
 三张主表；交路 / 车型 / 餐车 / 经由来自 `duties`、`duty_segments`、`duty_trains`、
 `dining_cars`、`train_routes` 等附加表（表缺失时相关行自动隐藏）。标题栏「数据 YYYY-MM-DD」

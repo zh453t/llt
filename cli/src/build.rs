@@ -73,7 +73,7 @@ fn print_report(report: &Report, csv: bool) {
             "票价 {} 站对 / {} 条  普通票价表 {}",
             stats.price_pairs,
             stats.price_records,
-            lltdata::price::NORMAL_RATES.len()
+            lltdata::NORMAL_RATE_COUNT
         );
     }
     // `--csv` 只写 CSV，摘要行改成 csv，避免出现 `sqlite <目录> (0.0 MB)`。

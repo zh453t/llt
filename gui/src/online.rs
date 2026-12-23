@@ -176,10 +176,10 @@ fn rows_from_board(board: TicketBoard) -> HashMap<String, OnlineRow> {
 /// 方向写法 `Z132/Z133` 这些写法。
 fn find_row<'a>(rows: &'a HashMap<String, OnlineRow>, code: &str) -> Option<&'a OnlineRow> {
     rows.get(code)
-        .or_else(|| rows.get(lltnet::train::base_code(code)))
+        .or_else(|| rows.get(lltnet::base_code(code)))
         .or_else(|| {
             rows.iter()
-                .find(|(key, _)| lltnet::train::code_matches(code, key))
+                .find(|(key, _)| lltnet::code_matches(code, key))
                 .map(|(_, row)| row)
         })
 }
@@ -192,7 +192,7 @@ fn status_code(hit: &OdResult) -> &str {
     } else {
         &hit.display_train
     };
-    lltnet::train::query_code(code)
+    lltnet::query_code(code)
 }
 
 /// 列车状态接口按「乘车日期」查：跨天车用实际出发日期，而不是站站页的查询日期。

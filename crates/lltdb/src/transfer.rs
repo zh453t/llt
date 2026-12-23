@@ -63,8 +63,7 @@ use jiff::Span;
 use jiff::civil::Date;
 use rusqlite::Connection;
 
-use crate::Db;
-use crate::date;
+use crate::{Db, TrainRule, date};
 
 /// 一天的分分母数。
 const DAY: i64 = 24 * 60;
@@ -607,7 +606,7 @@ impl RideGraph {
 /// 查询上下文 + 搜索状态。
 struct Search<'a> {
     graph: &'a RideGraph,
-    rules: &'a HashMap<i64, (i64, i64)>,
+    rules: &'a HashMap<i64, TrainRule>,
     query: &'a TransferQuery,
     min_wait: i64,
     max_wait: i64,
@@ -667,7 +666,7 @@ struct Label {
 /// 转移查询的纯搜索部分（不碰 SQL），测试直接调它。
 fn search(
     graph: &RideGraph,
-    rules: &HashMap<i64, (i64, i64)>,
+    rules: &HashMap<i64, TrainRule>,
     query: &TransferQuery,
     cross: Vec<Vec<u32>>,
 ) -> (Vec<TransferPlan>, bool) {
@@ -682,7 +681,7 @@ fn search(
 impl<'a> Search<'a> {
     fn new(
         graph: &'a RideGraph,
-        rules: &'a HashMap<i64, (i64, i64)>,
+        rules: &'a HashMap<i64, TrainRule>,
         query: &'a TransferQuery,
         cross: Vec<Vec<u32>>,
     ) -> Option<Self> {
@@ -1271,13 +1270,18 @@ impl<'a> Search<'a> {
 
     /// 这趟车在 `origin` 那天开不开行（口径统一走 [`date::run_state`]）。
     fn running(&self, train: &TrainRow, origin: i64) -> bool {
-        let (period, mask) = self
+        let rule = self
             .rules
             .get(&train.rule_index.unwrap_or(i64::MIN))
             .copied()
-            .unwrap_or((1, 0));
-        date::run_state(train.date_from, train.date_to, origin, period, mask)
-            == date::RunState::Running
+            .unwrap_or(TrainRule::always());
+        date::run_state(
+            train.date_from,
+            train.date_to,
+            origin,
+            rule.period,
+            rule.mask,
+        ) == date::RunState::Running
     }
 
     /// 相对查询日 `offset` 天那天的 `YYYYMMDD`。
@@ -1455,7 +1459,7 @@ mod tests {
         code: &'static str,
         from: i64,
         to: i64,
-        rule: Option<(i64, i64)>,
+        rule: Option<TrainRule>,
         stops: &'static [(&'static str, i64, i64)],
     }
 
@@ -1473,7 +1477,7 @@ mod tests {
 
     struct Fixture {
         graph: RideGraph,
-        rules: HashMap<i64, (i64, i64)>,
+        rules: HashMap<i64, TrainRule>,
     }
 
     impl Fixture {
@@ -1755,7 +1759,10 @@ mod tests {
     fn second_leg_slides_to_the_next_running_day() {
         // G2 隔日开行（1/3/5…），中转日 03-02 停开，只能等到 03-03。
         let mut second = spec("G2", &[("乙", 480, 480), ("丙", 660, 660)]);
-        second.rule = Some((2, 0b01));
+        second.rule = Some(TrainRule {
+            period: 2,
+            mask: 0b01,
+        });
         second.from = 20270301;
         let fixture = build(&[
             Spec {
@@ -2214,11 +2221,18 @@ mod tests {
         let path = crate::test_db_path();
         let db = Db::open(&path).expect("fixture database");
         let day = date::parse_date(&db.data_date().expect("数据日期")).unwrap();
-        let (_, from) = db.same_city_selection("北京").unwrap().unwrap();
-        let (_, to) = db.same_city_selection("上海").unwrap().unwrap();
+        let from = db.same_city_selection("北京").unwrap().unwrap();
+        let to = db.same_city_selection("上海").unwrap().unwrap();
         let mut query = TransferQuery::new(
-            &from.iter().map(|(index, _)| *index).collect::<Vec<_>>(),
-            &to.iter().map(|(index, _)| *index).collect::<Vec<_>>(),
+            &from
+                .stations
+                .iter()
+                .map(|choice| choice.index)
+                .collect::<Vec<_>>(),
+            &to.stations
+                .iter()
+                .map(|choice| choice.index)
+                .collect::<Vec<_>>(),
             day,
         );
         query.limit = 5;

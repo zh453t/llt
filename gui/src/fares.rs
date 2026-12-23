@@ -19,7 +19,7 @@ use std::io;
 use std::path::Path;
 
 use jiff::civil::Date;
-use lltnet::seat::SeatClass;
+use lltnet::SeatClass;
 use serde::{Deserialize, Serialize};
 
 use crate::online::{Key, OnlineFare, OnlineRow, SeatFare};
@@ -229,7 +229,7 @@ impl TrainRecord {
         }
         Some(OnlineRow {
             fare,
-            ticket: lltnet::ticket::OnlineTicket {
+            ticket: lltnet::OnlineTicket {
                 code: self.code,
                 ..Default::default()
             },
@@ -297,7 +297,7 @@ mod tests {
     fn rows() -> HashMap<String, OnlineRow> {
         let mut row = OnlineRow {
             fare: OnlineFare::default(),
-            ticket: lltnet::ticket::OnlineTicket {
+            ticket: lltnet::OnlineTicket {
                 code: "G1".to_owned(),
                 ..Default::default()
             },

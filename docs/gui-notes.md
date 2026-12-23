@@ -62,7 +62,7 @@
 - 避免不必要的内存分配和数据复制。
 - 不在 UI 绘制过程中执行耗时数据库操作。
 - **库用不了就别进查询页**：`LltApp::open_db` 先 `data.refresh` 再问 `DataPage::local_problem`
-  （`lltdata::check::local_problem`，与 `decide` 同一口径），有原因就不开库，`body` 直接画
+  （`lltdata::local_problem`，与 `decide` 同一口径），有原因就不开库，`body` 直接画
   恢复页（`DataPage::recovery_ui`）。结构过旧的库 `Db::open` 也能打开，之后每条查询都报
   `no such column: …`，用户看不出该重建；新增「打不开 / 不完整」的情形也走这一页。
 - 不引入没有明确必要性的依赖。
@@ -227,7 +227,7 @@
   `列车停运` / `列车运行图调整,暂停发售` 的占位行（`OnlineTicket::is_running` 为假）也按
   不开行分组，且不补录成在线新行。在线票价 / 余票只匹配本地 `state == Running` 的行——
   本地同号的旧区间（已过期）不能借用新车次的实时价，否则灰着的行会显示票价。本地方案后缀
-  不只有 `B`（还有 `C` / `D` / `E`），统一由 `lltnet::train::base_code` 去掉末尾字母再比。
+  不只有 `B`（还有 `C` / `D` / `E`），统一由 `lltnet::base_code` 去掉末尾字母再比。
   查状态用实际乘车日期（跨天车不是站站页的查询日期）；查今天时只补查还没发车的车次——
   已经开走的车本来就不在余票板里，缺行不代表停运。完整补信息仍未实现，`online.rs` 里保留
   `unimplemented!()` 占位。

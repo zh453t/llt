@@ -1,13 +1,11 @@
 //! `llt check`：比对本地库与线上版本，判断是否需要更新。
 //!
-//! 判定逻辑在 `lltdata::check`（界面「检查更新」用的也是它）；这里只负责打印。
+//! 判定逻辑在 `lltdata::decide`（界面「检查更新」用的也是它）；这里只负责打印。
 
 use std::time::Duration;
 
 use anyhow::Result;
-use lltdata::check::{Decision, decide};
-use lltdata::local::LocalState;
-use lltdata::update::{self, RemoteVersion};
+use lltdata::{Decision, LocalState, RemoteVersion, decide, fetch, to_json};
 use serde_json::json;
 
 use crate::cli::CheckArgs;
@@ -31,7 +29,7 @@ pub const EXIT_NETWORK: i32 = 5;
 /// `llt check` 的实现。
 pub fn run(args: &CheckArgs) -> Result<i32> {
     let local = LocalState::inspect(args.db.as_deref(), args.strict);
-    let remote = update::fetch(&args.ver_url, Duration::from_secs(20));
+    let remote = fetch(&args.ver_url, Duration::from_secs(20));
 
     if args.json {
         println!(
@@ -69,7 +67,7 @@ fn report(local: &Option<LocalState>, remote: &Result<RemoteVersion>) -> serde_j
             "problems": state.problems,
         })),
         "remote": match remote {
-            Ok(remote) => update::to_json(remote),
+            Ok(remote) => to_json(remote),
             Err(err) => json!({"error": err.to_string()}),
         },
         "decision": decision,

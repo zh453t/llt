@@ -38,7 +38,6 @@ pub struct Segment {
 pub struct Changes {
     records: HashMap<u32, Vec<Segment>>,
     masks: HashMap<u32, u16>,
-    segment_count: usize,
 }
 
 impl Changes {
@@ -48,7 +47,6 @@ impl Changes {
         let count = reader.b255("xw.dat 记录数")? as usize;
         let mut records = HashMap::with_capacity(count);
         let mut masks = HashMap::with_capacity(count);
-        let mut segment_count = 0;
         for _ in 0..count {
             // 每条记录至少 5 字节（两个 base255 + 1B 分段数）。
             if reader.remaining() < 5 {
@@ -66,15 +64,10 @@ impl Changes {
                     name: reader.u8("xw.dat 车次段")?,
                 });
             }
-            segment_count += list.len();
             // 同一车次出现多次时后者覆盖（Python 的 dict 行为）。
             records.insert(train_index, list);
         }
-        Ok(Self {
-            records,
-            masks,
-            segment_count,
-        })
+        Ok(Self { records, masks })
     }
 
     /// 该车次的席别掩码；没有记录时返回 `None`（调用方按全 1 处理）。
@@ -83,13 +76,15 @@ impl Changes {
     }
 
     /// 有记录的车次数（含分段为空的）。
-    pub fn record_count(&self) -> usize {
+    #[cfg(test)]
+    fn record_count(&self) -> usize {
         self.records.len()
     }
 
     /// 切换点总数。
-    pub fn segment_count(&self) -> usize {
-        self.segment_count
+    #[cfg(test)]
+    fn segment_count(&self) -> usize {
+        self.records.values().map(Vec::len).sum()
     }
 
     /// 有分段的记录数（`k > 0`）。

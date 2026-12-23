@@ -1,60 +1,61 @@
 //! 路路通数据管线：下载数据包 → 解包 → 解码 → 写 SQLite/CSV。
 //!
-//! 这一层与平台无关（纯计算 + 文件 IO），`llt`（CLI）、`llt-gui`（桌面与 Android
-//! 的「数据」页）都调它，避免同一套解码逻辑出现两份实现。
+//! 这一层与平台无关（纯计算 + 文件 IO），`llt`（CLI）与 `llt-gui`（桌面 / Android）
+//! 共用同一套解码与写库逻辑。
 //!
-//! 入口是 [`build()`]：给它输出目录、可选的本地输入和进度回调，它负责其余的判断
-//! （要不要重建、下载哪个镜像、版本是否一致）。`inspect_db` / [`check::decide`] /
-//! [`update::fetch`] 单独暴露给界面，用来显示「当前数据 / 线上数据 / 该不该更新」。
+//! 对外入口只有一个根级接口，实现按流水线分在内部模块：
 //!
-//! 模块分工（按流水线顺序）：
+//! - [`build`]：一次构建（下载 / 本地包 → 解码 → 写库），入参 [`Options`]，结果 [`Report`]；
+//! - [`decide`] / [`local_problem`] / [`LocalState`]：读取当前库状态并判断要不要重建；
+//! - [`fetch`] / [`RemoteVersion`] / [`to_json`]：线上版本接口；
+//! - [`Progress`] / [`Silent`]：进度回调；
+//! - 常量 [`SCHEMA_VERSION`]、[`SQLITE_FILE`]、[`replace_file`]、[`train_no`]、[`NORMAL_RATE_COUNT`]。
+//!
+//! 内部模块（不对外暴露）：
 //!
 //! | 模块 | 作用 |
 //! |---|---|
-//! | [`update`] / [`download`] | 问线上版本、下载数据包 |
-//! | [`archive`] | 解包 / 定位分片文件（大小写不敏感） |
-//! | [`mod@format`] | 二进制原语（`base255` / `str8` / `int32`）与车次号处理 |
-//! | [`decode`] / [`spdata`] | 主表：车站、车次、停站 |
-//! | [`extras`] | 聚合附加数据（经由 / 交路 / 同城 / 票价…），单项解析见下 |
-//! | [`routes`] / [`duty`] / [`extra`] / [`samecity`] / [`xw`] / [`platform`] / [`price`] | 附加数据分片 |
-//! | [`export`] | 写 SQLite 或 CSV |
-//! | [`local`] / [`check`] | 读现有库的状态、决定要不要重建 |
+//! | `update` / `download` | 问线上版本、下载数据包 |
+//! | `archive` | 解包 / 定位分片文件（大小写不敏感） |
+//! | `format` / `decode` / `spdata` | 二进制原语与主表（车站、车次、停站） |
+//! | `extras` / `routes` / `duty` / `extra` / `samecity` / `xw` / `platform` / `price` | 附加数据分片 |
+//! | `export` / `local` / `check` | 写库、读库状态、版本判定 |
 //!
-//! 两条约定：
-//!
-//! - **不打印**。所有进度通过 [`Progress`] 回调出去，CLI 打到 stderr、界面打进状态栏。
-//! - **不猜路径**。输出目录、临时目录都由调用方给：CLI 用可执行文件旁，Android 用
-//!   应用私有目录（Android 没有 `/tmp`，`tempfile` 的默认目录在那边不可写）。
+//! 两条约定：**不打印**（进度走 [`Progress`]），**不猜路径**（输入输出与临时目录都由调用方给）。
 
-// 公开项都要有文档：解码口径（格式、回退）就写在类型上，
-// `cargo doc` 能直接当格式说明看。
+// 公开项都要有文档：解码口径（格式、回退）写在对应实现模块上。
 #![warn(missing_docs)]
 
-pub mod archive;
-pub mod build;
-pub mod check;
-pub mod decode;
-pub mod download;
-pub mod duty;
-pub mod export;
-pub mod extra;
-pub mod extras;
-pub mod format;
-pub mod local;
-pub mod platform;
-pub mod price;
-pub mod progress;
-pub mod routes;
-pub mod samecity;
-pub mod spdata;
-pub mod update;
-pub mod xw;
+mod archive;
+mod build;
+mod check;
+mod decode;
+mod download;
+mod duty;
+mod export;
+mod extra;
+mod extras;
+mod format;
+mod local;
+mod platform;
+mod price;
+mod progress;
+mod routes;
+mod samecity;
+mod spdata;
+mod update;
+mod xw;
 
-pub use build::{Options, Report, build};
-pub use check::{Decision, decide};
+pub use build::{Options, Report, Stats, build};
+pub use check::{Decision, decide, local_problem};
+pub use export::{SCHEMA_VERSION, SQLITE_FILE, replace_file};
+pub use format::train_no;
 pub use local::LocalState;
 pub use progress::{Progress, Silent};
-pub use update::RemoteVersion;
+pub use update::{RemoteVersion, fetch, to_json};
+
+/// 普通票价表（`price_rates` 的数据源）的档数。
+pub const NORMAL_RATE_COUNT: usize = price::NORMAL_RATES.len();
 
 /// 官方数据包地址（版本接口没给镜像时的兜底）。
 pub const DEFAULT_DATA_URL: &str = "http://down.lltskb.com/an.db";

@@ -58,11 +58,6 @@ impl Platforms {
     pub fn len(&self) -> usize {
         self.map.len()
     }
-
-    /// 没有任何站台记录。
-    pub fn is_empty(&self) -> bool {
-        self.map.is_empty()
-    }
 }
 
 #[cfg(test)]

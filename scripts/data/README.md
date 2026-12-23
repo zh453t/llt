@@ -25,7 +25,7 @@ py scripts/data/update_readme_stats.py --check  # 只检查，不一致时退出
 ## `make_fixture.py`
 
 生成仓库提交的测试夹具 `fixtures/llt-timetable.sqlite`（结构同 `llt build` 产物，
-数据是固定的小样例，覆盖 `lltdb` / CLI query / `lltdata::local` 的测试断言）。
+数据是固定的小样例，覆盖 `lltdb` / CLI query / `lltdata::LocalState` 的测试断言）。
 
 ```powershell
 py scripts/data/make_fixture.py                       # 写 fixtures/llt-timetable.sqlite

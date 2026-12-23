@@ -22,7 +22,7 @@ use crate::cli::{
 };
 use crate::style::{self, ACCENT, LABEL, MARK, TITLE, WARN};
 use crate::table::{Align, Cell, Fields, Table};
-use lltdata::format::train_no;
+use lltdata::train_no;
 
 /// 站到站查询取候选的上限：先取够，再按日期过滤并自行截断。
 const OD_FETCH_LIMIT: usize = 100_000;
@@ -483,7 +483,7 @@ fn online_price(
     Ok(())
 }
 
-/// 某站对在各票价表里的原始记录（对应 `tools/decode_price.py --pair`）。
+/// 某站对在各票价表里的原始记录（对应 `llt query pair`）。
 fn pair(args: &PairArgs) -> Result<()> {
     let db = open_db(args.base.db.as_deref(), args.base.strict, args.base.quiet)?;
     let name_a = resolve_station(&db, &args.station_a)?;
@@ -1614,9 +1614,9 @@ mod tests {
     #[test]
     fn online_codes_match_direction_variants() {
         // 口径在 `lltnet::train`（那边有自己的完整用例），这里只确认 CLI 走的是同一套。
-        assert!(lltnet::train::code_matches("Z132/Z133", "Z133"));
-        assert!(lltnet::train::code_matches("G1", "g1"));
-        assert!(!lltnet::train::code_matches("G1", "G2"));
+        assert!(lltnet::code_matches("Z132/Z133", "Z133"));
+        assert!(lltnet::code_matches("G1", "g1"));
+        assert!(!lltnet::code_matches("G1", "G2"));
     }
 
     #[test]

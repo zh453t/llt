@@ -3,19 +3,17 @@
 //! 本层只负责网络与 DTO，`lltdb` 保持只读离线；调用方拿到结果后自行决定怎么展示、
 //! 要不要覆盖本地数据，这里既不写库也不缓存查询结果。
 //!
-//! 用到的接口（全部匿名只读，不需要登录态）：
+//! 接口（全部匿名只读，不需要登录态）：
 //!
 //! | 接口 | 用途 | 入口 |
 //! |---|---|---|
-//! | `otn/leftTicket/init` | 取余票查询路径（`CLeftTicketUrl`）与匿名 Cookie | [`Client::tickets_by_telecode`] |
-//! | `otn/leftTicket/query*` | 余票 + 各席别参考价（`yp_info_new`） | [`Client::tickets_by_telecode`] |
+//! | `otn/leftTicket/init` + `otn/leftTicket/query*` | 余票 + 各席别参考价（`yp_info_new`） | [`Client::tickets`] |
 //! | `otn/leftTicket/queryTicketPrice` | 单车次分段细分票价（带折扣） | [`Client::train_prices`] |
-//! | `otn/queryTrainInfo/query` | 在线时刻表（经停站） | [`Client::timetable_by_train_no`] |
-//! | `search/v1/train/search` | 车次号 → 内部 `train_no` | [`Client::search_train`] |
+//! | `otn/queryTrainInfo/query` + `search/v1/train/search` | 在线时刻表（经停站） | [`Client::timetable`] |
 //! | `index12306/queryTrainStatus` | 当天是否开行 | [`Client::train_status`] |
 //!
-//! 每组接口都有一对入口：按站名 / 车次号的那个自己查车站电报码，带 `*_by_*` 后缀的
-//! 那个把解析交给调用方。
+//! 协议细节与解析口径在各子模块的文档里；子模块不对外公开，公共 API 统一从本
+//! 模块根导出（DTO、解析函数、席别、车次号对齐规则）。
 //!
 //! ```no_run
 //! use jiff::civil::Date;
@@ -46,38 +44,25 @@
 //! }
 //! ```
 //!
-//! 模块：
-//!
-//! | 模块 | 作用 |
-//! |---|---|
-//! | [`ticket`] | 余票接口的响应模型、字段下标、`yp_info_new` 价格解析 |
-//! | [`price`] | 单车次细分票价、价格单位换算（角 ↔ 元） |
-//! | [`train`] | 车次搜索 / 在线时刻表，本地车次号与 12306 的对齐 |
-//! | [`status`] | 列车状态（正常开行 / 本日不开行）的响应模型 |
-//! | [`seat`] | 席别、席别代码、站站表四列的映射 |
-//! | [`station`] | 站名 → 电报码（内存表 / `station_name.js`） |
-//! | [`error`] | 错误分类（哪些重发也没用） |
-//! | [`cache`] | 带 TTL 的内存缓存 |
-//!
 //! 暂未包含：中转换乘（`lcquery/queryG`）、登录态 / 候补 / 下单。
+//!
+//! 子模块（协议解析、HTTP、响应模型）均为内部实现；对外只保留本模块的导出。
 
 #![warn(missing_docs)]
 
-pub mod cache;
-pub mod error;
+mod error;
 mod http;
-pub mod price;
-pub mod seat;
-pub mod station;
-pub mod status;
-pub mod ticket;
-pub mod train;
+mod price;
+mod seat;
+mod station;
+mod status;
+mod ticket;
+mod train;
 
 use std::time::Duration;
 
 use jiff::civil::Date;
 
-pub use cache::TtlCache;
 pub use error::{Error, Result};
 pub use price::{TrainPrices, format_tenths, parse_tenths, parse_train_prices};
 pub use seat::{FareSlot, SeatClass};
@@ -88,8 +73,8 @@ pub use ticket::{
     parse_rotated_ticket_path, parse_yp_info_new,
 };
 pub use train::{
-    OnlineStop, TrainMatch, TrainTimetable, parse_clock, parse_duration, parse_train_search,
-    parse_train_timetable, query_code,
+    OnlineStop, TrainMatch, TrainTimetable, base_code, code_matches, parse_clock, parse_duration,
+    parse_train_search, parse_train_timetable, query_code,
 };
 
 /// 在线查询配置。
@@ -144,24 +129,9 @@ impl Client {
         }
     }
 
-    /// 用默认配置创建（车站表为空，需要之后再填）。
+    /// 用默认配置创建（车站表为空，需要查询站名接口时用 [`Client::new`] 传入）。
     pub fn with_config(config: Config) -> Self {
         Self::new(config, StationCodes::default())
-    }
-
-    /// 当前配置。
-    pub fn config(&self) -> &Config {
-        &self.config
-    }
-
-    /// 当前车站表。
-    pub fn stations(&self) -> &StationCodes {
-        &self.stations
-    }
-
-    /// 替换车站表。
-    pub fn set_stations(&mut self, stations: StationCodes) {
-        self.stations = stations;
     }
 
     /// 查询两个站名之间的实时余票。
@@ -171,7 +141,7 @@ impl Client {
         self.tickets_by_telecode(from_code, to_code, date)
     }
 
-    /// 查询两个电报码之间的实时余票（站名解析交给调用方）。
+    /// 两个电报码之间的余票（[`Client::tickets`] 的内部步骤）。
     ///
     /// 余票接口的 URL 后缀（`queryG` / `queryZ` / …）会变，所以先访问
     /// `leftTicket/init`：从页面里取 [`parse_left_ticket_path`]，顺手把响应里的
@@ -179,7 +149,7 @@ impl Client {
     ///
     /// 页面和接口不同步时（页面还是旧后缀、接口已经切到新的），响应里只有一条
     /// `c_url` 提示；这种情况下按 [`parse_rotated_ticket_path`] 再跟一次，只跟一次。
-    pub fn tickets_by_telecode(
+    fn tickets_by_telecode(
         &self,
         from_telecode: &str,
         to_telecode: &str,
@@ -242,8 +212,8 @@ impl Client {
         self.train_status_by_telecode(code, from_code, to_code, date)
     }
 
-    /// 用发到站电报码查列车状态（站名解析交给调用方）。
-    pub fn train_status_by_telecode(
+    /// 用发到站电报码查列车状态（[`Client::train_status`] 的内部步骤）。
+    fn train_status_by_telecode(
         &self,
         code: &str,
         from_telecode: &str,
@@ -298,8 +268,8 @@ impl Client {
         )
     }
 
-    /// 已经拿到内部车次号与上下车序号时的原始入口（参数取自余票接口的一行）。
-    pub fn train_prices_by(
+    /// 已经拿到内部车次号与上下车序号时的原始入口（[`Client::train_prices`] 的内部步骤）。
+    fn train_prices_by(
         &self,
         train_no: &str,
         from_station_no: &str,
@@ -343,8 +313,8 @@ impl Client {
         Ok(prices)
     }
 
-    /// 车次号 → 12306 内部车次号。
-    pub fn search_train(&self, code: &str, date: Date) -> Result<TrainMatch> {
+    /// 车次号 → 12306 内部车次号（[`Client::timetable`] 的内部步骤）。
+    fn search_train(&self, code: &str, date: Date) -> Result<TrainMatch> {
         let url = self.config.train_search_url.clone();
         let referer = format!(
             "{}/otn/leftTicket/init",
@@ -355,8 +325,8 @@ impl Client {
         parse_train_search(&body, code)
     }
 
-    /// 用 12306 内部车次号拉整趟停站。
-    pub fn timetable_by_train_no(&self, train_no: &str, date: Date) -> Result<TrainTimetable> {
+    /// 用 12306 内部车次号拉整趟停站（[`Client::timetable`] 的内部步骤）。
+    fn timetable_by_train_no(&self, train_no: &str, date: Date) -> Result<TrainTimetable> {
         if train_no.trim().is_empty() {
             return Err(Error::Config("车次号不能为空".to_owned()));
         }

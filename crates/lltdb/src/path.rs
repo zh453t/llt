@@ -172,7 +172,7 @@ fn collect(
 }
 
 /// 是否在开发环境（cargo 产物目录，或 cargo 工作区里）。
-pub fn is_dev_environment(cwd: &Path, exe: Option<&Path>) -> bool {
+fn is_dev_environment(cwd: &Path, exe: Option<&Path>) -> bool {
     if let Some(exe) = exe
         && exe
             .components()

@@ -1,6 +1,6 @@
 //! 路路通离线时刻表 SQLite 的只读查询层，供 `llt-gui` 与 `llt`（CLI 的查询子命令）共用。
 //!
-//! 数据库由 `cli/` 的 `llt build` 生成，表结构见 `out/timetable/README.md`；
+//! 数据库由 `cli/` 的 `llt build` 生成，表结构见 `crates/lltdata/src/export.rs` 的 DDL；
 //! `meta` 表记录数据版本与 schema 版本：
 //!
 //! ```sql
@@ -43,7 +43,7 @@ const TRAIN_COLUMNS: &str = "train_index, train, type, first_station, last_stati
 const STOP_COLUMNS: &str = "s.seq, st.station, s.station_index, s.arrive, s.depart, s.dwell_min, s.km, \
                             s.day, s.arrive_min, s.depart_min, s.display_train, s.platform, s.is_turn";
 
-/// 库里的行数，界面「当前数据」栏显示用。
+/// 主表行数，界面「当前数据」栏显示用。
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DbStats {
     /// 车次数（同一车次的不同开行区间各算一条）。
@@ -52,6 +52,25 @@ pub struct DbStats {
     pub stations: i64,
     /// 停站条数。
     pub stops: i64,
+}
+
+/// 开行周期规则（`train_rules` 的一行）。
+///
+/// `period` 天一轮，`mask` 的第 k 位为 1 表示第 k 天开行；`period <= 1` 或
+/// `mask == 0` 时按区间内天天开行。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TrainRule {
+    /// 周期天数。
+    pub period: i64,
+    /// 开行位掩码。
+    pub mask: i64,
+}
+
+impl TrainRule {
+    /// 默认规则：区间内天天开行。
+    pub const fn always() -> Self {
+        Self { period: 1, mask: 0 }
+    }
 }
 
 /// 车次查询结果的一行（`trains` 表）。
@@ -280,7 +299,7 @@ impl OdResult {
 
 /// 只读数据库句柄。
 ///
-/// 只接受完整 schema（`lltdata::export::SCHEMA_VERSION`）的库；由 `llt build` 生成。
+/// 只接受完整 schema（`lltdata::SCHEMA_VERSION`）的库；由 `llt build` 生成。
 /// 打开时只做最基本的表结构校验，查询一律按完整 DDL。
 pub struct Db {
     conn: Connection,
@@ -290,7 +309,7 @@ pub struct Db {
     ///
     /// 站站 / 车站 / 车次查询的每一行都要判「当日开行」，逐行查库太浪费；
     /// 第一次用到时整表读进内存，之后只算不查。
-    rules: OnceLock<HashMap<i64, (i64, i64)>>,
+    rules: OnceLock<HashMap<i64, TrainRule>>,
     /// 中转换乘用的全库停站图：第一次转移查询时构建，之后复用（见 [`transfer`]）。
     ride_graph: OnceLock<transfer::RideGraph>,
     /// 经由表的站名 / 线路名 / 非车站点名缓存（第一次 `via_points` 时装入）。
@@ -656,12 +675,12 @@ impl Db {
         Ok((running, truncated))
     }
 
-    /// 整张开行周期表（`rule_index -> (period, mask)`）。
+    /// 整张开行周期表（`rule_index -> TrainRule`）。
     ///
     /// 第一次用到时读进来，之后不再查库。读不到（老库没这张表）就当一个空表，
     /// 按「区间内天天开行」处理。需要逐格查的地方（开行计划日历）拿这份引用，
-    /// 单点判定用 [`Db::train_rule`] / [`Db::run_state`]。
-    pub fn rules(&self) -> &HashMap<i64, (i64, i64)> {
+    /// 单点判定用 [`Db::run_state`]。
+    pub fn rules(&self) -> &HashMap<i64, TrainRule> {
         self.rules.get_or_init(|| {
             let mut out = HashMap::new();
             let Ok(mut stmt) = self
@@ -670,9 +689,15 @@ impl Db {
             else {
                 return out;
             };
-            let Ok(rows) =
-                stmt.query_map([], |row| Ok((int(row, 0)?, (int(row, 1)?, int(row, 2)?))))
-            else {
+            let Ok(rows) = stmt.query_map([], |row| {
+                Ok((
+                    int(row, 0)?,
+                    TrainRule {
+                        period: int(row, 1)?,
+                        mask: int(row, 2)?,
+                    },
+                ))
+            }) else {
                 return out;
             };
             for row in rows.flatten() {
@@ -682,10 +707,8 @@ impl Db {
         })
     }
 
-    /// 开行周期 `(period, mask)`：`train_rules` 里的一行。
-    ///
-    /// 没有这条规则时返回 `None`——按「区间内天天开行」算。
-    pub fn train_rule(&self, rule_index: Option<i64>) -> Option<(i64, i64)> {
+    /// 开行周期规则：`train_rules` 里的一行；没有时返回 `None`（按天天开行算）。
+    fn train_rule(&self, rule_index: Option<i64>) -> Option<TrainRule> {
         rule_index.and_then(|index| self.rules().get(&index).copied())
     }
 
@@ -701,8 +724,8 @@ impl Db {
         rule_index: Option<i64>,
         origin_date: i64,
     ) -> date::RunState {
-        let (period, mask) = self.train_rule(rule_index).unwrap_or((1, 0));
-        date::run_state(date_from, date_to, origin_date, period, mask)
+        let rule = self.train_rule(rule_index).unwrap_or(TrainRule::always());
+        date::run_state(date_from, date_to, origin_date, rule.period, rule.mask)
     }
 
     /// 某一天这趟车开不开行（车次页用：查询日期就是始发日）。
@@ -812,7 +835,7 @@ mod tests {
     fn stats_are_populated() {
         let stats = open_fixture().stats().unwrap();
         // 提交的 fixture 是缩小的样例库；这里只验证三张主表都读得到且有内容，
-        // 真实库的规模统计在 out/timetable/README.md 的生成块里。
+        // 真实库的规模统计由 `lltdata` 的构建报告给出。
         assert!(stats.trains > 30, "{stats:?}");
         assert!(stats.stations > 20, "{stats:?}");
         assert!(stats.stops > 50, "{stats:?}");
@@ -1151,23 +1174,38 @@ mod tests {
     #[test]
     fn same_city_selection_merges_city_and_station() {
         let db = open_fixture();
-        let (title, stations) = db.same_city_selection("北京").unwrap().unwrap();
-        assert_eq!(title, "北京");
-        assert!(stations.iter().any(|(_, name)| name == "北京南"));
-        assert!(stations.len() >= 8);
+        let selection = db.same_city_selection("北京").unwrap().unwrap();
+        assert_eq!(selection.title, "北京");
+        assert!(
+            selection
+                .stations
+                .iter()
+                .any(|choice| choice.name == "北京南")
+        );
+        assert!(selection.stations.len() >= 8);
 
-        let (station_title, station_stations) = db.same_city_selection("北京南").unwrap().unwrap();
-        assert_eq!(station_title, "北京");
-        assert_eq!(station_stations.len(), stations.len());
+        let station_selection = db.same_city_selection("北京南").unwrap().unwrap();
+        assert_eq!(station_selection.title, "北京");
+        assert_eq!(station_selection.stations.len(), selection.stations.len());
     }
 
     #[test]
     fn same_city_selection_city_node_has_no_virtual_station() {
         let db = open_fixture();
-        let (title, stations) = db.same_city_selection("成都").unwrap().unwrap();
-        assert_eq!(title, "成都");
-        assert!(stations.iter().all(|(_, name)| name != "成都"));
-        assert!(stations.iter().any(|(_, name)| name == "成都东"));
+        let selection = db.same_city_selection("成都").unwrap().unwrap();
+        assert_eq!(selection.title, "成都");
+        assert!(
+            selection
+                .stations
+                .iter()
+                .all(|choice| choice.name != "成都")
+        );
+        assert!(
+            selection
+                .stations
+                .iter()
+                .any(|choice| choice.name == "成都东")
+        );
     }
 
     #[test]

@@ -1673,7 +1673,6 @@ mod tests {
         extras.prices.p.push(vec![price::PairRecord {
             station_a: 0,
             station_b: 1,
-            n: 2,
             price_a: 100,
             price_b: 200,
             items: vec![(1, 300, 400), (1, 500, 600)],

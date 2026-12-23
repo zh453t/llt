@@ -41,7 +41,7 @@ pub struct LocalState {
     pub path: PathBuf,
     /// `meta.data_version`，缺失时回退到 `PRAGMA user_version`。
     pub data_version: Option<String>,
-    /// `meta.schema_version`；与 [`crate::export::SCHEMA_VERSION`] 不一致时需要重建。
+    /// `meta.schema_version`；与 [`crate::SCHEMA_VERSION`] 不一致时需要重建。
     pub schema_version: Option<i64>,
     /// `meta.generator`（生成工具与版本，如 `llt 0.1.0`）。
     pub generator: Option<String>,

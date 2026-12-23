@@ -2550,11 +2550,11 @@ mod tests {
 
     /// 一板余票里的一行：只填车次号与硬座价（单位「角」）。
     fn online_row(code: &str, hard: i64) -> crate::online::OnlineRow {
-        let mut ticket = lltnet::ticket::OnlineTicket {
+        let mut ticket = lltnet::OnlineTicket {
             code: code.to_owned(),
             ..Default::default()
         };
-        ticket.prices.insert(lltnet::seat::SeatClass::Ze, hard);
+        ticket.prices.insert(lltnet::SeatClass::Ze, hard);
         crate::online::OnlineRow {
             fare: crate::online::OnlineFare::from_ticket(&ticket),
             ticket,
@@ -2563,8 +2563,8 @@ mod tests {
 
     /// 展开明细用的一行：二等 / 一等都有价有余票。
     fn detailed_online_row(code: &str) -> crate::online::OnlineRow {
-        use lltnet::seat::SeatClass;
-        let mut ticket = lltnet::ticket::OnlineTicket {
+        use lltnet::SeatClass;
+        let mut ticket = lltnet::OnlineTicket {
             code: code.to_owned(),
             ..Default::default()
         };

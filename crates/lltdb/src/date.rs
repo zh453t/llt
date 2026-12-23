@@ -127,7 +127,7 @@ pub fn parse_version(text: &str) -> Option<i64> {
 }
 
 /// 两个 `YYYYMMDD` 之间的天数差（`to - from`）。
-pub fn days_between(from: i64, to: i64) -> i64 {
+fn days_between(from: i64, to: i64) -> i64 {
     match (to_date(from), to_date(to)) {
         // 两端都是午夜，直接按天数差算，不牵扯时区。
         (Some(from), Some(to)) => to.duration_since(from).as_secs() / 86_400,

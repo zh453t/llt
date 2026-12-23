@@ -478,7 +478,8 @@ pub const NORMAL_RATES: [[u32; 20]; 113] = [
 ];
 
 /// 普通票价表里 `km` 落在哪一行（`PriceQuery.OooO0OO`：找不到时用第 0 行）。
-pub fn normal_row(km: u32) -> usize {
+#[cfg(test)]
+fn normal_row(km: u32) -> usize {
     NORMAL_RATES
         .iter()
         .position(|row| row[0] <= km && km <= row[1])
@@ -501,8 +502,6 @@ pub struct PairRecord {
     pub station_a: u32,
     /// 站对的另一端（`s.i` 下标）。
     pub station_b: u32,
-    /// 记录里的 `n`（含默认两价在内的条目数）。
-    pub n: u8,
     /// 默认两价之一（`p*` 是动车组价）。
     pub price_a: u32,
     /// 默认两价之二。
@@ -610,7 +609,6 @@ pub fn parse_p(bytes: &[u8], label: &str) -> Result<Vec<PairRecord>> {
         out.push(PairRecord {
             station_a: a,
             station_b: b,
-            n,
             price_a: b255_pair(body, 1),
             price_b: b255_pair(body, 3),
             items,
@@ -816,7 +814,7 @@ mod tests {
         assert_eq!(records.len(), 1);
         let record = &records[0];
         assert_eq!((record.station_a, record.station_b), (300, 301));
-        assert_eq!((record.n, record.price_a, record.price_b), (2, 1234, 2345));
+        assert_eq!((record.price_a, record.price_b), (1234, 2345));
         assert_eq!(record.items, vec![(7, 111, 222)]);
     }
 

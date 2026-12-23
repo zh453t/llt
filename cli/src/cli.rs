@@ -9,7 +9,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use crate::style::ColorMode;
 
-/// 官方版本接口（`version.data` 与 `market[].version.data` 里最新的数据版本，见 `tools/check_update.py`）。
+/// 官方版本接口（`version.data` 与 `market[].version.data` 里最新的数据版本，见 `lltdata::update`）。
 ///
 /// 数据包地址在 `lltdata` 里（`DEFAULT_DATA_URL`），CLI 只在帮助文本里提到它。
 pub const DEFAULT_VER_URL: &str = lltdata::DEFAULT_VERSION_URL;

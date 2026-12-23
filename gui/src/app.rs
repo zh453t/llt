@@ -17,10 +17,10 @@ use crate::route;
 use crate::train_online::{State as OnlineTrainState, TrainLookup, is_valid_code};
 use crate::{columns, config, fonts, theme};
 use lltdb::date::{date_window, date_ymd, from_ymd, weekday_cn, ymd};
-use lltdb::extras::{DiningCar, Duty, DutySegment, ViaPoint};
+use lltdb::extras::{DiningCar, Duty, DutySegment, StationSelection, ViaPoint};
 use lltdb::fare::{Fare, FareQuery, yuan};
 use lltdb::transfer::{TransferPlan, TransferQuery};
-use lltdb::{Db, OdResult, StationStop, Stop, TrainDetail, TrainSummary};
+use lltdb::{Db, OdResult, StationStop, Stop, TrainDetail, TrainRule, TrainSummary};
 use lltnet::{FareSlot, OnlineTicket, SeatClass, TicketAvailability, TrainTimetable};
 
 const OD_RESULT_LIMIT: usize = 500;
@@ -51,7 +51,7 @@ const ONLINE_STOP_COLUMNS: &[columns::StopColumn] = &[
 const ONLINE_TRAIN_INDEX: i64 = -1;
 
 /// 空的开行周期表：没开库时开行计划拿它顶着（与「区间内天天开行」同义）。
-static EMPTY_RULES: std::sync::LazyLock<std::collections::HashMap<i64, (i64, i64)>> =
+static EMPTY_RULES: std::sync::LazyLock<std::collections::HashMap<i64, TrainRule>> =
     std::sync::LazyLock::new(std::collections::HashMap::new);
 /// 表格滚动条的宽度（[`scrollable_table`] 里写进 `bar_width` 的那个值）。
 const TABLE_SCROLL_BAR: f32 = 8.0;
@@ -1018,10 +1018,10 @@ impl LltApp {
         self.error = error;
         self.station_suggestions = suggestions;
 
-        if let Some((title, stations)) = fuzzy_selection {
-            self.apply_station_selection(title, stations);
+        if let Some(selection) = fuzzy_selection {
+            self.apply_station_selection(selection);
         } else if let Some((name, index)) = exact_station {
-            self.apply_station_selection(name.clone(), vec![(index, name)]);
+            self.apply_station_selection(StationSelection::single(index, name));
         } else {
             self.station_options.clear();
             self.station_selected.clear();
@@ -1031,11 +1031,15 @@ impl LltApp {
     }
 
     /// 写入同城组/单站选择，并加载所有选中车站的时刻表。
-    fn apply_station_selection(&mut self, title: String, stations: Vec<(i64, String)>) {
-        self.station_board_for = Some(title);
-        self.station_options = stations
+    fn apply_station_selection(&mut self, selection: StationSelection) {
+        self.station_board_for = Some(selection.title);
+        self.station_options = selection
+            .stations
             .into_iter()
-            .map(|(index, name)| StationOption { index, name })
+            .map(|choice| StationOption {
+                index: choice.index,
+                name: choice.name,
+            })
             .collect();
         self.station_selected = self
             .station_options
@@ -1130,7 +1134,9 @@ impl LltApp {
         } else {
             match db.find_station(&from) {
                 Ok(Some(name)) => match db.station_index(&name) {
-                    Ok(Some(index)) => from_selection = Some((name.clone(), vec![(index, name)])),
+                    Ok(Some(index)) => {
+                        from_selection = Some(StationSelection::single(index, name));
+                    }
                     Ok(None) => {}
                     Err(err) => error = Some(format!("车站查询失败：{err}")),
                 },
@@ -1139,7 +1145,9 @@ impl LltApp {
             }
             match db.find_station(&to) {
                 Ok(Some(name)) => match db.station_index(&name) {
-                    Ok(Some(index)) => to_selection = Some((name.clone(), vec![(index, name)])),
+                    Ok(Some(index)) => {
+                        to_selection = Some(StationSelection::single(index, name));
+                    }
                     Ok(None) => {}
                     Err(err) => error = Some(format!("车站查询失败：{err}")),
                 },
@@ -1169,16 +1177,32 @@ impl LltApp {
             }
             return;
         }
-        let (Some((from_title, from_stations)), Some((to_title, to_stations))) =
-            (from_selection, to_selection)
-        else {
+        let (Some(from_selection), Some(to_selection)) = (from_selection, to_selection) else {
             return;
         };
-        self.od_from_stations = from_stations.iter().map(|(_, name)| name.clone()).collect();
-        self.od_to_stations = to_stations.iter().map(|(_, name)| name.clone()).collect();
+        let from_title = from_selection.title;
+        let to_title = to_selection.title;
+        self.od_from_stations = from_selection
+            .stations
+            .iter()
+            .map(|choice| choice.name.clone())
+            .collect();
+        self.od_to_stations = to_selection
+            .stations
+            .iter()
+            .map(|choice| choice.name.clone())
+            .collect();
 
-        let from_indices: Vec<i64> = from_stations.iter().map(|(index, _)| *index).collect();
-        let to_indices: Vec<i64> = to_stations.iter().map(|(index, _)| *index).collect();
+        let from_indices: Vec<i64> = from_selection
+            .stations
+            .iter()
+            .map(|choice| choice.index)
+            .collect();
+        let to_indices: Vec<i64> = to_selection
+            .stations
+            .iter()
+            .map(|choice| choice.index)
+            .collect();
         let from_set: BTreeSet<i64> = from_indices.iter().copied().collect();
         let to_set: BTreeSet<i64> = to_indices.iter().copied().collect();
         if from_set == to_set {
@@ -7092,7 +7116,7 @@ fn entry_cell_ui(ui: &mut Ui, cell: egui::Rect, entry: &Entry<'_>) -> bool {
 /// 拆成结构体是因为 `extras_ui` 的参数已经到极限，而这两项又必须可变
 /// （翻月要写回界面状态）。
 struct RunPlan<'a> {
-    rules: &'a std::collections::HashMap<i64, (i64, i64)>,
+    rules: &'a std::collections::HashMap<i64, TrainRule>,
     /// `yyyymm`。
     month: &'a mut i64,
     /// 能不能画开行计划：它靠「开行区间 + 周期掩码」算，在线时刻表只有一个日期。
@@ -7242,10 +7266,11 @@ fn run_plan_ui(
     with_title: bool,
     date: i64,
 ) {
-    let (period, mask) = train
+    let rule = train
         .rule_index
         .and_then(|index| plan.rules.get(&index).copied())
-        .unwrap_or((1, 0));
+        .unwrap_or(TrainRule::always());
+    let (period, mask) = (rule.period, rule.mask);
     if *plan.month <= 0 {
         *plan.month = date / 100;
     }
@@ -8785,10 +8810,10 @@ pub(crate) fn od_display_code(hit: &OdResult) -> &str {
 /// 本地车次是否就是 12306 返回的这个车次号（兼容 `Z132/Z133` 这种方向写法与 `B` 后缀）。
 ///
 /// 本地数据会给部分车次加 `B` 后缀（`G532B`、`C5225/C5228B`），12306 用
-/// 基础号（`G532` / `C5228`）；口径在 `lltnet::train::code_matches`，这里只是逐个候选试一遍。
+/// 基础号（`G532` / `C5228`）；口径在 `lltnet::code_matches`，这里只是逐个候选试一遍。
 fn od_matches_code(hit: &OdResult, online_code: &str) -> bool {
-    lltnet::train::code_matches(&hit.display_train, online_code)
-        || lltnet::train::code_matches(&hit.code, online_code)
+    lltnet::code_matches(&hit.display_train, online_code)
+        || lltnet::code_matches(&hit.code, online_code)
 }
 
 /// 在线行是否落在查询的同城组内。
@@ -12215,7 +12240,13 @@ mod tests {
             theme::install(&ctx, theme::Pointer::Mouse);
             let mut train = summary(20261101, 20261130);
             train.rule_index = Some(1);
-            let rules = std::collections::HashMap::from([(1, (7, 15))]);
+            let rules = std::collections::HashMap::from([(
+                1,
+                TrainRule {
+                    period: 7,
+                    mask: 15,
+                },
+            )]);
             let mut month = 0;
             let mut link = None;
             let mut output = ctx.run_ui(Default::default(), |ctx| {

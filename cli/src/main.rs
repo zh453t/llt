@@ -5,7 +5,7 @@
 //! - `llt query`：查询已生成的 sqlite（车次 / 停站 / 车站 / 站到站）；
 //! - 不带子命令时打印帮助。
 //!
-//! 格式说明见 `docs/llt-format-reverse-engineering.md` 与 `out/timetable/README.md`。
+//! 格式说明见 `docs/llt-format-reverse-engineering.md` 与 `crates/lltdata/src/export.rs` 的 DDL。
 
 mod build;
 mod check;

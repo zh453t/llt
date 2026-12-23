@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align, Layout, RichText, Ui};
 
-use lltdata::local::LocalState;
+use lltdata::LocalState;
 
 use crate::files::{FileEvent, FilePicker};
 use lltdata::{Decision, Options, Progress, RemoteVersion};
@@ -220,11 +220,11 @@ impl DataPage {
 
     /// 当前库能不能用：`Some(原因)` 就表示放不进查询页（缺库 / 缺表 / 结构过旧）。
     ///
-    /// 与 [`lltdata::check::decide`] 同一套口径，界面用它决定要不要开库：结构过旧的库
+    /// 与 [`lltdata::decide`] 同一套口径，界面用它决定要不要开库：结构过旧的库
     /// `Db::open` 也能打开，之后每条查询都会在界面上报 `no such column: …`。
     pub fn local_problem(&self) -> Option<String> {
         match self.local.as_ref() {
-            Some(state) => lltdata::check::local_problem(state),
+            Some(state) => lltdata::local_problem(state),
             None => Some("本地还没有数据库".to_owned()),
         }
     }
@@ -247,7 +247,7 @@ impl DataPage {
 
     /// 线上有没有比本地新的数据：`(本地版本, 线上版本)`。
     ///
-    /// 比对口径就是 [`lltdata::update::RemoteVersion::data_is_newer_than`]（8 位版本号按数值比），
+    /// 比对口径就是 [`lltdata::RemoteVersion::data_is_newer_than`]（8 位版本号按数值比），
     /// 与「检查更新」按钮、`llt check` 给出的结论一致，界面上不会出现两套说法。
     pub fn newer_data(&self) -> Option<(&str, &str)> {
         let remote = self.remote.as_ref()?.as_ref().ok()?;
@@ -306,9 +306,10 @@ impl DataPage {
                 .or_else(|| open_error.map(str::to_owned))
         };
         // 结构过旧（应用升级了）与库坏了是两件事：前者只点重建，后者还得说一句「也能导入备份」。
-        let stale = self.local.as_ref().is_some_and(|state| {
-            state.usable() && !state.schema_current(lltdata::export::SCHEMA_VERSION)
-        });
+        let stale = self
+            .local
+            .as_ref()
+            .is_some_and(|state| state.usable() && !state.schema_current(lltdata::SCHEMA_VERSION));
 
         let (title, hint) = if missing {
             (
@@ -374,15 +375,14 @@ impl DataPage {
         // 自定义路径（`--db`）：重建写的是同目录下的标准文件名，先说清楚，
         // 免得用户点完发现「还是旧库」。
         if missing
-            || db_path.file_name().and_then(|name| name.to_str())
-                != Some(lltdata::export::SQLITE_FILE)
+            || db_path.file_name().and_then(|name| name.to_str()) != Some(lltdata::SQLITE_FILE)
         {
             ui.add_space(theme::GAP_S);
             ui.label(
                 meta(format!(
                     "重建写在 {}，文件名固定为 {}",
                     db_path.parent().unwrap_or(db_path).display(),
-                    lltdata::export::SQLITE_FILE
+                    lltdata::SQLITE_FILE
                 ))
                 .weak(),
             );
@@ -653,7 +653,7 @@ impl DataPage {
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             progress_for_thread.note("正在查询线上版本…");
-            let result = lltdata::update::fetch(&ver_url, Duration::from_secs(20))
+            let result = lltdata::fetch(&ver_url, Duration::from_secs(20))
                 .map(TaskDone::Remote)
                 .map_err(|err| format!("{err:#}"));
             let _ = tx.send(result);
@@ -932,14 +932,14 @@ impl DataPage {
             let mut problem = None;
             if !state.usable() {
                 problem = Some("不是本工具的库".to_owned());
-            } else if !state.schema_current(lltdata::export::SCHEMA_VERSION) {
+            } else if !state.schema_current(lltdata::SCHEMA_VERSION) {
                 problem = Some(format!(
                     "结构 v{}，需要 v{}",
                     state
                         .schema_version
                         .map(|value| value.to_string())
                         .unwrap_or_else(|| "?".to_owned()),
-                    lltdata::export::SCHEMA_VERSION
+                    lltdata::SCHEMA_VERSION
                 ));
             }
             entries.push(BackupEntry {
@@ -988,14 +988,14 @@ fn import_backup(source: &Path, target: &Path, backup_dir: &Path) -> anyhow::Res
             state.problems.join("；")
         );
     }
-    if !state.schema_current(lltdata::export::SCHEMA_VERSION) {
+    if !state.schema_current(lltdata::SCHEMA_VERSION) {
         anyhow::bail!(
             "备份结构版本是 {}，当前工具需要 v{}，请重新导出一份",
             state
                 .schema_version
                 .map(|value| value.to_string())
                 .unwrap_or_else(|| "?".to_owned()),
-            lltdata::export::SCHEMA_VERSION
+            lltdata::SCHEMA_VERSION
         );
     }
 
@@ -1007,7 +1007,7 @@ fn import_backup(source: &Path, target: &Path, backup_dir: &Path) -> anyhow::Res
 
     let tmp = target.with_extension("sqlite.tmp");
     std::fs::copy(source, &tmp).with_context(|| format!("无法写入 {}", tmp.display()))?;
-    lltdata::export::replace_file(&tmp, target)
+    lltdata::replace_file(&tmp, target)
         .with_context(|| format!("无法写入 {}", target.display()))?;
     Ok(format!(
         "已导入 {}（数据 {}）",
@@ -1119,7 +1119,7 @@ mod tests {
         LocalState {
             path: PathBuf::from("db.sqlite"),
             data_version: version.map(str::to_owned),
-            schema_version: Some(lltdata::export::SCHEMA_VERSION),
+            schema_version: Some(lltdata::SCHEMA_VERSION),
             ..Default::default()
         }
     }

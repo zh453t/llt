@@ -59,8 +59,34 @@ pub struct SameCityStation {
     pub is_group_head: bool,
 }
 
-/// 同城集合解析结果：`(标题, [(station_index, 站名)])`。
-pub type StationSelection = (String, Vec<(i64, String)>);
+/// 同城选择里的一个站点。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StationChoice {
+    /// 车站下标（`stations.station_index`）。
+    pub index: i64,
+    /// 站名。
+    pub name: String,
+}
+
+/// 同城选择结果：标题（城市 / 组名）与候选车站（去重后按组内顺序）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StationSelection {
+    /// 标题（组名 / 站名）。
+    pub title: String,
+    /// 候选车站。
+    pub stations: Vec<StationChoice>,
+}
+
+impl StationSelection {
+    /// 单站选择（非模糊查询，或没有同城组时的退化结果）。
+    pub fn single(index: i64, name: impl Into<String>) -> Self {
+        let name = name.into();
+        Self {
+            title: name.clone(),
+            stations: vec![StationChoice { index, name }],
+        }
+    }
+}
 
 /// 一个同城组（`sn.dat` S2）。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -330,7 +356,7 @@ impl Db {
     /// 同名同城组（组名就是城市名或车站名）。
     ///
     /// `is_city_node = 1` 的城市名组（如成都）优先，其次才是以车站为头的组（如北京）。
-    pub fn same_city_named(&self, name: &str) -> rusqlite::Result<Vec<SameCityGroup>> {
+    fn same_city_named(&self, name: &str) -> rusqlite::Result<Vec<SameCityGroup>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT group_id FROM same_city_groups
              WHERE group_name = ?1
@@ -344,9 +370,8 @@ impl Db {
 
     /// 把一个站名/城市名解析成「同城车站集合」。
     ///
-    /// 返回 `(显示用的组名, [(station_index, 站名)])`；先按组名精确匹配，
-    /// 再按车站精确匹配并并入其所有同城组（镜像组取并集）。没有同城数据时
-    /// 退化为该车站自身；站名也不存在时返回 `None`。
+    /// 先按组名精确匹配，再按车站精确匹配并并入其所有同城组（镜像组取并集）；
+    /// 没有同城数据时退化为该车站自身；站名也不存在时返回 `None`。
     pub fn same_city_selection(&self, query: &str) -> rusqlite::Result<Option<StationSelection>> {
         let mut groups = self.same_city_named(query)?;
         if let Some(index) = self.station_index(query)? {
@@ -356,7 +381,7 @@ impl Db {
             let Some(index) = self.station_index(query)? else {
                 return Ok(None);
             };
-            return Ok(Some((query.to_owned(), vec![(index, query.to_owned())])));
+            return Ok(Some(StationSelection::single(index, query)));
         }
 
         // 镜像组里取成员最多的那个作为标题（天津 vs 滨海），顺序也以它为准。
@@ -379,14 +404,17 @@ impl Db {
                     continue;
                 };
                 if seen.insert(index) {
-                    stations.push((index, member.station.clone()));
+                    stations.push(StationChoice {
+                        index,
+                        name: member.station.clone(),
+                    });
                 }
             }
         }
         if stations.is_empty() {
             return Ok(None);
         }
-        Ok(Some((title, stations)))
+        Ok(Some(StationSelection { title, stations }))
     }
 
     /// 同城组名的候选（输入「北」时给出「北京」等）。
