@@ -442,8 +442,13 @@
   结果列不再重复（`route::CardHeader::None`）。
   - 出现条件：宽 ≥ `WIDE_MIN_WIDTH`、不是触摸页、不是设置页、**详情栏没开**（两块侧栏一起
     会把结果列挤到看不清）、用户没点「收起左栏」。
-  - 宽度 `theme::RAIL_WIDTH_RATIO` clamp 到 `RAIL_MIN_WIDTH..RAIL_MAX_WIDTH`（300–360），
-    比横屏控件列窄：桌面顶栏已有标签页与版本，左栏不放入口。
+  - 宽度默认 `theme::RAIL_WIDTH_RATIO` clamp 到 `RAIL_MIN_WIDTH..RAIL_MAX_WIDTH`（300–360），
+    比横屏控件列窄：桌面顶栏已有标签页与版本，左栏不放入口。边界可拖（官方
+    `egui::Panel::left(...).resizable(true)`），范围 `RAIL_MIN_WIDTH..` 动态上限（不超过
+    `RAIL_RESIZE_MAX_WIDTH` = 560，并给右侧结果区留至少 `SPLIT_MIN_CONTENT_WIDTH` = 360）；
+    右侧详情栏同样用官方 `Panel::right(...).resizable(true)`，max 同时保证左侧留够 360。
+  - 左栏 / 详情切换后结果侧变宽变窄，输入框长度随 `available_width` 实时变化
+    （上限 `QUERY_INPUT_MAX_WIDTH` = 460，别再用 200 / 240 卡死）。
   - **左栏竖着分区**（`rail_divider` 分隔），不把配置平铺：查询 →
     视图（`视图 表格 路线` 一行，标题与按钮并排）→ 筛选（表格是出发·到达 chips，两组间
     留 `GAP_XS`；路线是出发晚于 + **换乘等待上限** + 排序）→ 在线（`od_rail_online`：

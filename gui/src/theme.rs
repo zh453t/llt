@@ -378,9 +378,20 @@ pub const LANDSCAPE_MIN_WIDTH: f32 = 640.0;
 /// 里面放查询条件、当前页筛选与在线开关。比横屏的控件列（312–400）窄一点：桌面顶栏
 /// 已经有标签页与版本，左栏不用放入口，两个输入框靠 [`INLINE_DATE_MIN_WIDTH`] 那一档
 /// 的宽度也够用。
+///
+/// 左栏（`query_rail`）可用 `egui::Panel::left(...).resizable(true)` 拖边界拉开到
+/// [`RAIL_RESIZE_MAX_WIDTH`]；拖宽时给右侧结果区留至少 [`SPLIT_MIN_CONTENT_WIDTH`]，
+/// 栏内输入框按可用宽度实时变化。
 pub const RAIL_WIDTH_RATIO: f32 = 0.24;
 pub const RAIL_MIN_WIDTH: f32 = 300.0;
 pub const RAIL_MAX_WIDTH: f32 = 360.0;
+pub const RAIL_RESIZE_MAX_WIDTH: f32 = 560.0;
+/// 左右分栏（左栏 / 右详情）拖动边界时给另一侧至少留的宽度。
+pub const SPLIT_MIN_CONTENT_WIDTH: f32 = 360.0;
+
+/// 查询输入框的最大宽度：左栏拖宽或详情栏边界拖动时长度跟着可用宽度变，
+/// 但窗口很宽时不再无限拉成一条（原来的固定上限 200 / 240 会提前卡住）。
+pub const QUERY_INPUT_MAX_WIDTH: f32 = 460.0;
 
 /// 横屏最左边那条竖排入口窄栏的宽度（展开 / 折叠都在）。
 ///

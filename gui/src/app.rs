@@ -1989,7 +1989,7 @@ impl LltApp {
         let bar = self.bottom_bar();
         let screen = self.safe_screen(ui.ctx());
         let width = ui.available_width();
-        let field_width = (width * 0.34).clamp(140.0, 240.0);
+        let field_width = (width * 0.34).clamp(140.0, theme::QUERY_INPUT_MAX_WIDTH);
         let mut clear = false;
         if part == TabPart::Results {
             self.train_results_ui(ui, bar);
@@ -2276,7 +2276,8 @@ impl LltApp {
         // 占位符代替了原来的「车站」标签；放不下时自动换行，不再靠预留宽度算。
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = theme::GAP_S;
-            let field_width = (ui.available_width() * 0.4).clamp(96.0, 240.0);
+            let field_width =
+                (ui.available_width() * 0.4).clamp(96.0, theme::QUERY_INPUT_MAX_WIDTH);
             let picked = suggestion_keys(ui, "station_candidates", &self.station_suggestions);
             if let Some(station) = &picked {
                 self.station_query = station.clone();
@@ -2606,7 +2607,7 @@ impl LltApp {
                 const INPUT_CHROME: f32 = 10.0;
                 let rest = ui.available_width();
                 let field_width = ((rest - swap_width - theme::GAP_S * 2.0) / 2.0 - INPUT_CHROME)
-                    .clamp(96.0, 200.0);
+                    .clamp(96.0, theme::QUERY_INPUT_MAX_WIDTH);
                 // 两个框不再带标签：占位符已经说明了是出发站还是到达站，省下的宽度给输入。
                 let picked = suggestion_keys(ui, "od_candidates_from", &self.od_suggestions);
                 let from_picked = picked.is_some();
@@ -4448,12 +4449,16 @@ impl LltApp {
                     }
                 }
                 // 宽屏：右侧详情栏占窗口宽度的约 36%，仍保证至少 320 点。
+                // 官方 `Panel::right(...).resizable(true)` 自带拖边界；上限同时给左侧
+                // 内容（含已分出的 `via_right`）留出至少 [`SPLIT_MIN_CONTENT_WIDTH`]。
                 let detail_width = (available * 0.36).clamp(380.0, 560.0);
+                let detail_max =
+                    (available - side_panels - theme::SPLIT_MIN_CONTENT_WIDTH).clamp(320.0, 640.0);
                 let shown = egui::Panel::right("detail_right")
                     .resizable(true)
                     .default_size(detail_width)
                     .min_size(320.0)
-                    .max_size(640.0)
+                    .max_size(detail_max)
                     .frame(theme::detail_frame(ui))
                     .show(ui, |ui| self.detail_ui(ui, false, "关闭"));
                 side_panels += shown.response.rect.width();
@@ -4541,11 +4546,16 @@ impl LltApp {
 
         // 桌面竖屏：左栏放查询条件 + 视图切换 + 筛选 + 在线开关，右栏是结果。
         if rail {
-            let width = (ui.available_width() * theme::RAIL_WIDTH_RATIO)
+            let available = ui.available_width();
+            let width = (available * theme::RAIL_WIDTH_RATIO)
                 .clamp(theme::RAIL_MIN_WIDTH, theme::RAIL_MAX_WIDTH);
+            let max_width = (available - theme::SPLIT_MIN_CONTENT_WIDTH)
+                .clamp(theme::RAIL_MIN_WIDTH, theme::RAIL_RESIZE_MAX_WIDTH);
             egui::Panel::left("query_rail")
-                .resizable(false)
-                .exact_size(width)
+                .resizable(true)
+                .default_size(width)
+                .min_size(theme::RAIL_MIN_WIDTH)
+                .max_size(max_width)
                 .frame(theme::panel_frame(ui))
                 .show(ui, |ui| {
                     egui::Panel::bottom("rail_actions")
