@@ -17,7 +17,7 @@
 
 明确不做（记录在案，避免以后当成 bug）：
 
-- 查询日期、选中的车次、同城车站勾选集、站站结果的车站筛选——属于「会话现场」，重启后回到干净状态更符合预期。
+- 选中的车次、同城车站勾选集、站站结果的车站筛选——属于「会话现场」，重启后回到干净状态更符合预期（查询日期已单独落盘，见 §3）。
 - 窗口大小 / 位置 / 主题：与业务无关，见 §10 备选。
 - 历史记录列表（多次查询）：已确认只存「上一次」，实现见 §10 的扩展建议。
 
@@ -99,6 +99,7 @@
   "station": { "query": "北京", "fuzzy": false },
   "od":      { "from": "北京", "to": "上海", "fuzzy": true, "online": false },
   "detail":  { "via_stations_only": true },
+  "data":    { "check_on_startup": true },
   "appearance": { "scale_percent": 100, "row_percent": 100 },
   "render":  { "backend": "auto" },
   "columns": {
@@ -121,6 +122,12 @@
 
 `ui.tab` 的取值就是三个标签页的 `snake_case` 名字：`od` / `train` / `station`，
 缺省或第一次启动是 `od`（站站，界面第一页）。
+
+`data.check_on_startup` 控制启动时是否静默检查线上数据版本，缺省 `true`（与原来一致）。
+关掉后设置页「更新」里的手动「检查更新」仍照常可用；测试场景的 `LLT_OFFLINE=1` 优先级最高。
+
+查询日期也会落盘（`train.date` / `station.date` / `od.date`）：启动时保留昨天及之后的日期，
+前天及更早的视为过期，回到今天（见 `app::startup_date`）。
 
 `od.online` 是站站页的「在线查询」开关，缺省 `false`（纯离线）。打开后按查询日期
 查 12306 实时票价与余票（只查所选日期，今天查不到就显示 `—`），同一站对在内存里缓存 60 秒；
@@ -154,7 +161,7 @@
   这是刻意的——宁可一次性回到默认，也不要带着半个状态运行；
 - 写盘用 `serde_json::to_vec_pretty`，UTF-8 无 BOM、LF、缩进 2、字段顺序固定（`serde` 按声明顺序），保证 diff 友好。
 
-默认值必须与现在硬编码的一致：`train.query=""`、`station.fuzzy=false`、`od.fuzzy=false`、`od.online=false`、`detail.via_stations_only=true`。这样「没有配置文件」时行为和今天完全一样（默认不联网）。
+默认值必须与现在硬编码的一致：`train.query=""`、`station.fuzzy=false`、`od.fuzzy=false`、`od.online=false`、`detail.via_stations_only=true`、`data.check_on_startup=true`。这样「没有配置文件」时行为和今天完全一样（默认不联网查询，仅检查版本号）。
 
 ---
 
@@ -201,7 +208,7 @@ open_db()
 
 ```rust
 fn persist(&mut self, ctx: &egui::Context) {
-    let snapshot = self.settings();                     // 7 个字段，Clone + Eq
+    let snapshot = self.settings();                     // 各字段 Clone + Eq
     if snapshot == self.persisted {
         self.dirty_since = None;
         return;

@@ -242,6 +242,9 @@ pub struct Platform {
     pub font_dirs: Vec<PathBuf>,
     /// 启动时怎么挑渲染后端（桌面按候选顺序探测，Android 交给 wgpu）。
     pub gpu: GpuPick,
+    /// `run_with` 填入启动时实际启用的 wgpu 后端，供设置页「渲染后端」显示。
+    /// 构造 `Platform` 时先用空串，真正启动前会被覆盖。
+    pub active_gpu: String,
 }
 
 impl Platform {
@@ -266,6 +269,7 @@ impl Platform {
             system_theme: None,
             font_dirs: Vec::new(),
             gpu: GpuPick::Probe(DESKTOP_GPU_CANDIDATES),
+            active_gpu: String::new(),
         }
     }
 }
@@ -363,12 +367,14 @@ pub fn run_with(
     mut options: eframe::NativeOptions,
     db_path: PathBuf,
     config_path: PathBuf,
-    platform: Platform,
+    mut platform: Platform,
 ) -> eframe::Result {
     // 后端要在建窗口 / 建设备之前定下来，而配置是 `LltApp::new` 里才正式解析的，
     // 所以先单独把 `render.backend` 读出来（`load_backend` 无副作用，也不出提示）。
     let pinned = config::load_backend(&config_path).pinned();
-    options.wgpu_options = wgpu_options(resolve_backends(pinned, platform.gpu));
+    let backends = resolve_backends(pinned, platform.gpu);
+    platform.active_gpu = backend_label(backends);
+    options.wgpu_options = wgpu_options(backends);
 
     eframe::run_native(
         APP_TITLE,
@@ -382,6 +388,25 @@ pub fn run_with(
             )))
         }),
     )
+}
+
+/// 把启动时启用的一组 wgpu 后端写成人能看懂的名字，供设置页显示。
+pub(crate) fn backend_label(backends: wgpu::Backends) -> String {
+    let names: Vec<&str> = [
+        (wgpu::Backends::VULKAN, "Vulkan"),
+        (wgpu::Backends::DX12, "DX12"),
+        (wgpu::Backends::METAL, "Metal"),
+        (wgpu::Backends::GL, "OpenGL/GLES"),
+        (wgpu::Backends::BROWSER_WEBGPU, "WebGPU"),
+    ]
+    .into_iter()
+    .filter_map(|(flag, name)| backends.contains(flag).then_some(name))
+    .collect();
+    if names.is_empty() {
+        "未知".to_owned()
+    } else {
+        names.join(" / ")
+    }
 }
 
 /// 命令行参数：只认两个路径，其余忽略（保持单文件绿色运行的简单性）。
@@ -483,5 +508,16 @@ mod tests {
         let parsed = args(&["--config", "--db", "a.sqlite"]);
         assert_eq!(parsed.config, None);
         assert_eq!(parsed.db.as_deref(), Some(Path::new("a.sqlite")));
+    }
+
+    #[test]
+    fn backend_label_lists_enabled_backends() {
+        assert_eq!(backend_label(wgpu::Backends::VULKAN), "Vulkan");
+        assert_eq!(backend_label(wgpu::Backends::GL), "OpenGL/GLES");
+        assert_eq!(
+            backend_label(wgpu::Backends::VULKAN | wgpu::Backends::DX12),
+            "Vulkan / DX12"
+        );
+        assert_eq!(backend_label(wgpu::Backends::empty()), "未知");
     }
 }

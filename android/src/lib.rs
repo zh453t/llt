@@ -112,8 +112,9 @@ fn android_main(app: AndroidApp) {
         system_theme: Some(system_theme),
         font_dirs: font_dir.into_iter().collect(),
         // 后端交给 wgpu：设备上能有什么（Vulkan / GLES / SwiftShader）由系统决定，
-        // 多做一次探测只会多花启动时间。
+        // 多做一次探测只会多花启动时间。实际启用值由 `run_with` 填入。
         gpu: llt_gui::GpuPick::Auto,
+        active_gpu: String::new(),
     };
 
     if let Err(err) = llt_gui::run_with(options, db_path, config_path, platform) {

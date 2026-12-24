@@ -430,6 +430,8 @@ pub struct LltApp {
     /// 用户已经「忽略」掉的那句「发现新数据」（存线上版本号）：同一个版本只提一次，
     /// 线上再出新版本时重新提示。只在本次会话里有效，不落盘。
     dismissed_update: Option<String>,
+    /// 启动时是否自动检查数据更新（落盘在 `data.check_on_startup`，缺省开）。
+    check_updates_on_startup: bool,
     /// 上一帧拿着键盘焦点的控件（而不是「有没有焦点」）：从出发框跳到到达框时
     /// 焦点一直是 `Some`，但输入法连接需要重挂一次。
     ime_focus: Option<egui::Id>,
@@ -509,6 +511,7 @@ impl LltApp {
             db_suspended: false,
             data: data_page,
             dismissed_update: None,
+            check_updates_on_startup: settings.data.check_on_startup,
             db_path,
             db_error: None,
             data_version: None,
@@ -633,7 +636,7 @@ impl LltApp {
         // 启动时静默查一次线上数据版本（后台线程，不在首帧里联网）：
         // 有更新的数据会在顶栏下面提示一句，用户不必自己去「设置」里点「检查更新」。
         // 场景脚本用 LLT_OFFLINE=1 关掉，截图才不会被线上版本变化影响。
-        if std::env::var_os("LLT_OFFLINE").is_none() {
+        if std::env::var_os("LLT_OFFLINE").is_none() && app.check_updates_on_startup {
             app.data.check_on_startup(&cc.egui_ctx);
         }
         // 提示放在 open_db 之后：恢复查询会先清空 `error`。
@@ -854,6 +857,9 @@ impl LltApp {
             detail: config::DetailSettings {
                 via_stations_only: self.via_stations_only,
             },
+            data: config::DataSettings {
+                check_on_startup: self.check_updates_on_startup,
+            },
             appearance: config::AppearanceSettings {
                 scale_percent: (self.ui_scale * 100.0).round().clamp(80.0, 160.0) as u16,
                 row_percent: self.row_percent,
@@ -903,7 +909,7 @@ impl LltApp {
                 }),
                 _ => None,
             };
-            let kept = live.or_else(|| table.get(&self.persisted.columns.widths).cloned());
+            let kept = live.or_else(|| table.get(&self.column_widths).cloned());
             table.set(&mut widths, kept);
         }
         widths
@@ -5261,7 +5267,7 @@ impl LltApp {
         }
     }
 
-    /// 「设置」页：外观 + 数据（子章节）。
+    /// 「设置」页：外观 + 表格 + 启动 + 数据 + 配置与关于（子章节）。
     fn settings_ui(&mut self, ui: &mut Ui) {
         let mut outcome = crate::data::DataOutcome::default();
         egui::ScrollArea::vertical()
@@ -5271,11 +5277,15 @@ impl LltApp {
                 // 设置页条目多，纵向间距比别处再紧一档（8 → 4）。
                 ui.spacing_mut().item_spacing.y = theme::GAP_XS;
                 self.appearance_settings_ui(ui);
-                ui.add_space(theme::GAP_XS);
-                ui.separator();
-                ui.add_space(theme::GAP_XS);
+                settings_section_divider(ui);
+                self.table_settings_ui(ui);
+                settings_section_divider(ui);
+                self.startup_settings_ui(ui);
+                settings_section_divider(ui);
                 // 数据是设置的一个子章节：复用它的内容，但滚动容器由本页统一提供。
                 self.data.contents(ui, &self.db_path, &mut outcome);
+                settings_section_divider(ui);
+                self.config_about_ui(ui);
             });
         self.apply_data_outcome(outcome);
     }
@@ -5304,12 +5314,7 @@ impl LltApp {
 
     /// 「外观」小节：深浅色、界面缩放（字号、按钮、间距一起变）与表格行高（只动行距）。
     fn appearance_settings_ui(&mut self, ui: &mut Ui) {
-        ui.label(
-            RichText::new("外观")
-                .size(theme::FONT_SECTION)
-                .family(fonts::bold_family()),
-        );
-        ui.add_space(theme::GAP_XS);
+        setting_heading(ui, "外观");
         let label_width = theme::SETTING_LABEL_WIDTH_WIDE;
         ui.horizontal(|ui| {
             setting_label_cell(ui, "深浅色", label_width);
@@ -5355,6 +5360,102 @@ impl LltApp {
     fn set_row_percent(&mut self, percent: u16) {
         theme::set_row_percent(percent);
         self.row_percent = theme::row_percent();
+    }
+
+    /// 「表格」小节：一键把四张表的自定义列与列宽恢复默认。
+    fn table_settings_ui(&mut self, ui: &mut Ui) {
+        setting_heading(ui, "表格");
+        ui.add_space(theme::GAP_XS);
+        let confirmed = confirm_action(
+            ui,
+            egui::Id::unique("settings_reset_tables"),
+            "恢复默认列与列宽",
+            "确认清除四张结果表的自定义列与列宽？",
+            "确认重置",
+        );
+        if confirmed {
+            self.reset_table_columns(ui.ctx());
+        }
+        ui.label(
+            meta("站站 / 车次 / 车站结果表与详情停站表的列显隐、顺序与列宽一并恢复为按窗口宽度自动。")
+                .weak(),
+        );
+    }
+
+    /// 清掉四张表的自定义列、列序与列宽（工作副本 + 落盘快照）。
+    fn reset_table_columns(&mut self, ctx: &egui::Context) {
+        self.od_columns = None;
+        self.train_columns = None;
+        self.station_columns = None;
+        self.stop_columns = None;
+        self.column_widths = config::ColumnWidths::default();
+        ctx.data_mut(|data| {
+            for table in WidthTable::ALL {
+                let salt = table.salt();
+                data.remove::<Vec<f32>>(egui::Id::unique((salt, "widths")));
+                data.remove::<Vec<&'static str>>(egui::Id::unique((salt, "widths_keys")));
+                data.remove::<i32>(egui::Id::unique((salt, "widths_seeded")));
+                data.remove::<i32>(egui::Id::unique(("table_viewport", salt)));
+                data.remove::<f32>(egui::Id::unique(("table_width", salt)));
+                data.remove_temp::<Vec<String>>(egui::Id::unique((salt, "column_order")));
+            }
+        });
+    }
+
+    /// 「启动」小节：启动时是否自动检查线上数据版本。
+    fn startup_settings_ui(&mut self, ui: &mut Ui) {
+        setting_heading(ui, "启动");
+        let label_width = theme::SETTING_LABEL_WIDTH_WIDE;
+        ui.horizontal(|ui| {
+            setting_label_cell(ui, "启动时", label_width);
+            ui.checkbox(
+                &mut self.check_updates_on_startup,
+                setting_label("检查数据更新"),
+            );
+        });
+        ui.label(
+            meta("开启时每次启动只请求线上版本号（约 2 KB）；关闭后仍可在下方「更新」里手动检查。")
+                .weak(),
+        );
+    }
+
+    /// 「配置与关于」小节：应用版本、渲染后端、配置文件路径与恢复默认外观/表格。
+    fn config_about_ui(&mut self, ui: &mut Ui) {
+        setting_heading(ui, "配置与关于");
+        let label_width = theme::SETTING_LABEL_WIDTH_WIDE;
+        setting_info_row(
+            ui,
+            "应用版本",
+            env!("CARGO_PKG_VERSION").to_owned(),
+            label_width,
+        );
+        let backend = if self.platform.active_gpu.is_empty() {
+            "未知".to_owned()
+        } else {
+            self.platform.active_gpu.clone()
+        };
+        setting_info_row(ui, "渲染后端", backend, label_width);
+        settings_config_path_ui(ui, &self.config_path, label_width);
+        ui.add_space(theme::GAP_XS);
+        let confirmed = confirm_action(
+            ui,
+            egui::Id::unique("settings_reset_defaults"),
+            "恢复默认设置",
+            "确认恢复默认外观、行高、表格列与启动项？查询词与数据库不受影响。",
+            "确认恢复",
+        );
+        if confirmed {
+            self.reset_display_settings(ui.ctx());
+        }
+    }
+
+    /// 恢复设置页能改的外观 / 表格 / 启动项（不动查询词与数据库）。
+    fn reset_display_settings(&mut self, ctx: &egui::Context) {
+        self.set_theme(ctx, config::ThemeChoice::System);
+        self.set_ui_scale(ctx, 1.0);
+        self.set_row_percent(100);
+        self.check_updates_on_startup = true;
+        self.reset_table_columns(ctx);
     }
 
     /// 数据页的副作用：替换库文件前放开连接，完成后重开并重跑查询。
@@ -5850,6 +5951,88 @@ fn header_text(
 /// 设置页里的选项文字：用正文号，比弱化小字好读。
 fn setting_label(text: impl Into<String>) -> RichText {
     RichText::new(text).size(theme::FONT_BODY)
+}
+
+/// 设置页各小节的标题（与数据页 `heading` 同一个字号 / 字重）。
+fn setting_heading(ui: &mut Ui, text: &str) {
+    ui.label(
+        RichText::new(text)
+            .size(theme::FONT_SECTION)
+            .family(fonts::bold_family()),
+    );
+    ui.add_space(theme::GAP_XS);
+}
+
+/// 设置页小节之间的分隔。
+fn settings_section_divider(ui: &mut Ui) {
+    ui.add_space(theme::GAP_S);
+    ui.separator();
+    ui.add_space(theme::GAP_S);
+}
+
+/// 设置页「标签 + 值」一行（版本、渲染后端等）。
+fn setting_info_row(ui: &mut Ui, label: &str, value: String, label_width: f32) {
+    ui.horizontal(|ui| {
+        setting_label_cell(ui, label, label_width);
+        ui.label(theme::mono(value));
+    });
+}
+
+/// 设置页「配置文件」一行：路径可换行，旁边给复制按钮，点击后短时回显「已复制」。
+fn settings_config_path_ui(ui: &mut Ui, path: &std::path::Path, label_width: f32) {
+    let path_text = path.display().to_string();
+    let copy_id = egui::Id::unique("settings_copy_config_path");
+    let copied_at = ui.data(|data| data.get_temp::<Instant>(copy_id));
+    let recently = copied_at.is_some_and(|at| at.elapsed() < Duration::from_secs(2));
+    ui.horizontal_top(|ui| {
+        setting_label_cell(ui, "配置文件", label_width);
+        ui.vertical(|ui| {
+            ui.add(egui::Label::new(theme::mono(path_text.clone())).wrap());
+            let label = if recently {
+                "已复制"
+            } else {
+                "复制路径"
+            };
+            if ui.add(egui::Button::new(meta(label))).clicked() {
+                ui.ctx().copy_text(path_text.clone());
+                ui.data_mut(|data| data.insert_temp(copy_id, Instant::now()));
+                ui.ctx().request_repaint_after(Duration::from_secs(2));
+            }
+        });
+    });
+}
+
+/// 设置页破坏性操作的两步确认：先点按钮进入确认态，再点确认才返回 `true`。
+///
+/// 确认态存在界面会话里（`ctx.data`），不落盘；切换页签后回来会重问一次。
+fn confirm_action(
+    ui: &mut Ui,
+    id: egui::Id,
+    label: &str,
+    prompt: &str,
+    confirm_label: &str,
+) -> bool {
+    let armed = ui.data(|data| data.get_temp::<bool>(id).unwrap_or(false));
+    if !armed {
+        if ui.add(egui::Button::new(setting_label(label))).clicked() {
+            ui.data_mut(|data| data.insert_temp(id, true));
+        }
+        return false;
+    }
+    ui.label(meta(prompt).color(ui.visuals().warn_fg_color));
+    let mut confirmed = false;
+    ui.horizontal(|ui| {
+        if ui.add(egui::Button::new(bold(confirm_label))).clicked() {
+            confirmed = true;
+        }
+        if ui.add(egui::Button::new(meta("取消"))).clicked() {
+            ui.data_mut(|data| data.remove_temp::<bool>(id));
+        }
+    });
+    if confirmed {
+        ui.data_mut(|data| data.remove_temp::<bool>(id));
+    }
+    confirmed
 }
 
 /// 设置页「标签 + 控件」一行里的标签格：固定宽度，右一列的控件才能对得齐。

@@ -53,6 +53,8 @@ pub struct Settings {
     pub station: StationSettings,
     pub od: OdSettings,
     pub detail: DetailSettings,
+    /// 数据页的启动行为（如启动时是否自动检查更新）。
+    pub data: DataSettings,
     pub columns: ColumnSettings,
     /// 外观：字号 / 控件随界面缩放一起变。
     pub appearance: AppearanceSettings,
@@ -263,6 +265,23 @@ impl Default for DetailSettings {
     }
 }
 
+/// 数据页的启动行为。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DataSettings {
+    /// 启动时静默检查线上数据版本；默认 true（与原有行为一致）。
+    /// 关掉只是省一次启动请求，设置页里仍可手动「检查更新」。
+    pub check_on_startup: bool,
+}
+
+impl Default for DataSettings {
+    fn default() -> Self {
+        Self {
+            check_on_startup: true,
+        }
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -272,6 +291,7 @@ impl Default for Settings {
             station: StationSettings::default(),
             od: OdSettings::default(),
             detail: DetailSettings::default(),
+            data: DataSettings::default(),
             columns: ColumnSettings::default(),
             appearance: AppearanceSettings::default(),
             render: RenderSettings::default(),
@@ -451,6 +471,9 @@ mod tests {
             detail: DetailSettings {
                 via_stations_only: false,
             },
+            data: DataSettings {
+                check_on_startup: false,
+            },
             columns: ColumnSettings {
                 od: Some(vec![
                     "status".to_owned(),
@@ -498,6 +521,7 @@ mod tests {
         assert_eq!(settings, Settings::default());
         assert!(warning.is_none());
         assert!(Settings::default().detail.via_stations_only);
+        assert!(Settings::default().data.check_on_startup);
         fs::remove_dir_all(dir).ok();
     }
 
@@ -531,6 +555,8 @@ mod tests {
         assert!(settings.station.query.is_empty());
         // 缺 detail 段时「只看车站」保持默认的 true。
         assert!(settings.detail.via_stations_only);
+        // 缺 data 段时启动检查保持默认的 true。
+        assert!(settings.data.check_on_startup);
         // 缺 ui 段时回到默认的第一页（站站）。
         assert_eq!(settings.ui.tab, Tab::Od);
         // 在线查询默认关闭，老配置文件不会突然联网。
