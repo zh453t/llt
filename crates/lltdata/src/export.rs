@@ -150,7 +150,6 @@ CREATE TABLE stops (
     day INTEGER GENERATED ALWAYS AS (arrive_min / 1440 + 1) VIRTUAL,
     PRIMARY KEY (train_index, seq)
 ) WITHOUT ROWID;
-CREATE INDEX stops_station ON stops(station_index);
 CREATE TABLE lines (line_code INTEGER PRIMARY KEY, line_name TEXT NOT NULL);
 CREATE TABLE line_stations (line_code INTEGER NOT NULL, seq INTEGER NOT NULL,
     station TEXT NOT NULL, tele_code TEXT, flag INTEGER, km INTEGER,
@@ -178,7 +177,6 @@ CREATE TABLE same_city_groups (group_id INTEGER PRIMARY KEY, group_name TEXT NOT
 CREATE TABLE same_city_members (group_id INTEGER NOT NULL, station_index INTEGER NOT NULL,
     station TEXT NOT NULL, seq INTEGER NOT NULL,
     PRIMARY KEY (group_id, station_index)) WITHOUT ROWID;
-CREATE INDEX same_city_members_station ON same_city_members(station_index);
 CREATE TABLE tele_aliases (station TEXT NOT NULL, tele_code TEXT NOT NULL,
     PRIMARY KEY (station, tele_code)) WITHOUT ROWID;
 -- 普通票价表（PriceQuery.OooO0O0，113 档，单位「角」）。
@@ -191,17 +189,23 @@ CREATE TABLE price_rates (km_from INTEGER PRIMARY KEY, km_to INTEGER NOT NULL,
 -- 特殊计价站对：p0–p4 / rwp / dwp / pk0–pk9 里出现的 (站 A, 站 B)。
 CREATE TABLE price_pairs (pair_id INTEGER PRIMARY KEY, file TEXT NOT NULL,
     station_a INTEGER NOT NULL, station_b INTEGER NOT NULL);
-CREATE INDEX price_pairs_pair ON price_pairs(station_a, station_b);
 -- 站对的价目：kind = default（seq 0 = pA，1 = pB）/ override（车型覆盖）
 -- / pk（flag 见 price.rs，seq 依次为各档价）。单位一律「角」。
 CREATE TABLE price_items (pair_id INTEGER NOT NULL, kind TEXT NOT NULL,
     type_id INTEGER, flag INTEGER, item INTEGER NOT NULL, seq INTEGER NOT NULL,
     value INTEGER NOT NULL);
-CREATE INDEX price_items_pair ON price_items(pair_id, item, seq);
 -- 12306 公布票价：每个车次一行，fares 按停站顺序压缩所有区间的 7 个价目槽位
 -- （格式见 `lltdb::fare`；`llt build` 先建空表，`scripts/data/sync_fares.py` 写入）。
 CREATE TABLE public_fares (train_index INTEGER PRIMARY KEY,
     stops INTEGER NOT NULL, fares BLOB NOT NULL);
+";
+
+/// 非主键索引在数据写完之后再建：一次性排序建树比逐行随机插入快，页也更紧凑。
+const INDEXES: &str = "
+CREATE INDEX stops_station ON stops(station_index);
+CREATE INDEX same_city_members_station ON same_city_members(station_index);
+CREATE INDEX price_pairs_pair ON price_pairs(station_a, station_b);
+CREATE INDEX price_items_pair ON price_items(pair_id, item, seq);
 ";
 
 /// 统一后的「站对 + 价目」视图，CSV 与 SQLite 共用。
@@ -736,6 +740,12 @@ fn write_sqlite_at(path: &Path, data: &Dataset, extras: &Extras, meta: &Meta) ->
         .unchecked_transaction()
         .context("开启 SQLite 事务失败")?;
 
+    // 分片里的车次按 `% 20` 轮流分布，直接插会让 `trains` / `stops` 的主键 B 树
+    // 来回分裂。按 train_index 排一遍再写，主键都是顺序追加，文件也就不用靠
+    // VACUUM 重新压紧。
+    let mut trains: Vec<_> = data.trains.iter().collect();
+    trains.sort_unstable_by_key(|train| train.index);
+
     {
         let mut insert = tx.prepare("INSERT INTO meta (key, value) VALUES (?1, ?2)")?;
         for (key, value) in meta_rows(data, extras, meta) {
@@ -754,7 +764,7 @@ fn write_sqlite_at(path: &Path, data: &Dataset, extras: &Extras, meta: &Meta) ->
         let mut insert = tx.prepare(
             "INSERT INTO trains VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         )?;
-        for train in &data.trains {
+        for train in &trains {
             let first = train.stops.first();
             let last = train.stops.last();
             let first_station = first.map(|stop| stop.station(&data.stations));
@@ -790,7 +800,7 @@ fn write_sqlite_at(path: &Path, data: &Dataset, extras: &Extras, meta: &Meta) ->
                                 arrive_min, depart_min, platform, is_turn)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         )?;
-        for train in &data.trains {
+        for train in &trains {
             for (index, stop) in train.stops.iter().enumerate() {
                 insert.execute(params![
                     i64::from(train.index),
@@ -808,6 +818,7 @@ fn write_sqlite_at(path: &Path, data: &Dataset, extras: &Extras, meta: &Meta) ->
     }
 
     write_extras(&tx, extras)?;
+    tx.execute_batch(INDEXES).context("创建索引失败")?;
 
     tx.commit().context("提交 SQLite 事务失败")?;
     conn.execute_batch("VACUUM;")
@@ -819,15 +830,16 @@ fn write_sqlite_at(path: &Path, data: &Dataset, extras: &Extras, meta: &Meta) ->
 /// 写入经由 / 交路 / 餐车等附加表。
 fn write_extras(tx: &rusqlite::Transaction<'_>, extras: &Extras) -> Result<()> {
     if let Some(routes) = &extras.routes {
+        // `routes.lines()` 是 HashMap 顺序：按线路号排一遍，主键表顺序追加。
+        let mut lines: Vec<_> = routes.lines().collect();
+        lines.sort_unstable_by_key(|line| line.code);
         let mut insert_line = tx.prepare("INSERT INTO lines VALUES (?1, ?2)")?;
-        for line in routes.lines() {
+        for line in &lines {
             insert_line.execute(params![line.code, line.name])?;
         }
 
         let mut insert_item =
             tx.prepare("INSERT INTO line_stations VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?;
-        let mut lines: Vec<_> = routes.lines().collect();
-        lines.sort_by_key(|line| line.code);
         for line in lines {
             for (index, item) in line.items.iter().enumerate() {
                 insert_item.execute(params![
@@ -868,9 +880,13 @@ fn write_extras(tx: &rusqlite::Transaction<'_>, extras: &Extras) -> Result<()> {
         }
 
         // 原始数据里有少量完全重复的餐车记录，去重后写入。
+        // 两张表都是按 train_index 起头的主键，解析顺序按交路 / 原始记录排，
+        // 这里按主键排一遍再插，避免主键 B 树随机分裂。
+        let mut links: Vec<_> = extras.duty_trains.iter().collect();
+        links.sort_by_key(|link| (link.train_index, link.duty_id, link.seq));
         let mut insert_train =
             tx.prepare("INSERT OR IGNORE INTO duty_trains VALUES (?1, ?2, ?3)")?;
-        for link in &extras.duty_trains {
+        for link in links {
             insert_train.execute(params![
                 link.train_index as i64,
                 link.duty_id as i64,
@@ -878,9 +894,12 @@ fn write_extras(tx: &rusqlite::Transaction<'_>, extras: &Extras) -> Result<()> {
             ])?;
         }
 
+        let mut dining: Vec<_> = duties.dining.iter().collect();
+        // 稳定排序：重复主键时保留原始记录顺序，`INSERT OR IGNORE` 选中的那条不变。
+        dining.sort_by_key(|car| (car.train_index, car.start_date, car.coach.as_str()));
         let mut insert_dining =
             tx.prepare("INSERT OR IGNORE INTO dining_cars VALUES (?1, ?2, ?3, ?4)")?;
-        for car in &duties.dining {
+        for car in dining {
             insert_dining.execute(params![
                 car.train_index,
                 car.start_date,
@@ -1603,6 +1622,40 @@ mod tests {
             .unwrap();
         assert!(stops_sql.contains("WITHOUT ROWID"), "{stops_sql}");
         assert!(stops_sql.contains("GENERATED ALWAYS AS"), "{stops_sql}");
+    }
+
+    /// 非主键索引改到数据写完之后再建，别漏建或影响完整性。
+    #[test]
+    fn sqlite_builds_deferred_indexes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("db.sqlite");
+        write_sqlite(&path, &sample(), &sample_extras(), &sample_meta()).unwrap();
+        let conn = Connection::open(&path).unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT name FROM sqlite_master
+                 WHERE type = 'index' AND sql IS NOT NULL ORDER BY name",
+            )
+            .unwrap();
+        let names: Vec<String> = stmt
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(
+            names,
+            [
+                "price_items_pair",
+                "price_pairs_pair",
+                "same_city_members_station",
+                "stops_station",
+            ],
+            "索引清单应与 DDL 一致"
+        );
+        let check: String = conn
+            .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(check, "ok", "写出的库应通过完整性检查");
     }
 
     #[test]
