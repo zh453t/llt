@@ -24,7 +24,14 @@ use crate::format::Reader;
 /// 解析后的 `plat.dat`。
 #[derive(Debug, Default)]
 pub struct Platforms {
-    map: HashMap<(u32, u32), String>,
+    /// `(车次 << 32) | 车站` -> [`Platforms::texts`] 下标。
+    map: HashMap<u64, u32>,
+    /// 站台文本去重表（"1" / "2" / "3" 这类同一文本出现几万次）。
+    texts: Vec<String>,
+}
+
+fn platform_key(train_index: u32, station_index: u32) -> u64 {
+    (u64::from(train_index) << 32) | u64::from(station_index)
 }
 
 impl Platforms {
@@ -33,6 +40,8 @@ impl Platforms {
         let mut reader = Reader::new(bytes);
         let count = reader.count("plat.dat 记录数")?;
         let mut map = HashMap::with_capacity(count);
+        let mut texts: Vec<String> = Vec::new();
+        let mut intern: HashMap<String, u32> = HashMap::new();
         for _ in 0..count {
             // 每条记录至少 9 字节（两个 u32 + 1B 长度）。
             if reader.remaining() < 9 {
@@ -40,16 +49,26 @@ impl Platforms {
             }
             let train_index = reader.u32("plat.dat 车次")?;
             let station_index = reader.u32("plat.dat 车站")?;
-            let text = reader.string("plat.dat 站台")?;
-            map.insert((train_index, station_index), text);
+            let text = reader.string_ref("plat.dat 站台")?;
+            let id = match intern.get(text) {
+                Some(&id) => id,
+                None => {
+                    let id = texts.len() as u32;
+                    texts.push(text.to_owned());
+                    intern.insert(text.to_owned(), id);
+                    id
+                }
+            };
+            map.insert(platform_key(train_index, station_index), id);
         }
-        Ok(Self { map })
+        Ok(Self { map, texts })
     }
 
     /// 该车次在该站的站台 / 出站口提示；没有时返回 `None`。
     pub fn get(&self, train_index: u32, station_index: u32) -> Option<&str> {
         self.map
-            .get(&(train_index, station_index))
+            .get(&platform_key(train_index, station_index))
+            .and_then(|&id| self.texts.get(id as usize))
             .map(String::as_str)
             .filter(|text| !text.is_empty())
     }

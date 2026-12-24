@@ -294,16 +294,20 @@ pub fn build(opts: &Options, progress: &dyn Progress) -> Result<Report> {
     notes.extend(data.notes.iter().cloned());
     notes.extend(extras.notes.iter().cloned());
 
-    let turn_stations = data
-        .trains
-        .iter()
-        .flat_map(|train| &train.stops)
-        .filter(|stop| stop.is_turn)
-        .count();
+    let mut stop_count = 0usize;
+    let mut platform_stops = 0usize;
+    let mut turn_stations = 0usize;
+    for train in &data.trains {
+        stop_count += train.stops.len();
+        for stop in &train.stops {
+            platform_stops += usize::from(!stop.platform.is_empty());
+            turn_stations += usize::from(stop.is_turn);
+        }
+    }
     let stats = Stats {
         stations: data.stations.len(),
         trains: data.trains.len(),
-        stops: data.stop_count(),
+        stops: stop_count,
         vias: extras.vias.len(),
         via_points: extras.route_point_count(),
         duties: extras.duty_count(),
@@ -311,12 +315,7 @@ pub fn build(opts: &Options, progress: &dyn Progress) -> Result<Report> {
         same_city_groups: extras.same_city_group_count(),
         same_city_stations: extras.same_city_covered(),
         tele_aliases: extras.tele_alias_count(),
-        platform_stops: data
-            .trains
-            .iter()
-            .flat_map(|train| &train.stops)
-            .filter(|stop| !stop.platform.is_empty())
-            .count(),
+        platform_stops,
         train_changes: extras.train_change_count(),
         price_pairs: extras.price_pair_count(),
         price_records: extras.price_record_count(),

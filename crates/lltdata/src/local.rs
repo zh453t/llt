@@ -2,6 +2,7 @@
 //!
 //! 定位顺序见 [`lltdb::path`]（GUI 与 CLI 共用一份实现）。
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OpenFlags};
@@ -126,10 +127,18 @@ impl LocalState {
                 .push("没有 meta 表（不是 llt build 生成的库）".to_owned());
         }
 
+        // 一次读出全部表名，比逐张表查 sqlite_master 少 17 次准备 / 执行。
+        let existing: HashSet<String> = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+            .and_then(|mut stmt| {
+                stmt.query_map([], |row| row.get::<_, String>(0))
+                    .and_then(|rows| rows.collect())
+            })
+            .unwrap_or_default();
         let missing: Vec<&str> = REQUIRED_TABLES
             .iter()
             .copied()
-            .filter(|table| !has_table(&conn, table))
+            .filter(|table| !existing.contains(*table))
             .collect();
         if !missing.is_empty() {
             state
@@ -178,15 +187,6 @@ fn meta_value(conn: &Connection, key: &str) -> Option<String> {
         row.get::<_, String>(0)
     })
     .ok()
-}
-
-fn has_table(conn: &Connection, name: &str) -> bool {
-    conn.query_row(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
-        [name],
-        |_| Ok(()),
-    )
-    .is_ok()
 }
 
 #[cfg(test)]

@@ -328,7 +328,9 @@ pub fn write_csvs(
     csv.header(&["station_index", "station", "trains_in_station_shard"])?;
     for (index, name) in data.stations.iter().enumerate() {
         let count = data.station_train_counts.get(index).copied().unwrap_or(0);
-        csv.record(vec![index.to_string(), name.clone(), count.to_string()])?;
+        let index_text = index.to_string();
+        let count_text = count.to_string();
+        csv.record(&[index_text.as_str(), name.as_str(), count_text.as_str()])?;
     }
     written.push(csv.finish()?);
 
@@ -354,21 +356,32 @@ pub fn write_csvs(
             // 与 Python 一致：没有停站的车次不进 trains.csv（sqlite 里仍然保留）。
             continue;
         };
-        csv.record(vec![
-            train.index.to_string(),
-            train.code.clone(),
-            train.train_no.clone(),
-            train.kind.clone(),
-            train.date_from.to_string(),
-            train.date_to.to_string(),
-            train.stops.len().to_string(),
-            first.station.clone(),
-            first.depart.clone(),
-            last.station.clone(),
-            last.arrive.clone(),
-            last.km.to_string(),
-            last.day.to_string(),
-            train.rule_index.to_string(),
+        let index = train.index.to_string();
+        let date_from = train.date_from.to_string();
+        let date_to = train.date_to.to_string();
+        let stops = train.stops.len().to_string();
+        let first_station = first.station(&data.stations);
+        let depart = first.depart();
+        let last_station = last.station(&data.stations);
+        let arrive = last.arrive();
+        let total_km = last.km.to_string();
+        let days = last.day().to_string();
+        let rule_index = train.rule_index.to_string();
+        csv.record(&[
+            index.as_str(),
+            train.code.as_str(),
+            train.train_no.as_str(),
+            train.kind.as_str(),
+            date_from.as_str(),
+            date_to.as_str(),
+            stops.as_str(),
+            first_station.as_ref(),
+            depart.as_str(),
+            last_station.as_ref(),
+            arrive.as_str(),
+            total_km.as_str(),
+            days.as_str(),
+            rule_index.as_str(),
         ])?;
     }
     written.push(csv.finish()?);
@@ -390,19 +403,28 @@ pub fn write_csvs(
     ])?;
     for train in &data.trains {
         for (index, stop) in train.stops.iter().enumerate() {
-            csv.record(vec![
-                train.code.clone(),
-                stop.display_train.clone(),
-                (index + 1).to_string(),
-                stop.station.clone(),
-                stop.station_index.to_string(),
-                stop.km.to_string(),
-                stop.arrive.clone(),
-                stop.depart.clone(),
-                stop.dwell.to_string(),
-                stop.day.to_string(),
-                stop.platform.clone(),
-                u8::from(stop.is_turn).to_string(),
+            let seq = (index + 1).to_string();
+            let station = stop.station(&data.stations);
+            let station_index = stop.station_index.to_string();
+            let km = stop.km.to_string();
+            let arrive = stop.arrive();
+            let depart = stop.depart();
+            let dwell = stop.dwell().to_string();
+            let day = stop.day().to_string();
+            let is_turn = u8::from(stop.is_turn).to_string();
+            csv.record(&[
+                train.code.as_str(),
+                stop.display(&train.code),
+                seq.as_str(),
+                station.as_ref(),
+                station_index.as_str(),
+                km.as_str(),
+                arrive.as_str(),
+                depart.as_str(),
+                dwell.as_str(),
+                day.as_str(),
+                stop.platform.as_str(),
+                is_turn.as_str(),
             ])?;
         }
     }
@@ -421,18 +443,23 @@ pub fn write_csvs(
             "station_index",
         ])?;
         for via in &extras.vias {
+            let train_index = via.train_index.to_string();
             for (index, point) in via.points.iter().enumerate() {
-                let station_index = extras.station_of(&point.station);
-                csv.record(vec![
-                    via.train_index.to_string(),
-                    (index + 1).to_string(),
-                    point.station.clone(),
-                    point.line.clone(),
-                    point.km.to_string(),
-                    u8::from(station_index.is_some()).to_string(),
-                    station_index
-                        .map(|value| value.to_string())
-                        .unwrap_or_default(),
+                let station_index = extras.station_of(point.station.as_ref());
+                let seq = (index + 1).to_string();
+                let km = point.km.to_string();
+                let is_station = u8::from(station_index.is_some()).to_string();
+                let station_index = station_index
+                    .map(|value| value.to_string())
+                    .unwrap_or_default();
+                csv.record(&[
+                    train_index.as_str(),
+                    seq.as_str(),
+                    point.station.as_ref(),
+                    point.line.as_ref(),
+                    km.as_str(),
+                    is_station.as_str(),
+                    station_index.as_str(),
                 ])?;
             }
         }
@@ -451,19 +478,23 @@ pub fn write_csvs(
             "segments",
         ])?;
         for (id, duty) in duties.items.iter().enumerate() {
-            let labels: Vec<&str> = duty
+            let labels = duty
                 .segments
                 .iter()
                 .map(|segment| segment.label.as_str())
-                .collect();
-            csv.record(vec![
-                id.to_string(),
-                duty.start_date.to_string(),
-                duty.end_date.to_string(),
-                duty.company.clone(),
-                duty.formation.clone(),
-                duty.chain.clone(),
-                labels.join(" -> "),
+                .collect::<Vec<_>>()
+                .join(" -> ");
+            let id = id.to_string();
+            let start_date = duty.start_date.to_string();
+            let end_date = duty.end_date.to_string();
+            csv.record(&[
+                id.as_str(),
+                start_date.as_str(),
+                end_date.as_str(),
+                duty.company.as_str(),
+                duty.formation.as_str(),
+                duty.chain.as_str(),
+                labels.as_str(),
             ])?;
         }
         written.push(csv.finish()?);
@@ -471,11 +502,14 @@ pub fn write_csvs(
         let mut csv = CsvFile::create(&dir.join(DINING_CARS_CSV))?;
         csv.header(&["train_index", "start_date", "end_date", "coach"])?;
         for car in &duties.dining {
-            csv.record(vec![
-                car.train_index.to_string(),
-                car.start_date.to_string(),
-                car.end_date.to_string(),
-                car.coach.clone(),
+            let train_index = car.train_index.to_string();
+            let start_date = car.start_date.to_string();
+            let end_date = car.end_date.to_string();
+            csv.record(&[
+                train_index.as_str(),
+                start_date.as_str(),
+                end_date.as_str(),
+                car.coach.as_str(),
             ])?;
         }
         written.push(csv.finish()?);
@@ -507,18 +541,24 @@ pub fn write_csvs(
                 .map(String::as_str)
                 .unwrap_or("");
             for item in &record.items {
-                csv.record(vec![
-                    record.file.clone(),
-                    name_a.to_owned(),
-                    name_b.to_owned(),
-                    item.kind.to_owned(),
-                    item.type_id
-                        .map(|value| value.to_string())
-                        .unwrap_or_default(),
-                    item.flag.map(|value| value.to_string()).unwrap_or_default(),
-                    item.item.to_string(),
-                    item.seq.to_string(),
-                    price::yuan(item.value),
+                let type_id = item
+                    .type_id
+                    .map(|value| value.to_string())
+                    .unwrap_or_default();
+                let flag = item.flag.map(|value| value.to_string()).unwrap_or_default();
+                let number = item.item.to_string();
+                let seq = item.seq.to_string();
+                let value = price::yuan(item.value);
+                csv.record(&[
+                    record.file.as_str(),
+                    name_a,
+                    name_b,
+                    item.kind,
+                    type_id.as_str(),
+                    flag.as_str(),
+                    number.as_str(),
+                    seq.as_str(),
+                    value.as_str(),
                 ])?;
             }
         }
@@ -539,22 +579,25 @@ pub fn write_csvs(
         ])?;
         for group in &sn.groups {
             let name = extras.group_name(group);
+            let group_id = group.id.to_string();
             // gid 自身排首位（App 查询时也是这么插的），成员按原顺序跟随。
             for node in group.nodes() {
                 let is_head = node == group.id;
                 // 城市名节点的「站名」就是城市名；它的节点 id 也写在 station_index 列里
                 // （与 tools/decode_sn.py --dump 的输出保持一致）。
                 let station = if is_head {
-                    name.clone()
+                    name.as_str()
                 } else {
-                    extras.station_name(node as usize).unwrap_or("?").to_owned()
+                    extras.station_name(node as usize).unwrap_or("?")
                 };
-                csv.record(vec![
-                    group.id.to_string(),
-                    name.clone(),
-                    node.to_string(),
+                let node = node.to_string();
+                let is_head = u8::from(is_head).to_string();
+                csv.record(&[
+                    group_id.as_str(),
+                    name.as_str(),
+                    node.as_str(),
                     station,
-                    u8::from(is_head).to_string(),
+                    is_head.as_str(),
                 ])?;
             }
         }
@@ -563,23 +606,22 @@ pub fn write_csvs(
         let mut csv = CsvFile::create(&dir.join(CITY_NODES_CSV))?;
         csv.header(&["node_id", "node_name", "members"])?;
         for group in sn.groups.iter().filter(|group| group.is_city_node()) {
-            let members: Vec<&str> = group
+            let members = group
                 .members
                 .iter()
                 .map(|member| extras.station_name(*member as usize).unwrap_or("?"))
-                .collect();
-            csv.record(vec![
-                group.id.to_string(),
-                extras.group_name(group),
-                members.join(" "),
-            ])?;
+                .collect::<Vec<_>>()
+                .join(" ");
+            let id = group.id.to_string();
+            let name = extras.group_name(group);
+            csv.record(&[id.as_str(), name.as_str(), members.as_str()])?;
         }
         written.push(csv.finish()?);
 
         let mut csv = CsvFile::create(&dir.join(TELE_ALIASES_CSV))?;
         csv.header(&["station", "tele_code"])?;
         for (station, code) in &sn.aliases {
-            csv.record(vec![station.clone(), code.clone()])?;
+            csv.record(&[station.as_str(), code.as_str()])?;
         }
         written.push(csv.finish()?);
     }
@@ -713,7 +755,10 @@ fn write_sqlite_at(path: &Path, data: &Dataset, extras: &Extras, meta: &Meta) ->
             "INSERT INTO trains VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         )?;
         for train in &data.trains {
+            let first = train.stops.first();
             let last = train.stops.last();
+            let first_station = first.map(|stop| stop.station(&data.stations));
+            let last_station = last.map(|stop| stop.station(&data.stations));
             insert.execute(params![
                 i64::from(train.index),
                 train.code,
@@ -722,9 +767,9 @@ fn write_sqlite_at(path: &Path, data: &Dataset, extras: &Extras, meta: &Meta) ->
                 i64::from(train.date_from),
                 i64::from(train.date_to),
                 last.map(|stop| i64::from(stop.km)),
-                last.map(|stop| i64::from(stop.day)),
-                train.stops.first().map(|stop| stop.station.as_str()),
-                last.map(|stop| stop.station.as_str()),
+                last.map(|stop| i64::from(stop.day())),
+                first_station.as_deref(),
+                last_station.as_deref(),
                 i64::from(train.rule_index),
                 i64::from(train.type_id),
                 i64::from(train.seat_mask),
@@ -751,7 +796,7 @@ fn write_sqlite_at(path: &Path, data: &Dataset, extras: &Extras, meta: &Meta) ->
                     i64::from(train.index),
                     (index + 1) as i64,
                     i64::from(stop.station_index),
-                    stop.display_train,
+                    stop.display(&train.code),
                     i64::from(stop.km),
                     i64::from(stop.arrive_min),
                     i64::from(stop.depart_min),
@@ -963,9 +1008,9 @@ fn write_train_routes(tx: &rusqlite::Transaction<'_>, extras: &Extras) -> Result
     let mut node_counts: HashMap<&str, usize> = HashMap::new();
     for via in &extras.vias {
         for point in &via.points {
-            *line_counts.entry(point.line.as_str()).or_default() += 1;
-            if extras.station_of(&point.station).is_none() {
-                *node_counts.entry(point.station.as_str()).or_default() += 1;
+            *line_counts.entry(point.line.as_ref()).or_default() += 1;
+            if extras.station_of(point.station.as_ref()).is_none() {
+                *node_counts.entry(point.station.as_ref()).or_default() += 1;
             }
         }
     }
@@ -1006,12 +1051,12 @@ fn write_train_routes(tx: &rusqlite::Transaction<'_>, extras: &Extras) -> Result
             let delta = point.km - km;
             km = point.km;
             write_varint(&mut blob, zigzag(delta));
-            let code = match extras.station_of(&point.station) {
+            let code = match extras.station_of(point.station.as_ref()) {
                 Some(index) => (index as u64) << 1,
-                None => (node_ids[point.station.as_str()] as u64) << 1 | 1,
+                None => (node_ids[point.station.as_ref()] as u64) << 1 | 1,
             };
             write_varint(&mut blob, code);
-            write_varint(&mut blob, line_ids[point.line.as_str()] as u64);
+            write_varint(&mut blob, line_ids[point.line.as_ref()] as u64);
         }
         insert.execute(params![via.train_index as i64, blob])?;
     }
@@ -1146,14 +1191,14 @@ impl CsvFile {
     }
 
     fn header(&mut self, fields: &[&str]) -> Result<()> {
-        self.write(fields.iter().map(|field| (*field).to_owned()).collect())
-    }
-
-    fn record(&mut self, fields: Vec<String>) -> Result<()> {
         self.write(fields)
     }
 
-    fn write(&mut self, fields: Vec<String>) -> Result<()> {
+    fn record(&mut self, fields: &[&str]) -> Result<()> {
+        self.write(fields)
+    }
+
+    fn write(&mut self, fields: &[&str]) -> Result<()> {
         self.writer
             .write_record(fields)
             .with_context(|| format!("写入 {} 失败", self.path.display()))
@@ -1173,10 +1218,9 @@ mod tests {
     use crate::decode::{Dataset, Stop, Train};
 
     fn sample() -> Dataset {
-        let stop = |index: u32, name: &str, arrive: &str, depart: &str| Stop {
+        let stop = |index: u32| Stop {
             station_index: index,
-            station: name.to_owned(),
-            display_train: "G1".to_owned(),
+            display_train: None,
             platform: if index == 0 {
                 "3".to_owned()
             } else {
@@ -1184,10 +1228,6 @@ mod tests {
             },
             is_turn: index == 1,
             km: index * 100,
-            arrive: arrive.to_owned(),
-            depart: depart.to_owned(),
-            dwell: 2,
-            day: 1,
             arrive_min: (8 + index) * 60,
             depart_min: (8 + index) * 60 + 2,
         };
@@ -1204,10 +1244,7 @@ mod tests {
                 date_from: 20260101,
                 date_to: 20261231,
                 rule_index: 0,
-                stops: vec![
-                    stop(0, "甲", "08:00", "08:02"),
-                    stop(1, "乙", "09:00", "09:02"),
-                ],
+                stops: vec![stop(0), stop(1)],
             }],
             station_train_counts: vec![1, 1],
             notes: Vec::new(),
@@ -1279,13 +1316,13 @@ mod tests {
                 train_index: 0,
                 points: vec![
                     ViaPoint {
-                        station: "甲".to_owned(),
-                        line: "京沪线".to_owned(),
+                        station: "甲".into(),
+                        line: "京沪线".into(),
                         km: 0,
                     },
                     ViaPoint {
-                        station: "乙".to_owned(),
-                        line: "京沪线".to_owned(),
+                        station: "乙".into(),
+                        line: "京沪线".into(),
                         km: 100,
                     },
                 ],
@@ -1577,18 +1614,18 @@ mod tests {
         let mut extras = sample_extras();
         extras.vias[0].points = vec![
             ViaPoint {
-                station: "甲".to_owned(),
-                line: "京沪线".to_owned(),
+                station: "甲".into(),
+                line: "京沪线".into(),
                 km: 0,
             },
             ViaPoint {
-                station: "丙所".to_owned(),
-                line: "京沪线".to_owned(),
+                station: "丙所".into(),
+                line: "京沪线".into(),
                 km: 50,
             },
             ViaPoint {
-                station: "乙".to_owned(),
-                line: "京沪线".to_owned(),
+                station: "乙".into(),
+                line: "京沪线".into(),
                 km: 100,
             },
         ];
@@ -1702,8 +1739,8 @@ mod tests {
         let path = tmp.path().join("t.csv");
         let mut csv = CsvFile::create(&path).unwrap();
         csv.header(&["a", "b"]).unwrap();
-        csv.record(vec!["普通".into(), "含,逗号".into()]).unwrap();
-        csv.record(vec!["引\"号".into(), String::new()]).unwrap();
+        csv.record(&["普通", "含,逗号"]).unwrap();
+        csv.record(&["引\"号", ""]).unwrap();
         csv.finish().unwrap();
 
         let bytes = fs::read(&path).unwrap();

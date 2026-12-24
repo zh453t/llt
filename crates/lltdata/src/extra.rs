@@ -102,6 +102,7 @@ impl Extra {
     }
 
     /// 该车次在该站是否调向。
+    #[cfg(test)]
     pub fn is_turn(&self, train_index: u32, station_index: u32) -> bool {
         self.turns
             .get(&train_index)

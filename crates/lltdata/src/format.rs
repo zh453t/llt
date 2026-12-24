@@ -111,8 +111,9 @@ impl<'a> Reader<'a> {
     pub fn utf(&mut self, what: &str) -> Result<String> {
         let len = self.u16(what)?;
         let slice = self.take(len, what)?;
-        String::from_utf8(slice.to_vec())
-            .map_err(|_| anyhow::anyhow!("{what} 损坏：不是合法 UTF-8"))
+        let text = std::str::from_utf8(slice)
+            .map_err(|_| anyhow::anyhow!("{what} 损坏：不是合法 UTF-8"))?;
+        Ok(text.to_owned())
     }
 
     /// `u32` 大端（`plat.dat` 的车次 / 车站下标用它）。
@@ -146,12 +147,16 @@ impl<'a> Reader<'a> {
         self.take(n, what).map(|_| ())
     }
 
-    /// 「1 字节长度 + UTF-8」。
-    pub fn string(&mut self, what: &str) -> Result<String> {
+    /// 「1 字节长度 + UTF-8」，借用原字节切片（需要保留时才分配）。
+    pub fn string_ref(&mut self, what: &str) -> Result<&'a str> {
         let len = usize::from(self.take(1, what)?[0]);
         let slice = self.take(len, what)?;
-        String::from_utf8(slice.to_vec())
-            .map_err(|_| anyhow::anyhow!("{what} 损坏：不是合法 UTF-8"))
+        std::str::from_utf8(slice).map_err(|_| anyhow::anyhow!("{what} 损坏：不是合法 UTF-8"))
+    }
+
+    /// 「1 字节长度 + UTF-8」。
+    pub fn string(&mut self, what: &str) -> Result<String> {
+        Ok(self.string_ref(what)?.to_owned())
     }
 }
 

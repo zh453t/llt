@@ -18,6 +18,7 @@
 //! 本节点与上一节点在线路表里的里程差」累计（复刻 App 的 `getRoutes()`）。
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use anyhow::{Result, bail};
 
@@ -69,9 +70,9 @@ pub struct RoutePoint {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ViaPoint {
     /// 站名；跨线时带「/」合并了重复出现的同站。
-    pub station: String,
+    pub station: Rc<str>,
     /// 所在线路名（跨线时为 `京哈线/皇姑屯线` 这种写法）。
-    pub line: String,
+    pub line: Rc<str>,
     /// 累计里程。
     pub km: i64,
 }
@@ -81,6 +82,47 @@ pub struct ViaPoint {
 pub struct Routes {
     lines: HashMap<i64, Line>,
     trains: HashMap<String, TrainRoute>,
+    /// 每条线路的「站名 -> 出现过的下标（升序）」，`via` 按它查区间，不用逐点扫线路。
+    positions: HashMap<i64, HashMap<String, Vec<usize>>>,
+    /// 每条线路的共享字符串：线路名 + 与 `items` 同序的站名。
+    names: HashMap<i64, LineNames>,
+}
+
+#[derive(Debug)]
+struct LineNames {
+    line: Rc<str>,
+    stations: Vec<Rc<str>>,
+}
+
+fn intern_name(intern: &mut HashMap<String, Rc<str>>, name: &str) -> Rc<str> {
+    if let Some(cached) = intern.get(name) {
+        return Rc::clone(cached);
+    }
+    let value: Rc<str> = Rc::from(name);
+    intern.insert(name.to_owned(), Rc::clone(&value));
+    value
+}
+
+fn line_names(line: &Line, intern: &mut HashMap<String, Rc<str>>) -> LineNames {
+    LineNames {
+        line: intern_name(intern, &line.name),
+        stations: line
+            .items
+            .iter()
+            .map(|item| intern_name(intern, &item.station))
+            .collect(),
+    }
+}
+
+fn line_positions(line: &Line) -> HashMap<String, Vec<usize>> {
+    let mut positions: HashMap<String, Vec<usize>> = HashMap::new();
+    for (index, item) in line.items.iter().enumerate() {
+        positions
+            .entry(item.station.clone())
+            .or_default()
+            .push(index);
+    }
+    positions
 }
 
 impl Routes {
@@ -90,6 +132,9 @@ impl Routes {
 
         let line_count = reader.count("routes.dat 线路数")?;
         let mut lines = HashMap::with_capacity(line_count);
+        let mut positions = HashMap::with_capacity(line_count);
+        let mut names = HashMap::with_capacity(line_count);
+        let mut intern = HashMap::new();
         for _ in 0..line_count {
             let code = reader.i32("routes.dat 线路编号")?;
             let name = reader.string("routes.dat 线路名")?;
@@ -105,7 +150,10 @@ impl Routes {
             }
             // code 0 是占位模板行（线路名/车站名），App 里也不用它。
             if code != 0 {
-                lines.insert(code, Line { code, name, items });
+                let line = Line { code, name, items };
+                positions.insert(code, line_positions(&line));
+                names.insert(code, line_names(&line, &mut intern));
+                lines.insert(code, line);
             }
         }
 
@@ -130,7 +178,12 @@ impl Routes {
                 },
             );
         }
-        Ok(Self { lines, trains })
+        Ok(Self {
+            lines,
+            trains,
+            positions,
+            names,
+        })
     }
 
     /// 线路数（`code = 0` 的占位行不算）。
@@ -159,7 +212,7 @@ impl Routes {
             return Vec::new();
         };
 
-        let mut raw: Vec<ViaPoint> = Vec::new();
+        let mut out: Vec<ViaPoint> = Vec::with_capacity(route.points.len() + 4);
         let mut carry = 0;
         for (index, point) in route.points.iter().enumerate() {
             let next = match route.points.get(index + 1) {
@@ -169,68 +222,63 @@ impl Routes {
             let Some(line) = self.lines.get(&point.line_code) else {
                 continue;
             };
+            let Some(names) = self.names.get(&point.line_code) else {
+                continue;
+            };
             // 复刻 App 的查找方式：两站都找到之前持续覆盖下标，因此取到的是
             // 「最后一次出现」，同一线路绕行时结果才与 App 一致。
-            let mut start = None;
-            let mut end = None;
-            for (index, item) in line.items.iter().enumerate() {
-                if item.station == point.station {
-                    start = Some(index);
-                }
-                if item.station == next {
-                    end = Some(index);
-                }
-                if start.is_some() && end.is_some() {
-                    break;
-                }
-            }
+            // 两站第一次都出现时停在哪一站，就把各自在这一站之前最后一次出现的下标取出来。
+            let Some(positions) = self.positions.get(&point.line_code) else {
+                continue;
+            };
+            let (Some(starts), Some(ends)) = (positions.get(&point.station), positions.get(next))
+            else {
+                continue;
+            };
+            let limit = starts[0].max(ends[0]);
+            let start = starts.iter().rev().find(|&&index| index <= limit).copied();
+            let end = ends.iter().rev().find(|&&index| index <= limit).copied();
             let (Some(start), Some(end)) = (start, end) else {
                 continue;
             };
 
-            let span = if start <= end {
-                &line.items[start..=end]
-            } else {
-                &line.items[end..=start]
-            };
-            let forward: Vec<&LineItem> = if start <= end {
-                span.iter().collect()
-            } else {
-                span.iter().rev().collect()
-            };
-
+            // 直接沿区间方向展开并合并相邻同名站，不先攒一份 raw 再做第二遍。
+            let step: isize = if start <= end { 1 } else { -1 };
+            let count = (start as isize - end as isize).unsigned_abs() + 1;
             let mut previous_raw = 0;
-            for (position, item) in forward.iter().enumerate() {
+            for position in 0..count {
+                let index = (start as isize + step * position as isize) as usize;
+                let item_km = line.items[index].km;
                 let km = if position == 0 {
                     carry
                 } else {
-                    let last = raw.last().map(|point| point.km).unwrap_or(carry);
-                    last + (item.km - previous_raw).abs()
+                    carry + (item_km - previous_raw).abs()
                 };
-                previous_raw = item.km;
-                raw.push(ViaPoint {
-                    station: item.station.clone(),
-                    line: line.name.clone(),
-                    km,
-                });
+                previous_raw = item_km;
                 carry = km;
-            }
-        }
-
-        // 相邻重复站合并，线路名拼成 "A/B"。
-        let mut out: Vec<ViaPoint> = Vec::with_capacity(raw.len());
-        let mut last = String::new();
-        for point in raw {
-            if point.station == last {
+                let station = &names.stations[index];
                 if let Some(previous) = out.last_mut()
-                    && !previous.line.split('/').any(|name| name == point.line)
+                    && previous.station.as_ref() == station.as_ref()
                 {
-                    previous.line.push('/');
-                    previous.line.push_str(&point.line);
+                    if !previous
+                        .line
+                        .split('/')
+                        .any(|name| name == names.line.as_ref())
+                    {
+                        let mut merged =
+                            String::with_capacity(previous.line.len() + 1 + names.line.len());
+                        merged.push_str(&previous.line);
+                        merged.push('/');
+                        merged.push_str(&names.line);
+                        previous.line = Rc::from(merged);
+                    }
+                } else {
+                    out.push(ViaPoint {
+                        station: Rc::clone(station),
+                        line: Rc::clone(&names.line),
+                        km,
+                    });
                 }
-            } else {
-                last = point.station.clone();
-                out.push(point);
             }
         }
         out
@@ -241,9 +289,20 @@ impl Routes {
 impl Routes {
     /// 测试用：只用给定线路构造，不含车次经由。
     pub fn from_lines(lines: Vec<Line>) -> Self {
+        let positions = lines
+            .iter()
+            .map(|line| (line.code, line_positions(line)))
+            .collect();
+        let mut intern = HashMap::new();
+        let names = lines
+            .iter()
+            .map(|line| (line.code, line_names(line, &mut intern)))
+            .collect();
         Self {
             lines: lines.into_iter().map(|line| (line.code, line)).collect(),
             trains: HashMap::new(),
+            positions,
+            names,
         }
     }
 }
@@ -315,24 +374,24 @@ mod tests {
         assert_eq!(
             g1.first().unwrap(),
             &ViaPoint {
-                station: "北京南".to_owned(),
-                line: "京沪高速线".to_owned(),
+                station: "北京南".into(),
+                line: "京沪高速线".into(),
                 km: 0
             }
         );
         assert_eq!(
             g1.get(1).unwrap(),
             &ViaPoint {
-                station: "廊坊".to_owned(),
-                line: "京沪高速线".to_owned(),
+                station: "廊坊".into(),
+                line: "京沪高速线".into(),
                 km: 60
             }
         );
         assert_eq!(
             g1.last().unwrap(),
             &ViaPoint {
-                station: "上海虹桥".to_owned(),
-                line: "京沪高速线".to_owned(),
+                station: "上海虹桥".into(),
+                line: "京沪高速线".into(),
                 km: 1318
             }
         );
@@ -340,16 +399,16 @@ mod tests {
         // K54：跨多条线，线路名用 '/' 合并。
         let k54 = routes.via("1200000K540D");
         assert_eq!(k54.len(), 67);
-        assert_eq!(k54[1].station, "大成");
-        assert_eq!(k54[1].line, "京哈线/皇姑屯线");
+        assert_eq!(k54[1].station.as_ref(), "大成");
+        assert_eq!(k54[1].line.as_ref(), "京哈线/皇姑屯线");
         assert_eq!(k54[1].km, 8);
-        assert_eq!(k54[2].line, "皇姑屯线/沈山线");
+        assert_eq!(k54[2].line.as_ref(), "皇姑屯线/沈山线");
         assert_eq!(k54.last().unwrap().km, 728);
 
         // 1461：全程京沪线，1463 km。
         let slow = routes.via("240000146100");
         assert_eq!(slow.len(), 61);
-        assert_eq!(slow.last().unwrap().station, "上海");
+        assert_eq!(slow.last().unwrap().station.as_ref(), "上海");
         assert_eq!(slow.last().unwrap().km, 1463);
     }
 

@@ -91,17 +91,12 @@ impl Extras {
 
         // 经由：routes.dat + sp.dat（内部编号）缺一不可。
         let (routes, vias) = load_routes(shards, &mut notes);
-        // extra.dat 只读一次：S1 企业表给交路，S4 调向站给停站。
         let (extra, companies) = extra::load(shards, &mut notes);
-        // 交路：jlb.dat，企业名来自 extra.dat 首段（缺失时显示 ?id）。
         let (duties, duty_trains) = load_duties(shards, train_codes, &companies, &mut notes);
-        // 同城车站：sn.dat，越界的组会被丢弃并提示。
         let same_city = load_same_city(shards, stations.len(), &mut notes);
         // 开行周期：t.rule，缺了只是没有日历，不影响时刻表。
         let rules = load_rules(shards, &mut notes);
-        // 站台：plat.dat，缺了只是详情页少一列。
         let platforms = load_platforms(shards, &mut notes);
-        // 车次变化：xw.dat，缺了每站显示车次名的第一段。
         let changes = load_changes(shards, &mut notes);
         // 票价：p* / pk* / rwp / dwp，缺了只是没有特殊站对票价（普通票价表仍然可用）。
         let prices = price::load(shards, &mut notes);
@@ -138,9 +133,22 @@ impl Extras {
             {
                 train.seat_mask = mask;
             }
+            // 同一车次的三张附加表只查一次，逐站不再重复查 HashMap。
+            let segments = self
+                .changes
+                .as_ref()
+                .map_or(&[][..], |changes| changes.segments(train.index));
+            let first = crate::xw::first_part(&train.code);
+            let has_slash = train.code.contains('/');
+            let turns = self
+                .extra
+                .as_ref()
+                .and_then(|extra| extra.turns.get(&train.index));
             for stop in &mut train.stops {
-                if let Some(changes) = &self.changes {
-                    stop.display_train = changes.shown(train.index, &train.code, stop.km);
+                if has_slash {
+                    let shown = crate::xw::shown_with(segments, &train.code, stop.km);
+                    // 与第一段相同就不必存一份：读取端会回落到 `/` 前第一段。
+                    stop.display_train = (shown != first).then(|| shown.to_owned());
                 }
                 if let Some(platforms) = &self.platforms {
                     stop.platform = platforms
@@ -148,9 +156,7 @@ impl Extras {
                         .unwrap_or_default()
                         .to_owned();
                 }
-                if let Some(extra) = &self.extra {
-                    stop.is_turn = extra.is_turn(train.index, stop.station_index);
-                }
+                stop.is_turn = turns.is_some_and(|stations| stations.contains(&stop.station_index));
             }
         }
     }
@@ -224,9 +230,20 @@ impl Extras {
         };
         // 只要出现在任何组里（作为 gid 或成员）就算被覆盖；
         // 只挂在城市名节点下的车站（如成都东）也算，所以不能用「同城站数 > 1」过滤。
-        (0..self.station_names.len())
-            .filter(|&index| !sn.groups_with(index as i64).is_empty())
-            .count()
+        let mut covered = vec![false; self.station_names.len()];
+        for group in &sn.groups {
+            if !group.is_city_node()
+                && let Some(slot) = covered.get_mut(group.id as usize)
+            {
+                *slot = true;
+            }
+            for &member in &group.members {
+                if let Some(slot) = covered.get_mut(member as usize) {
+                    *slot = true;
+                }
+            }
+        }
+        covered.iter().filter(|&&flag| flag).count()
     }
 
     /// 经由点对应的车站下标；`None` 表示它不是 `s.i` 里的车站
@@ -245,7 +262,7 @@ impl Extras {
         self.vias
             .iter()
             .flat_map(|via| &via.points)
-            .filter(|point| self.station_of(&point.station).is_some())
+            .filter(|point| self.station_of(point.station.as_ref()).is_some())
             .count()
     }
 

@@ -113,6 +113,7 @@ impl SameCity {
     }
 
     /// 包含某站的全部组（可能有镜像组）。
+    #[cfg(test)]
     pub fn groups_with(&self, station_index: i64) -> Vec<&Group> {
         self.groups
             .iter()

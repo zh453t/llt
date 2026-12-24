@@ -95,23 +95,36 @@ impl Changes {
             .count()
     }
 
-    /// 该里程处应显示的车次号。`code` 是 `t.i` 里的完整车次名（可能带 `/`）。
-    pub fn shown(&self, train_index: u32, code: &str, km: u32) -> String {
-        let parts: Vec<&str> = code.split('/').collect();
-        if parts.len() == 1 {
-            return parts[0].to_owned();
-        }
-        let mut index = 0usize;
-        if let Some(segments) = self.records.get(&train_index) {
-            for segment in segments {
-                if segment.km > km {
-                    break;
-                }
-                index = usize::from(segment.name);
-            }
-        }
-        parts.get(index).copied().unwrap_or(parts[0]).to_owned()
+    /// 该车次的分段表；没有记录时返回空切片。
+    ///
+    /// 批量标注停站时先取一次，再对每个停站调 [`shown_with`]，不用每站查一次表。
+    pub fn segments(&self, train_index: u32) -> &[Segment] {
+        self.records.get(&train_index).map_or(&[], Vec::as_slice)
     }
+
+    /// 该里程处应显示的车次号。`code` 是 `t.i` 里的完整车次名（可能带 `/`）。
+    ///
+    /// 返回值借用 `code` 里的片段，不做字符串分配。
+    #[cfg(test)]
+    pub fn shown<'a>(&self, train_index: u32, code: &'a str, km: u32) -> &'a str {
+        shown_with(self.segments(train_index), code, km)
+    }
+}
+
+/// 按分段表选显示车次；没有分段记录时就是 `/` 前的第一段。
+pub fn shown_with<'a>(segments: &[Segment], code: &'a str, km: u32) -> &'a str {
+    let first = first_part(code);
+    if !code.contains('/') {
+        return first;
+    }
+    let mut index = 0usize;
+    for segment in segments {
+        if segment.km > km {
+            break;
+        }
+        index = usize::from(segment.name);
+    }
+    code.split('/').nth(index).unwrap_or(first)
 }
 
 /// 没有 `xw.dat` 时的近似：始终显示 `/` 前的第一段（App 在没有分段时也是这样）。

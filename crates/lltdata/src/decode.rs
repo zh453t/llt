@@ -16,6 +16,7 @@
 //!   key 2B base255 站号 | count 2B base255 车次数 M | M × 2B base255 车次编号
 //! ```
 
+use std::borrow::Cow;
 use std::fs;
 
 use anyhow::{Context, Result, bail};
@@ -53,32 +54,59 @@ pub struct Train {
 }
 
 /// 一条停站记录（时间已按跨天累加）。
+///
+/// 站名、时刻文本、第几天、停留分钟都不存副本：它们都能从车站表或
+/// `arrive_min` / `depart_min` 现算，解码时省下几十万次字符串分配。
 #[derive(Debug)]
 pub struct Stop {
     /// 车站下标（`s.i` 的行号）。
     pub station_index: u32,
-    /// 站名（按 `s.i` 解出）。
-    pub station: String,
-    /// 这一站显示的车次号（`xw.dat` 的车次变化；无分段时是 `t.i` 车次名的第一段）。
-    pub display_train: String,
+    /// 途中改车次号后的显示车次；`None` 表示用 `t.i` 车次名的第一段。
+    pub display_train: Option<String>,
     /// 站台 / 出站口提示（`plat.dat`），没有数据时为空字符串。
     pub platform: String,
     /// 该站是否为这趟车的调向站（`extra.dat` S4）。
     pub is_turn: bool,
     /// 从始发站算起的累计里程。
     pub km: u32,
-    /// 到达时刻（`HH:MM`，始发站等于发车时刻）。
-    pub arrive: String,
-    /// 发车时刻（`HH:MM`）。
-    pub depart: String,
-    /// 停留分钟数。
-    pub dwell: u8,
-    /// 这是始发后的第几天（1 起），夜间车跨天时大于 1。
-    pub day: u32,
     /// 到达时刻换算成「始发当天 0 点起的分钟数」，跨天已累加。
     pub arrive_min: u32,
     /// 发车时刻换算成「始发当天 0 点起的分钟数」。
     pub depart_min: u32,
+}
+
+impl Stop {
+    /// 站名（按 `stations` 取；越界时给出 `?<下标>` 占位）。
+    pub fn station<'a>(&self, stations: &'a [String]) -> Cow<'a, str> {
+        station_name(stations, self.station_index)
+    }
+
+    /// 这一站在整趟车里显示的车次号。
+    pub fn display<'a>(&'a self, train_code: &'a str) -> &'a str {
+        self.display_train
+            .as_deref()
+            .unwrap_or_else(|| xw::first_part(train_code))
+    }
+
+    /// 到达时刻文本 `HH:MM`。
+    pub fn arrive(&self) -> String {
+        hhmm(self.arrive_min)
+    }
+
+    /// 发车时刻文本 `HH:MM`。
+    pub fn depart(&self) -> String {
+        hhmm(self.depart_min)
+    }
+
+    /// 停留分钟数。
+    pub fn dwell(&self) -> u32 {
+        self.depart_min.saturating_sub(self.arrive_min)
+    }
+
+    /// 到达日是始发后的第几天（1 起）。
+    pub fn day(&self) -> u32 {
+        self.arrive_min / 1440 + 1
+    }
 }
 
 /// 解析后的完整数据集。
@@ -112,8 +140,8 @@ pub fn load(shards: &ShardDir) -> Result<Dataset> {
     for shard in 0..20 {
         let name = format!("t{shard}.dat");
         let bytes = shards.read(&name)?;
-        let mut parsed = parse_train_shard(&bytes, &stations, &codes)
-            .with_context(|| format!("解析 {name} 失败"))?;
+        let mut parsed =
+            parse_train_shard(&bytes, &codes).with_context(|| format!("解析 {name} 失败"))?;
         trains.append(&mut parsed);
     }
     trains.sort_by_key(|train| train.index);
@@ -127,11 +155,11 @@ pub fn load(shards: &ShardDir) -> Result<Dataset> {
             continue;
         };
         let bytes = fs::read(&path).with_context(|| format!("无法读取 {}", path.display()))?;
-        for (station, list) in
+        for (station, count) in
             parse_station_shard(&bytes).with_context(|| format!("解析 {name} 失败"))?
         {
             if let Some(slot) = station_train_counts.get_mut(station as usize) {
-                *slot = list.len();
+                *slot = count;
             }
         }
     }
@@ -186,7 +214,7 @@ fn collect_notes(
 }
 
 /// 解析一个车次分片。记录长度不足时保留已解析部分，与 Python 实现一致。
-fn parse_train_shard(bytes: &[u8], stations: &[String], codes: &[String]) -> Result<Vec<Train>> {
+fn parse_train_shard(bytes: &[u8], codes: &[String]) -> Result<Vec<Train>> {
     let mut out = Vec::new();
     let mut offset = 0;
     while offset + 17 <= bytes.len() {
@@ -201,10 +229,8 @@ fn parse_train_shard(bytes: &[u8], stations: &[String], codes: &[String]) -> Res
                 break;
             }
             let record = &bytes[cursor..cursor + 7];
-            let station_index = b255(record, 0);
             raw.push(RawStop {
-                station_index,
-                station: station_name(stations, station_index),
+                station_index: b255(record, 0),
                 hour: record[2],
                 minute: record[3],
                 dwell: record[4],
@@ -217,7 +243,7 @@ fn parse_train_shard(bytes: &[u8], stations: &[String], codes: &[String]) -> Res
             .get(index as usize)
             .cloned()
             .unwrap_or_else(|| format!("?{index}"));
-        let stops = build_stops(raw, xw::first_part(&code));
+        let stops = build_stops(raw);
         out.push(Train {
             index,
             train_no: train_no(&code).to_owned(),
@@ -238,7 +264,6 @@ fn parse_train_shard(bytes: &[u8], stations: &[String], codes: &[String]) -> Res
 
 struct RawStop {
     station_index: u32,
-    station: String,
     hour: u8,
     minute: u8,
     dwell: u8,
@@ -246,38 +271,27 @@ struct RawStop {
 }
 
 /// 把「时:分 + 停留」换算成自首站起的绝对分钟数，并处理跨天。
-///
-/// `display_train` 先按「没有车次变化」写成第一段；有 `xw.dat` 时由
-/// [`crate::extras::Extras::annotate_stops`] 按里程改写。
-fn build_stops(raw: Vec<RawStop>, display_train: &str) -> Vec<Stop> {
+fn build_stops(raw: Vec<RawStop>) -> Vec<Stop> {
     let mut stops = Vec::with_capacity(raw.len());
     let mut previous_departure: Option<u32> = None;
 
     for stop in raw {
         let clock = u32::from(stop.hour) * 60 + u32::from(stop.minute);
-        let (arrive_min, day) = match previous_departure {
-            None => (clock, 1),
+        let arrive_min = match previous_departure {
+            None => clock,
             Some(previous) => {
-                let mut day = 0;
-                while clock + 1440 * day < previous {
-                    day += 1;
-                }
-                (clock + 1440 * day, day + 1)
+                let day = previous.saturating_sub(clock).div_ceil(1440);
+                clock + 1440 * day
             }
         };
         let depart_min = arrive_min + u32::from(stop.dwell);
 
         stops.push(Stop {
             station_index: stop.station_index,
-            station: stop.station,
-            display_train: display_train.to_owned(),
+            display_train: None,
             platform: String::new(),
             is_turn: false,
             km: stop.km,
-            arrive: hhmm(arrive_min),
-            depart: hhmm(depart_min),
-            dwell: stop.dwell,
-            day,
             arrive_min,
             depart_min,
         });
@@ -290,31 +304,31 @@ fn hhmm(minutes: u32) -> String {
     format!("{:02}:{:02}", (minutes / 60) % 24, minutes % 60)
 }
 
-fn station_name(stations: &[String], index: u32) -> String {
-    stations
-        .get(index as usize)
-        .cloned()
-        .unwrap_or_else(|| format!("?{index}"))
+/// `stations[index]`；越界时返回 `?<下标>`。
+pub(crate) fn station_name(stations: &[String], index: u32) -> Cow<'_, str> {
+    match stations.get(index as usize) {
+        Some(name) => Cow::Borrowed(name.as_str()),
+        None => Cow::Owned(format!("?{index}")),
+    }
 }
 
-/// 解析车站分片：站号 -> 车次编号列表。
-fn parse_station_shard(bytes: &[u8]) -> Result<Vec<(u32, Vec<u32>)>> {
+/// 解析车站分片：站号 -> 车次编号数量。
+///
+/// 这里只需要每个站的车次数（写 `stations.csv`），不必把整份编号表建出来。
+fn parse_station_shard(bytes: &[u8]) -> Result<Vec<(u32, usize)>> {
     let mut out = Vec::new();
     let mut offset = 0;
     while offset + 4 <= bytes.len() {
         let station = b255(bytes, offset);
         let count = b255(bytes, offset + 2) as usize;
         offset += 4;
-
-        let mut list = Vec::with_capacity(count.min(1024));
         for i in 0..count {
             if offset + 2 > bytes.len() {
                 bail!("记录被截断：车站 {station} 的第 {} 个车次编号缺失", i + 1);
             }
-            list.push(b255(bytes, offset));
             offset += 2;
         }
-        out.push((station, list));
+        out.push((station, count));
     }
     Ok(out)
 }
@@ -356,10 +370,10 @@ mod tests {
             .iter()
             .find(|train| train.code == "G1" && train.stops.len() > 2)
             .expect("G1");
-        assert_eq!(g1.stops.first().unwrap().station, "北京南");
-        assert_eq!(g1.stops.first().unwrap().depart, "06:30");
-        assert_eq!(g1.stops.last().unwrap().station, "上海虹桥");
-        assert_eq!(g1.stops.last().unwrap().arrive, "11:24");
+        assert_eq!(g1.stops.first().unwrap().station(&data.stations), "北京南");
+        assert_eq!(g1.stops.first().unwrap().depart(), "06:30");
+        assert_eq!(g1.stops.last().unwrap().station(&data.stations), "上海虹桥");
+        assert_eq!(g1.stops.last().unwrap().arrive(), "11:24");
         assert_eq!(g1.stops.last().unwrap().km, 1318);
         assert_eq!(g1.train_no, "1");
 
@@ -370,9 +384,9 @@ mod tests {
             .find(|train| train.code == "1461")
             .expect("1461");
         let last = t1461.stops.last().unwrap();
-        assert_eq!(last.station, "上海");
-        assert_eq!(last.arrive, "06:45");
-        assert_eq!(last.day, 2);
+        assert_eq!(last.station(&data.stations), "上海");
+        assert_eq!(last.arrive(), "06:45");
+        assert_eq!(last.day(), 2);
         assert_eq!(last.km, 1463);
     }
 
@@ -389,14 +403,14 @@ mod tests {
 
         let stations = vec!["甲".to_string(), "乙".to_string(), "丙".to_string()];
         let codes = vec!["G1".to_string()];
-        let trains = parse_train_shard(&bytes, &stations, &codes).unwrap();
+        let trains = parse_train_shard(&bytes, &codes).unwrap();
         assert_eq!(trains.len(), 1);
         assert_eq!(trains[0].index, 0);
         assert_eq!(trains[0].code, "G1");
         assert_eq!(trains[0].stops.len(), 1);
-        assert_eq!(trains[0].stops[0].station, "乙");
-        assert_eq!(trains[0].stops[0].arrive, "07:30");
-        assert_eq!(trains[0].stops[0].depart, "07:33");
+        assert_eq!(trains[0].stops[0].station(&stations), "乙");
+        assert_eq!(trains[0].stops[0].arrive(), "07:30");
+        assert_eq!(trains[0].stops[0].depart(), "07:33");
     }
 
     #[test]
@@ -404,7 +418,6 @@ mod tests {
         let raw = vec![
             RawStop {
                 station_index: 0,
-                station: "甲".into(),
                 hour: 23,
                 minute: 50,
                 dwell: 5,
@@ -412,7 +425,6 @@ mod tests {
             },
             RawStop {
                 station_index: 1,
-                station: "乙".into(),
                 hour: 0,
                 minute: 20,
                 dwell: 0,
@@ -420,20 +432,19 @@ mod tests {
             },
             RawStop {
                 station_index: 2,
-                station: "丙".into(),
                 hour: 1,
                 minute: 0,
                 dwell: 0,
                 km: 150,
             },
         ];
-        let stops = build_stops(raw, "G1");
-        assert_eq!(stops[0].day, 1);
+        let stops = build_stops(raw);
+        assert_eq!(stops[0].day(), 1);
         assert_eq!(stops[0].depart_min, 23 * 60 + 55);
-        assert_eq!(stops[1].day, 2);
-        assert_eq!(stops[1].arrive, "00:20");
+        assert_eq!(stops[1].day(), 2);
+        assert_eq!(stops[1].arrive(), "00:20");
         assert_eq!(stops[1].arrive_min, 1440 + 20);
-        assert_eq!(stops[2].day, 2);
+        assert_eq!(stops[2].day(), 2);
         assert_eq!(stops[2].arrive_min, 1440 + 60);
     }
 
