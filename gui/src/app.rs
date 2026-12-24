@@ -5395,6 +5395,7 @@ impl LltApp {
                 data.remove::<Vec<f32>>(egui::Id::unique((salt, "widths")));
                 data.remove::<Vec<&'static str>>(egui::Id::unique((salt, "widths_keys")));
                 data.remove::<i32>(egui::Id::unique((salt, "widths_seeded")));
+                data.remove::<u8>(egui::Id::unique((salt, "widths_seed_grace")));
                 data.remove::<i32>(egui::Id::unique(("table_viewport", salt)));
                 data.remove::<f32>(egui::Id::unique(("table_width", salt)));
                 data.remove_temp::<Vec<String>>(egui::Id::unique((salt, "column_order")));
@@ -9760,6 +9761,13 @@ impl WidthTable {
     }
 }
 
+/// 启动时窗口还在收敛（`fit_window` 异步改尺寸）最多允许几帧不匹配。
+///
+/// 配置里的 `viewport` 是上一次**最终**窗口宽度量的，而启动首帧可能还是建议尺寸；
+/// 先按保存宽度画，等窗口收敛到保存宽度；宽限用完仍对不上（用户真的换了窗口尺寸）
+/// 才按新宽度重排。
+const SEED_SETTLE_DRAWS: u8 = 6;
+
 /// 把配置里记住的列宽塞回界面状态，并记下「是按哪套布局量的」。
 fn seed_column_widths(ctx: &egui::Context, widths: &config::ColumnWidths) {
     for table in WidthTable::ALL {
@@ -9775,6 +9783,10 @@ fn seed_column_widths(ctx: &egui::Context, widths: &config::ColumnWidths) {
         ctx.data_mut(|data| {
             data.insert_temp(egui::Id::unique((salt, "widths")), values);
             data.insert_temp(egui::Id::unique((salt, "widths_seeded")), viewport);
+            data.insert_temp(
+                egui::Id::unique((salt, "widths_seed_grace")),
+                SEED_SETTLE_DRAWS,
+            );
         });
     }
 }
@@ -9796,23 +9808,58 @@ fn table_widths<C: Copy>(
     let id = egui::Id::unique((salt, "widths"));
     let keys_id = egui::Id::unique((salt, "widths_keys"));
     let seeded_id = egui::Id::unique((salt, "widths_seeded"));
+    let grace_id = egui::Id::unique((salt, "widths_seed_grace"));
     let keys: Vec<&'static str> = specs.iter().map(|spec| key(spec.column)).collect();
     let previous: Option<Vec<&'static str>> = ui.data(|data| data.get_temp(keys_id));
     ui.data_mut(|data| data.insert_temp(keys_id, keys.clone()));
-    // 启动时从配置恢复的那一份：只有「按同一套布局量的」才认，认完就清掉标记，
-    // 之后窗口尺寸再变照旧重新自适应。
-    let seeded = ui.data(|data| {
-        data.get_temp::<i32>(seeded_id)
-            .is_some_and(|saved| (saved - viewport).abs() <= VIEWPORT_SLACK)
-            && data
-                .get_temp::<Vec<f32>>(id)
-                .is_some_and(|widths| widths.len() == specs.len())
+    // 启动时从配置恢复的那一份：窗口尺寸对得上就认领；首帧窗口还没来得及被
+    // `fit_window` 收敛时，宽限几个绘制帧先照保存宽度画，别把用户拖好的宽度洗掉。
+    let (saved_viewport, widths_ok) = ui.data(|data| {
+        (
+            data.get_temp::<i32>(seeded_id),
+            data.get_temp::<Vec<f32>>(id)
+                .is_some_and(|widths| widths.len() == specs.len()),
+        )
     });
-    ui.data_mut(|data| data.remove::<i32>(seeded_id));
+    let mut seeded = false;
+    let mut drop_seed = true;
+    if let Some(saved_viewport) = saved_viewport {
+        if (saved_viewport - viewport).abs() <= VIEWPORT_SLACK {
+            seeded = widths_ok;
+        } else {
+            let grace = ui
+                .data(|data| data.get_temp::<u8>(grace_id))
+                .unwrap_or(SEED_SETTLE_DRAWS);
+            if grace > 0 {
+                // 窗口还在收敛：当前临时宽度可能连自动列集合都与保存时不同
+                // （阀值边缘多/少一列），这一帧用 computed 画，但保存的宽度先留着，
+                // 等窗口收敛到保存宽度再认领。
+                seeded = widths_ok;
+                drop_seed = false;
+                ui.data_mut(|data| data.insert_temp(grace_id, grace - 1));
+            }
+        }
+    }
+    if drop_seed {
+        ui.data_mut(|data| {
+            data.remove::<i32>(seeded_id);
+            data.remove::<u8>(grace_id);
+            if saved_viewport.is_some() && !seeded {
+                // 真的换了窗口尺寸（或列数已变）：旧布局量出来的宽度作废重算。
+                data.remove::<Vec<f32>>(id);
+            }
+        });
+    }
+    let keep_saved_widths = !drop_seed;
     let changed = column_layout_changed(ui, salt, viewport);
     let stored: Option<Vec<f32>> = ui.data(|data| data.get_temp(id));
     let stored = stored.filter(|widths| widths.len() == specs.len());
     let stored = stored.and_then(|widths| {
+        // 启动时从配置恢复的那份已经按保存时的列集合/顺序量好，不再拿首帧临时的
+        // 不同列集合去重排它。
+        if seeded {
+            return Some(widths);
+        }
         // 列序变了但列还是那几列（表头拖动、设置页拖清单）：宽度跟着自己那一列走，
         // 不能整份丢掉——用户刚调好的宽度不能因为换个位置就回到默认。
         // 真换了列（取消一个又勾上一个）就对不上号了，交给下面重算。
@@ -9837,7 +9884,11 @@ fn table_widths<C: Copy>(
     match stored {
         Some(widths) if !changed || seeded => widths,
         _ => {
-            ui.data_mut(|data| data.insert_temp(id, computed.clone()));
+            // 宽限期内当前临时列集合与保存宽度对不上：只这一帧用 computed，
+            // 不要盖掉留着等窗口收敛的保存宽度。
+            if !keep_saved_widths {
+                ui.data_mut(|data| data.insert_temp(id, computed.clone()));
+            }
             computed
         }
     }
@@ -11900,6 +11951,113 @@ mod tests {
             seat_mask: 0xFFFF,
             state: lltdb::date::RunState::Running,
         }
+    }
+
+    /// 启动首帧窗口还没被 `fit_window` 收敛到上次的宽度，也不能把保存的列宽洗掉；
+    /// 就算首帧自动列集合多一列（宽度跨阀值），收敛后仍按保存宽度画。
+    #[test]
+    fn seeded_column_widths_survive_startup_fit_resize() {
+        let ctx = egui::Context::default();
+        let saved_specs: Vec<_> = [
+            columns::OdColumn::Code,
+            columns::OdColumn::From,
+            columns::OdColumn::Depart,
+        ]
+        .iter()
+        .map(|column| column.spec())
+        .collect();
+        // 首帧临时宽度比保存时宽，自动多选了一列（区段）。
+        let wider_specs: Vec<_> = [
+            columns::OdColumn::Code,
+            columns::OdColumn::From,
+            columns::OdColumn::Depart,
+            columns::OdColumn::Segment,
+        ]
+        .iter()
+        .map(|column| column.spec())
+        .collect();
+        let saved = vec![200.0, 150.0, 68.0];
+        let mut widths = config::ColumnWidths::default();
+        widths.od = Some(config::ColumnWidth {
+            viewport: 2120,
+            widths: saved.iter().map(|width| *width as u16).collect(),
+        });
+        seed_column_widths(&ctx, &widths);
+
+        let draw =
+            |ctx: &egui::Context, specs: &[columns::Spec<columns::OdColumn>], viewport: i32| {
+                let mut got = Vec::new();
+                let computed = vec![84.0; specs.len()];
+                let mut output = ctx.run_ui(Default::default(), |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        got = table_widths(
+                            ui,
+                            "od_results",
+                            specs,
+                            computed.clone(),
+                            columns::OdColumn::key,
+                            viewport,
+                        );
+                    });
+                });
+                output.textures_delta.clear();
+                got
+            };
+        assert_eq!(
+            draw(&ctx, &wider_specs, 2360),
+            vec![84.0; 4],
+            "首帧列集合对不上时先用临时自适应宽度"
+        );
+        assert_eq!(
+            draw(&ctx, &saved_specs, 2120),
+            saved,
+            "窗口收敛到保存宽度后要用保存列宽"
+        );
+        assert_eq!(
+            draw(&ctx, &saved_specs, 2120),
+            saved,
+            "收敛后继续保留，不因标记被清而重置"
+        );
+    }
+
+    /// 窗口尺寸真的变了（不是启动首帧的暂时尺寸），宽限用完还是按新宽度重排。
+    #[test]
+    fn seeded_column_widths_reset_when_window_really_changed() {
+        let ctx = egui::Context::default();
+        let specs: Vec<_> = [
+            columns::OdColumn::Code,
+            columns::OdColumn::From,
+            columns::OdColumn::Depart,
+        ]
+        .iter()
+        .map(|column| column.spec())
+        .collect();
+        let computed = vec![84.0, 84.0, 68.0];
+        let saved = [200.0, 150.0, 68.0];
+        let mut widths = config::ColumnWidths::default();
+        widths.od = Some(config::ColumnWidth {
+            viewport: 2120,
+            widths: saved.iter().map(|width| *width as u16).collect(),
+        });
+        seed_column_widths(&ctx, &widths);
+
+        let mut got = Vec::new();
+        for _ in 0..=usize::from(SEED_SETTLE_DRAWS) {
+            let mut output = ctx.run_ui(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    got = table_widths(
+                        ui,
+                        "od_results",
+                        &specs,
+                        computed.clone(),
+                        columns::OdColumn::key,
+                        2600,
+                    );
+                });
+            });
+            output.textures_delta.clear();
+        }
+        assert_eq!(got, computed, "最终宽度对不上保存宽度时，宽限完要重算列宽");
     }
 
     /// 详情栏打开时，窗口够宽就保留左栏，不再把所有控件一下挤到结果表上方；
