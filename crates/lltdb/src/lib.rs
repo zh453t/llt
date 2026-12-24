@@ -314,6 +314,8 @@ pub struct Db {
     ride_graph: OnceLock<transfer::RideGraph>,
     /// 经由表的站名 / 线路名 / 非车站点名缓存（第一次 `via_points` 时装入）。
     route_names: OnceLock<extras::RouteNames>,
+    /// 普通票价表（113 档，第一次 `fare` 时装入，之后复用）。
+    price_rates: OnceLock<Vec<[i64; 20]>>,
 }
 
 impl Db {
@@ -357,6 +359,7 @@ impl Db {
             rules: OnceLock::new(),
             ride_graph: OnceLock::new(),
             route_names: OnceLock::new(),
+            price_rates: OnceLock::new(),
         })
     }
 

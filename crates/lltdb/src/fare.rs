@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 
 use rusqlite::{OptionalExtension, params};
 
-use crate::Db;
+use crate::{Db, int};
 
 /// 一趟车某两个站之间的票价查询。
 #[derive(Clone, Copy, Debug)]
@@ -138,24 +138,17 @@ impl Db {
     /// 票价表（`pk*` 覆盖 + 普通票价表公式）。返回 `None` 表示算不出来：库里缺车型
     /// id，或者这两站不在这趟车的停站里。
     pub fn fare(&self, query: FareQuery) -> rusqlite::Result<Option<Fare>> {
-        let (Some(from), Some(to)) = (
-            self.station_pos(query.train_index, query.from_station)?,
-            self.station_pos(query.train_index, query.to_station)?,
-        ) else {
+        let Some(positions) = self.stop_positions(query)? else {
             return Ok(None);
         };
-        let km = (to.1 - from.1).abs();
+        let km = (positions.to.1 - positions.from.1).abs();
 
         if self.has_public_fares {
-            let stops: i64 = self.conn.query_row(
-                "SELECT count(*) FROM stops WHERE train_index = ?1",
-                [query.train_index],
-                |row| row.get(0),
-            )?;
-            let (i, j) = if from.0 <= to.0 {
-                (from.0 - 1, to.0 - 1)
+            let stops = positions.count;
+            let (i, j) = if positions.from.0 <= positions.to.0 {
+                (positions.from.0 - 1, positions.to.0 - 1)
             } else {
-                (to.0 - 1, from.0 - 1)
+                (positions.to.0 - 1, positions.from.0 - 1)
             };
             if stops > 0 && (0..stops).contains(&i) && (i < j) && j < stops {
                 let segment = (i * (2 * stops - i - 1) / 2 + (j - i - 1)) as usize;
@@ -247,8 +240,8 @@ impl Db {
             }));
         }
 
-        let rates = self.price_rates()?;
-        let Some(rate) = normal_rate(&rates, km) else {
+        let rates = self.rates()?;
+        let Some(rate) = normal_rate(rates, km) else {
             return Ok(None);
         };
         let (hard, soft, hard_sleepers, soft_sleepers) = normal_prices(rate.row, type_id, km);
@@ -266,21 +259,38 @@ impl Db {
         }))
     }
 
-    /// 该车次在某个站的 `(seq, km)`；不在停站里时 `None`。
-    fn station_pos(&self, train_index: i64, station: i64) -> rusqlite::Result<Option<(i64, i64)>> {
-        self.conn
-            .query_row(
-                "SELECT seq, km FROM stops WHERE train_index = ?1 AND station_index = ?2
-                 ORDER BY seq LIMIT 1",
-                params![train_index, station],
-                |row| {
-                    let seq: i64 = row.get(0)?;
-                    let km: Option<i64> = row.get(1)?;
-                    Ok(km.map(|km| (seq, km)))
-                },
-            )
-            .optional()
-            .map(Option::flatten)
+    /// 一趟车里上 / 下车站的 `(seq, km)` 与总停站数；任一向量不全时返回 `None`。
+    ///
+    /// 一次按主键顺序扫完这趟车的停站，比分别查两次站序再数一次停站少两次回表。
+    fn stop_positions(&self, query: FareQuery) -> rusqlite::Result<Option<StopPositions>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT station_index, seq, km FROM stops WHERE train_index = ?1 ORDER BY seq",
+        )?;
+        let mut rows = stmt.query([query.train_index])?;
+        let mut from = None;
+        let mut to = None;
+        let mut from_seen = false;
+        let mut to_seen = false;
+        let mut count = 0i64;
+        while let Some(row) = rows.next()? {
+            count += 1;
+            let station: i64 = row.get(0)?;
+            let seq = int(row, 1)?;
+            let km: Option<i64> = row.get(2)?;
+            let position = km.map(|km| (seq, km));
+            if station == query.from_station && !from_seen {
+                from_seen = true;
+                from = position;
+            }
+            if station == query.to_station && !to_seen {
+                to_seen = true;
+                to = position;
+            }
+        }
+        let (Some(from), Some(to)) = (from, to) else {
+            return Ok(None);
+        };
+        Ok(Some(StopPositions { from, to, count }))
     }
 
     /// 从 `public_fares` 取某个区间的 7 个槽位（单位「角」；缺失槽位为 `None`）。
@@ -388,21 +398,28 @@ impl Db {
         Ok(items)
     }
 
-    fn price_rates(&self) -> rusqlite::Result<Vec<[i64; 20]>> {
+    /// 普通票价表（第一次用到时从库里读入，之后跟着 [`Db`] 复用）。
+    fn rates(&self) -> rusqlite::Result<&[[i64; 20]]> {
+        if let Some(rates) = self.price_rates.get() {
+            return Ok(rates);
+        }
         let mut stmt = self.conn.prepare_cached(
             "SELECT km_from, km_to, hard, soft, express_add, hw_up, hw_mid, hw_down,
                     sw_up, sw_down, unused, ac_hard, ac_soft, ac_express, ac_hw_up,
                     ac_hw_mid, ac_hw_down, ac_sw_up, ac_sw_down, ac_fee
              FROM price_rates ORDER BY km_from",
         )?;
-        let rows = stmt.query_map([], |row| {
-            let mut values = [0i64; 20];
-            for (index, slot) in values.iter_mut().enumerate() {
-                *slot = row.get::<_, Option<i64>>(index)?.unwrap_or_default();
-            }
-            Ok(values)
-        })?;
-        rows.collect()
+        let rates = stmt
+            .query_map([], |row| {
+                let mut values = [0i64; 20];
+                for (index, slot) in values.iter_mut().enumerate() {
+                    *slot = row.get::<_, Option<i64>>(index)?.unwrap_or_default();
+                }
+                Ok(values)
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let _ = self.price_rates.set(rates);
+        Ok(self.price_rates.get().expect("刚写入的普通票价表"))
     }
 }
 
@@ -449,6 +466,12 @@ fn read_varint(blob: &[u8], cursor: &mut usize) -> Option<u64> {
     }
 }
 
+struct StopPositions {
+    from: (i64, i64),
+    to: (i64, i64),
+    count: i64,
+}
+
 struct RawItem {
     file: String,
     kind: String,
@@ -490,7 +513,11 @@ fn pair_fares(builders: BTreeMap<String, PairBuilder>) -> Vec<PairFare> {
                 .collect(),
         })
         .collect();
-    pairs.sort_by_key(|pair| (pair_rank(&pair.file), pair.file.clone()));
+    pairs.sort_by(|left, right| {
+        pair_rank(&left.file)
+            .cmp(&pair_rank(&right.file))
+            .then_with(|| left.file.cmp(&right.file))
+    });
     pairs
 }
 
@@ -500,12 +527,12 @@ struct Rate {
 }
 
 /// 按里程找档（`PriceQuery.OooO0OO`）：落在区间内就用该档。
+///
+/// 表按 `km_from` 升序且各档不重叠，二分找最后一个起点不超过 `km` 的档。
 fn normal_rate(rates: &[[i64; 20]], km: i64) -> Option<Rate> {
-    let (index, row) = rates
-        .iter()
-        .enumerate()
-        .find(|(_, row)| row[0] <= km && km <= row[1])?;
-    Some(Rate { index, row: *row })
+    let index = rates.partition_point(|row| row[0] <= km).checked_sub(1)?;
+    let row = rates[index];
+    (km <= row[1]).then_some(Rate { index, row })
 }
 
 /// `PriceQuery.get_price_normal`：返回 (硬座, 软座, 硬卧上/中/下, 软卧上/下)，单位角。

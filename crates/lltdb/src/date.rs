@@ -49,10 +49,25 @@ pub fn origin_ymd(date: Date, day: i64) -> i64 {
     if offset == 0 {
         return ymd(date);
     }
-    match date.checked_sub(jiff::Span::new().days(offset)) {
-        Ok(origin) => ymd(origin),
-        Err(_) => ymd(date),
-    }
+    shifted(date, -offset).map(ymd).unwrap_or_else(|| ymd(date))
+}
+
+/// 日期平移 `days` 天（负数往前）；超出 `Date` 能表示的范围时返回 `None`。
+///
+/// 开行判定、中转的日期表都只做整数天加减，这里不再走 `jiff::Span` 的日历算术。
+pub(crate) fn shifted(date: Date, days: i64) -> Option<Date> {
+    let day_number = days_from_civil(
+        i64::from(date.year()),
+        i64::from(date.month()),
+        i64::from(date.day()),
+    ) + days;
+    let (year, month, day) = civil_from_days(day_number);
+    Date::new(
+        i16::try_from(year).ok()?,
+        i8::try_from(month).ok()?,
+        i8::try_from(day).ok()?,
+    )
+    .ok()
 }
 
 /// 某一天对这趟车意味着什么（详情页日历的配色就靠它）。
@@ -123,28 +138,68 @@ pub fn parse_version(text: &str) -> Option<i64> {
         return None;
     }
     let value: i64 = text.parse().ok()?;
-    to_date(value).map(|_| value)
+    days_from_ymd(value).map(|_| value)
 }
 
 /// 两个 `YYYYMMDD` 之间的天数差（`to - from`）。
+///
+/// 逐行判周期时只做整数运算：先算公历日序再相减，不构造 `Date`。
+/// 任一端不是合法日期时返回 0（与旧的 `Date::new` 失败分支一致）。
 fn days_between(from: i64, to: i64) -> i64 {
-    match (to_date(from), to_date(to)) {
-        // 两端都是午夜，直接按天数差算，不牵扯时区。
-        (Some(from), Some(to)) => to.duration_since(from).as_secs() / 86_400,
+    match (days_from_ymd(from), days_from_ymd(to)) {
+        (Some(from), Some(to)) => to - from,
         _ => 0,
     }
 }
 
-fn to_date(value: i64) -> Option<Date> {
-    if value < 10_000_000 {
+/// `YYYYMMDD` -> 从 1970-01-01 起的天数；非法月日返回 `None`。
+fn days_from_ymd(value: i64) -> Option<i64> {
+    if !(10_000_000..=99_999_999).contains(&value) {
         return None;
     }
-    Date::new(
-        (value / 10_000) as i16,
-        ((value / 100) % 100) as i8,
-        (value % 100) as i8,
-    )
-    .ok()
+    let year = value / 10_000;
+    let month = (value / 100) % 100;
+    let day = value % 100;
+    if !(1..=12).contains(&month) || day < 1 || day > days_in_month(year, month) {
+        return None;
+    }
+    Some(days_from_civil(year, month, day))
+}
+
+fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 => 29,
+        2 => 28,
+        _ => 0,
+    }
+}
+
+/// 公历日期 -> 从 1970-01-01 起的天数（Howard Hinnant 的 `days_from_civil`）。
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = year - i64::from(month <= 2);
+    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let year_of_era = year - era * 400;
+    let month_prime = month + if month > 2 { -3 } else { 9 };
+    let day_of_year = (153 * month_prime + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+/// 从 1970-01-01 起的天数 -> `(年, 月, 日)`（`civil_from_days`）。
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let days = days + 719_468;
+    let era = if days >= 0 { days } else { days - 146_096 } / 146_097;
+    let day_of_era = days - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_prime = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
+    let month = month_prime + if month_prime < 10 { 3 } else { -9 };
+    (year + i64::from(month <= 2), month, day)
 }
 
 /// `YYYYMMDD` -> `2026-11-08`；无效时返回空串。
@@ -319,9 +374,34 @@ mod tests {
     }
 
     fn add_days(from: i64, days: i64) -> i64 {
-        let date = to_date(from).unwrap();
+        let date = from_ymd(from).unwrap();
         let shifted = date.checked_add(jiff::Span::new().days(days)).unwrap();
         ymd(shifted)
+    }
+
+    /// 整数公历日序要和 jiff 的日历加减逐日对上（含闰年与跨年）。
+    #[test]
+    fn day_number_math_matches_calendar() {
+        for (from, to, expected) in [
+            (20260228, 20260301, 1),
+            (20240228, 20240301, 2),
+            (20261231, 20270101, 1),
+            (20270228, 20270301, 1),
+            (20260101, 20261231, 364),
+            (20240229, 20250228, 365),
+        ] {
+            assert_eq!(days_between(from, to), expected, "{from} -> {to}");
+        }
+        // 非法日期保持旧口径（0）。
+        assert_eq!(days_between(20261301, 20270101), 0);
+        assert_eq!(days_between(0, 20260101), 0);
+        // `shifted` 与 jiff 的 `checked_add` 一致。
+        let date = Date::new(2026, 3, 1).unwrap();
+        assert_eq!(shifted(date, -1).map(ymd), Some(20260228));
+        for days in [-400, -31, -1, 0, 1, 30, 365, 10_000] {
+            let expected = ymd(date.checked_add(jiff::Span::new().days(days)).unwrap());
+            assert_eq!(shifted(date, days).map(ymd), Some(expected), "days={days}");
+        }
     }
 
     #[test]

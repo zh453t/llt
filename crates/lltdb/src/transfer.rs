@@ -59,7 +59,6 @@
 
 use std::collections::HashMap;
 
-use jiff::Span;
 use jiff::civil::Date;
 use rusqlite::Connection;
 
@@ -322,12 +321,12 @@ impl Db {
             return Ok((Vec::new(), false));
         }
         let graph = self.ride_graph()?;
-        let cross = if query.allow_cross_station {
-            graph.cross_station_groups(&self.conn)?
+        let cross: &[Vec<u32>] = if query.allow_cross_station {
+            &graph.cross
         } else {
-            Vec::new()
+            &[]
         };
-        Ok(search(graph, self.rules(), query, cross))
+        Ok(search(graph, query, cross))
     }
 
     /// 中转换乘用的全库停站图，第一次查询时建好，之后复用。
@@ -357,6 +356,8 @@ pub(crate) struct RideGraph {
     displays: Vec<String>,
     /// 停站最晚落在车次的第几天减一：日期表要往前留这么多天。
     back_days: i64,
+    /// 每个车站可以换乘的同城车站（含自身以外的成员）；建图时从 `same_city_members` 一次读好。
+    cross: Vec<Vec<u32>>,
 }
 
 /// 车站表的一行。
@@ -375,6 +376,7 @@ struct TrainRow {
     date_from: i64,
     date_to: i64,
     rule_index: Option<i64>,
+    rule: TrainRule,
     seat_mask: i64,
 }
 
@@ -407,8 +409,8 @@ struct Board {
 impl RideGraph {
     /// 把主表读进内存。
     fn load(conn: &Connection) -> rusqlite::Result<Self> {
-        let mut stations = Vec::new();
-        let mut by_index = HashMap::new();
+        let mut stations = Vec::with_capacity(4096);
+        let mut by_index = HashMap::with_capacity(4096);
         {
             let mut stmt =
                 conn.prepare("SELECT station_index, station FROM stations ORDER BY station_index")?;
@@ -423,8 +425,25 @@ impl RideGraph {
             }
         }
 
-        let mut trains = Vec::new();
-        let mut train_slot = HashMap::new();
+        let mut rules = HashMap::new();
+        if let Ok(mut stmt) = conn.prepare("SELECT rule_index, period, mask FROM train_rules")
+            && let Ok(rows) = stmt.query_map([], |row| {
+                Ok((
+                    int(row, 0)?,
+                    TrainRule {
+                        period: int(row, 1)?,
+                        mask: int(row, 2)?,
+                    },
+                ))
+            })
+        {
+            for row in rows.flatten() {
+                rules.insert(row.0, row.1);
+            }
+        }
+
+        let mut trains = Vec::with_capacity(16_384);
+        let mut train_slot = HashMap::with_capacity(16_384);
         {
             let mut stmt = conn.prepare(
                 "SELECT train_index, train, type, first_station, last_station,
@@ -434,6 +453,10 @@ impl RideGraph {
             let mut rows = stmt.query([])?;
             while let Some(row) = rows.next()? {
                 train_slot.insert(row.get::<_, i64>(0)?, trains.len() as u32);
+                let rule_index: Option<i64> = row.get(7)?;
+                let rule = rule_index
+                    .and_then(|index| rules.get(&index).copied())
+                    .unwrap_or(TrainRule::always());
                 trains.push(TrainRow {
                     index: row.get(0)?,
                     code: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
@@ -442,7 +465,8 @@ impl RideGraph {
                     last: row.get::<_, Option<String>>(4)?.unwrap_or_default(),
                     date_from: int(row, 5)?,
                     date_to: int(row, 6)?,
-                    rule_index: row.get(7)?,
+                    rule_index,
+                    rule,
                     seat_mask: int(row, 8)?,
                 });
             }
@@ -452,7 +476,7 @@ impl RideGraph {
         // `display_train` 走 `get_ref`：这一列绝大多数是空串，逐行 `String` 分配太浪费。
         let mut displays = Vec::new();
         let mut display_ids: HashMap<String, u32> = HashMap::new();
-        let mut stops: Vec<Vec<Stop>> = vec![Vec::new(); trains.len()];
+        let mut stops: Vec<Vec<Stop>> = (0..trains.len()).map(|_| Vec::with_capacity(8)).collect();
         {
             let mut stmt = conn.prepare(
                 "SELECT train_index, station_index, arrive_min, depart_min, km, display_train
@@ -487,11 +511,25 @@ impl RideGraph {
                 };
                 let display = match row.get_ref(5)? {
                     rusqlite::types::ValueRef::Text(bytes) if !bytes.is_empty() => {
-                        let text = String::from_utf8_lossy(bytes).into_owned();
-                        *display_ids.entry(text.clone()).or_insert_with(|| {
-                            displays.push(text);
-                            displays.len() as u32 - 1
-                        })
+                        // 绝大多数停站的显示车次都是同一个字符串：先借 `&str` 查表，
+                        // 只有新出现的写法才分配一次。
+                        let lookup = match std::str::from_utf8(bytes) {
+                            Ok(text) => display_ids.get(text).copied(),
+                            Err(_) => None,
+                        };
+                        match lookup {
+                            Some(id) => id,
+                            None => {
+                                let text = match std::str::from_utf8(bytes) {
+                                    Ok(text) => text.to_owned(),
+                                    Err(_) => String::from_utf8_lossy(bytes).into_owned(),
+                                };
+                                let id = displays.len() as u32;
+                                display_ids.insert(text.clone(), id);
+                                displays.push(text);
+                                id
+                            }
+                        }
                     }
                     _ => u32::MAX,
                 };
@@ -513,7 +551,8 @@ impl RideGraph {
             .unwrap_or(0)
             .clamp(YMD_BACK_MIN, YMD_BACK_MAX);
 
-        let mut boards: Vec<Vec<Board>> = vec![Vec::new(); stations.len()];
+        let mut boards: Vec<Vec<Board>> =
+            (0..stations.len()).map(|_| Vec::with_capacity(8)).collect();
         for (train, rows) in stops.iter().enumerate() {
             for (stop, row) in rows.iter().enumerate() {
                 let depart = i64::from(row.depart);
@@ -528,6 +567,7 @@ impl RideGraph {
             station.sort_unstable_by_key(|board| (board.clock, board.train));
         }
 
+        let cross = load_cross_groups(conn, &by_index, stations.len());
         Ok(Self {
             stations,
             by_index,
@@ -536,6 +576,7 @@ impl RideGraph {
             boards,
             displays,
             back_days,
+            cross,
         })
     }
 
@@ -564,49 +605,52 @@ impl RideGraph {
                 .unwrap_or_default()
         }
     }
+}
 
-    /// 每个车站可以换乘的同城车站（含自身）；老库没有同城表时全空。
-    fn cross_station_groups(&self, conn: &Connection) -> rusqlite::Result<Vec<Vec<u32>>> {
-        let mut groups: HashMap<i64, Vec<i64>> = HashMap::new();
-        if let Ok(mut stmt) = conn.prepare("SELECT group_id, station_index FROM same_city_members")
-            && let Ok(rows) = stmt.query_map([], |row| Ok((int(row, 0)?, int(row, 1)?)))
-        {
-            for row in rows.flatten() {
-                groups.entry(row.0).or_default().push(row.1);
-            }
+/// 每个车站可以换乘的同城车站（含自身以外的成员）；老库没有同城表时全空。
+fn load_cross_groups(
+    conn: &Connection,
+    by_index: &HashMap<i64, u32>,
+    station_count: usize,
+) -> Vec<Vec<u32>> {
+    let mut groups: HashMap<i64, Vec<i64>> = HashMap::new();
+    if let Ok(mut stmt) = conn.prepare("SELECT group_id, station_index FROM same_city_members")
+        && let Ok(rows) = stmt.query_map([], |row| Ok((int(row, 0)?, int(row, 1)?)))
+    {
+        for row in rows.flatten() {
+            groups.entry(row.0).or_default().push(row.1);
         }
-        let mut union: HashMap<i64, Vec<i64>> = HashMap::new();
-        for members in groups.values() {
-            for &station in members {
-                let entry = union.entry(station).or_default();
-                for &other in members {
-                    if other != station && !entry.contains(&other) {
-                        entry.push(other);
-                    }
+    }
+    let mut union: HashMap<i64, Vec<i64>> = HashMap::new();
+    for members in groups.values() {
+        for &station in members {
+            let entry = union.entry(station).or_default();
+            for &other in members {
+                if other != station && !entry.contains(&other) {
+                    entry.push(other);
                 }
             }
         }
-        if union.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut out: Vec<Vec<u32>> = vec![Vec::new(); self.stations.len()];
-        for (&station_index, members) in &union {
-            let Some(slot) = self.slot(station_index) else {
-                continue;
-            };
-            out[slot as usize] = members
-                .iter()
-                .filter_map(|&index| self.slot(index))
-                .collect();
-        }
-        Ok(out)
     }
+    if union.is_empty() {
+        return vec![Vec::new(); station_count];
+    }
+    let mut out: Vec<Vec<u32>> = vec![Vec::new(); station_count];
+    for (&station_index, members) in &union {
+        let Some(&slot) = by_index.get(&station_index) else {
+            continue;
+        };
+        out[slot as usize] = members
+            .iter()
+            .filter_map(|&index| by_index.get(&index).copied())
+            .collect();
+    }
+    out
 }
 
 /// 查询上下文 + 搜索状态。
 struct Search<'a> {
     graph: &'a RideGraph,
-    rules: &'a HashMap<i64, TrainRule>,
     query: &'a TransferQuery,
     min_wait: i64,
     max_wait: i64,
@@ -620,7 +664,7 @@ struct Search<'a> {
     to_set: Vec<bool>,
     mid: Option<Vec<bool>>,
     /// 换乘可用的同城车站（含自身）；空表示不跨站。
-    cross: Vec<Vec<u32>>,
+    cross: &'a [Vec<u32>],
     /// 日期表：下标 `offset + ymd_base` 对应「查询日 + offset 天」。
     ymd: Vec<i64>,
     ymd_base: i64,
@@ -666,11 +710,10 @@ struct Label {
 /// 转移查询的纯搜索部分（不碰 SQL），测试直接调它。
 fn search(
     graph: &RideGraph,
-    rules: &HashMap<i64, TrainRule>,
     query: &TransferQuery,
-    cross: Vec<Vec<u32>>,
+    cross: &[Vec<u32>],
 ) -> (Vec<TransferPlan>, bool) {
-    let Some(search) = Search::new(graph, rules, query, cross) else {
+    let Some(search) = Search::new(graph, query, cross) else {
         return (Vec::new(), false);
     };
     let mut search = search;
@@ -679,12 +722,7 @@ fn search(
 }
 
 impl<'a> Search<'a> {
-    fn new(
-        graph: &'a RideGraph,
-        rules: &'a HashMap<i64, TrainRule>,
-        query: &'a TransferQuery,
-        cross: Vec<Vec<u32>>,
-    ) -> Option<Self> {
+    fn new(graph: &'a RideGraph, query: &'a TransferQuery, cross: &'a [Vec<u32>]) -> Option<Self> {
         let from_slots: Vec<u32> = query
             .from_indices
             .iter()
@@ -733,7 +771,6 @@ impl<'a> Search<'a> {
 
         Some(Self {
             graph,
-            rules,
             query,
             min_wait,
             max_wait,
@@ -765,14 +802,19 @@ impl<'a> Search<'a> {
                     self.first_leg(slot, &allowed, &mut next);
                 }
             } else {
+                let cross = self.cross;
                 for (station, labels) in frontier.iter().enumerate() {
                     if labels.is_empty() {
                         continue;
                     }
-                    let group = self.station_group(station as u32);
+                    let station = station as u32;
+                    let members: &[u32] = cross.get(station as usize).map_or(&[], Vec::as_slice);
                     for &label in labels {
-                        for &board_slot in &group {
-                            self.expand(label, board_slot, &allowed, &mut next);
+                        self.expand(label, station, &allowed, &mut next);
+                        for &board_slot in members {
+                            if board_slot != station {
+                                self.expand(label, board_slot, &allowed, &mut next);
+                            }
                         }
                     }
                 }
@@ -999,19 +1041,6 @@ impl<'a> Search<'a> {
         }
     }
 
-    /// 换乘时可以上车（含本站）的车站集合。
-    fn station_group(&self, station: u32) -> Vec<u32> {
-        match self.cross.get(station as usize) {
-            Some(members) => {
-                let mut group = Vec::with_capacity(members.len() + 1);
-                group.push(station);
-                group.extend_from_slice(members);
-                group
-            }
-            None => vec![station],
-        }
-    }
-
     /// 首段：只在这一天、这个时刻之后。
     fn first_leg(&mut self, board_slot: u32, allowed: &[bool], next: &mut [Vec<u32>]) {
         let graph = self.graph;
@@ -1183,36 +1212,49 @@ impl<'a> Search<'a> {
         });
         let bucket_of = |id: u32| arena[id as usize].start_abs.div_euclid(LABEL_BUCKET_MIN);
         let bucket = label.start_abs.div_euclid(LABEL_BUCKET_MIN);
-        let same_bucket: Vec<usize> = slots
-            .iter()
-            .enumerate()
-            .filter(|&(_, &id)| bucket_of(id) == bucket)
-            .map(|(position, _)| position)
-            .collect();
-        if same_bucket.len() >= LABELS_PER_BUCKET {
-            let worst = *same_bucket
-                .iter()
-                .max_by_key(|&&position| {
-                    let id = slots[position];
-                    (arena[id as usize].arr_abs, id)
-                })
-                .expect("same_bucket 非空");
-            if arena[slots[worst] as usize].arr_abs <= label.arr_abs {
+        let mut same_bucket = 0usize;
+        let mut worst: Option<(usize, (i64, u32))> = None;
+        for (position, &id) in slots.iter().enumerate() {
+            if bucket_of(id) != bucket {
+                continue;
+            }
+            same_bucket += 1;
+            let key = (arena[id as usize].arr_abs, id);
+            if worst.is_none_or(|(_, worst_key)| key > worst_key) {
+                worst = Some((position, key));
+            }
+        }
+        if same_bucket >= LABELS_PER_BUCKET {
+            let Some((position, _)) = worst else {
+                unreachable!("same_bucket 计数非零时必有最差标签");
+            };
+            if arena[slots[position] as usize].arr_abs <= label.arr_abs {
                 return;
             }
-            slots.remove(worst);
+            slots.remove(position);
         }
         if slots.len() >= LABELS_PER_STATION_MAX {
             // 总上限到了：从最挤的档里删掉到得最晚的那条，让各时段都留着种子。
-            let mut counts: HashMap<i64, usize> = HashMap::new();
+            // 单站最多留几十条，固定小数组计数，省得每次溢出都建一个 HashMap。
+            let mut buckets = [(0i64, 0usize); LABELS_PER_STATION_MAX + 1];
+            let mut used = 0usize;
             for &id in slots.iter() {
-                *counts.entry(bucket_of(id)).or_default() += 1;
+                let candidate = bucket_of(id);
+                if let Some(entry) = buckets[..used]
+                    .iter_mut()
+                    .find(|entry| entry.0 == candidate)
+                {
+                    entry.1 += 1;
+                } else {
+                    buckets[used] = (candidate, 1);
+                    used += 1;
+                }
             }
-            let crowded = counts
-                .into_iter()
-                .max_by_key(|&(bucket, count)| (count, std::cmp::Reverse(bucket)))
-                .map(|(bucket, _)| bucket)
-                .unwrap_or(bucket);
+            let crowded = *buckets[..used]
+                .iter()
+                .max_by_key(|&&(bucket, count)| (count, std::cmp::Reverse(bucket)))
+                .map(|entry| &entry.0)
+                .unwrap_or(&bucket);
             if let Some(victim) = slots
                 .iter()
                 .enumerate()
@@ -1270,17 +1312,12 @@ impl<'a> Search<'a> {
 
     /// 这趟车在 `origin` 那天开不开行（口径统一走 [`date::run_state`]）。
     fn running(&self, train: &TrainRow, origin: i64) -> bool {
-        let rule = self
-            .rules
-            .get(&train.rule_index.unwrap_or(i64::MIN))
-            .copied()
-            .unwrap_or(TrainRule::always());
         date::run_state(
             train.date_from,
             train.date_to,
             origin,
-            rule.period,
-            rule.mask,
+            train.rule.period,
+            train.rule.mask,
         ) == date::RunState::Running
     }
 
@@ -1295,11 +1332,7 @@ impl<'a> Search<'a> {
 
     /// 相对查询日 `abs` 分钟对应的日历日期。
     fn date_of(&self, abs: i64) -> Date {
-        let days = abs.div_euclid(DAY);
-        self.query
-            .date
-            .checked_add(Span::new().days(days))
-            .unwrap_or(self.query.date)
+        date::shifted(self.query.date, abs.div_euclid(DAY)).unwrap_or(self.query.date)
     }
 
     /// 一条结果标签的完整链条，首段在前。
@@ -1439,11 +1472,11 @@ fn clock_text(minutes: i64) -> String {
     format!("{:02}:{:02}", clock / 60, clock % 60)
 }
 
-/// 日期前后平移几天（非法日期保持原样）。
+/// 日期前后平移几天（超出范围时保持原样）。
 fn shift(date: Date, days: i64) -> i64 {
-    date.checked_add(Span::new().days(days))
+    date::shifted(date, days)
         .map(date::ymd)
-        .unwrap_or_else(|_| date::ymd(date))
+        .unwrap_or_else(|| date::ymd(date))
 }
 
 fn int(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<i64> {
@@ -1477,7 +1510,6 @@ mod tests {
 
     struct Fixture {
         graph: RideGraph,
-        rules: HashMap<i64, TrainRule>,
     }
 
     impl Fixture {
@@ -1498,7 +1530,7 @@ mod tests {
             if query.to_indices.is_empty() {
                 query.to_indices = to.iter().map(|name| self.at(name)).collect();
             }
-            let (plans, _) = search(&self.graph, &self.rules, &query, Vec::new());
+            let (plans, _) = search(&self.graph, &query, &[]);
             plans
         }
     }
@@ -1507,7 +1539,6 @@ mod tests {
         let mut stations: Vec<StationSlot> = Vec::new();
         let mut by_index = HashMap::new();
         let mut trains = Vec::new();
-        let mut rules = HashMap::new();
         let mut stops: Vec<Vec<Stop>> = Vec::new();
 
         for (position, spec) in specs.iter().enumerate() {
@@ -1532,9 +1563,6 @@ mod tests {
                     display: u32::MAX,
                 });
             }
-            if let Some(rule) = spec.rule {
-                rules.insert(position as i64 + 1, rule);
-            }
             trains.push(TrainRow {
                 index: position as i64 + 1,
                 code: spec.code.to_owned(),
@@ -1554,6 +1582,7 @@ mod tests {
                 date_from: spec.from,
                 date_to: spec.to,
                 rule_index: spec.rule.map(|_| position as i64 + 1),
+                rule: spec.rule.unwrap_or(TrainRule::always()),
                 seat_mask: 48,
             });
             stops.push(row);
@@ -1583,8 +1612,8 @@ mod tests {
                 boards,
                 displays: Vec::new(),
                 back_days: YMD_BACK_MIN,
+                cross: Vec::new(),
             },
-            rules,
         }
     }
 
@@ -1928,7 +1957,7 @@ mod tests {
         let from = vec![fixture.at("甲")];
         let to = vec![fixture.at("丙")];
         let mut query = TransferQuery::new(&from, &to, date());
-        let (plans, _) = search(&fixture.graph, &fixture.rules, &query, Vec::new());
+        let (plans, _) = search(&fixture.graph, &query, &[]);
         assert!(plans.is_empty(), "默认不跨站");
 
         // 乙 与 乙东 同城：把同城表当作「乙 可以去 乙东」喂进去。
@@ -1936,7 +1965,7 @@ mod tests {
         cross[fixture.graph.slot(fixture.at("乙")).unwrap() as usize] =
             vec![fixture.graph.slot(fixture.at("乙东")).unwrap()];
         query.allow_cross_station = true;
-        let (plans, _) = search(&fixture.graph, &fixture.rules, &query, cross);
+        let (plans, _) = search(&fixture.graph, &query, &cross);
         assert_eq!(plans.len(), 1);
         assert_eq!(plans[0].legs[1].from_station, "乙东");
         assert!(!plans[0].points[0].same_station);
@@ -1971,7 +2000,7 @@ mod tests {
         let to = fixture.at("丙");
         query.from_indices = vec![from];
         query.to_indices = vec![to];
-        let (plans, truncated) = search(&fixture.graph, &fixture.rules, &query, Vec::new());
+        let (plans, truncated) = search(&fixture.graph, &query, &[]);
         assert_eq!(plans.len(), 1);
         assert!(truncated, "两套方案只留一套应当报告截断");
     }
@@ -1990,7 +2019,7 @@ mod tests {
         let (plans, truncated) = {
             query.from_indices = vec![fixture.at("甲")];
             query.to_indices = vec![fixture.at("丙")];
-            search(&fixture.graph, &fixture.rules, &query, Vec::new())
+            search(&fixture.graph, &query, &[])
         };
         // G1 只有 2 套接续，全留；首段去重不该把 G5 挤掉。
         assert_eq!(plans.len(), 3);
@@ -2002,7 +2031,7 @@ mod tests {
         query.max_per_first_leg = 1;
         query.from_indices = vec![fixture.at("甲")];
         query.to_indices = vec![fixture.at("丙")];
-        let (plans, truncated) = search(&fixture.graph, &fixture.rules, &query, Vec::new());
+        let (plans, truncated) = search(&fixture.graph, &query, &[]);
         assert_eq!(plans.len(), 2);
         assert_eq!(
             plans
@@ -2111,7 +2140,7 @@ mod tests {
         let (plans, _) = {
             query.from_indices = vec![fixture.at("甲")];
             query.to_indices = vec![fixture.at("丁")];
-            search(&fixture.graph, &fixture.rules, &query, cross)
+            search(&fixture.graph, &query, &cross)
         };
         assert_eq!(plans.len(), 1, "同一对车只留一条");
         assert!(plans[0].points[0].same_station, "同站换乘优先于跨站");
@@ -2130,7 +2159,7 @@ mod tests {
         let (plans, truncated) = {
             query.from_indices = vec![fixture.at("甲")];
             query.to_indices = vec![fixture.at("丁")];
-            search(&fixture.graph, &fixture.rules, &query, Vec::new())
+            search(&fixture.graph, &query, &[])
         };
         assert_eq!(plans.len(), 2, "两趟不同的接续车各算一条");
         assert!(!truncated);
@@ -2160,7 +2189,7 @@ mod tests {
         let (plans, truncated) = {
             query.from_indices = vec![fixture.at("甲")];
             query.to_indices = vec![fixture.at("丁")];
-            search(&fixture.graph, &fixture.rules, &query, Vec::new())
+            search(&fixture.graph, &query, &[])
         };
         assert_eq!(plans.iter().filter(|plan| plan.transfers() == 1).count(), 1);
         assert!(!truncated, "去重掉的只是同一趟行程的另一种换乘站");
@@ -2181,7 +2210,7 @@ mod tests {
         query.max_wait = Some(600);
         query.from_indices = vec![fixture.at("甲")];
         query.to_indices = vec![fixture.at("丁")];
-        let (plans, _) = search(&fixture.graph, &fixture.rules, &query, Vec::new());
+        let (plans, _) = search(&fixture.graph, &query, &[]);
         assert!(plans.is_empty(), "唯一走法要两次经过乙，应当直接排除");
     }
 
@@ -2191,12 +2220,12 @@ mod tests {
         let mut query = TransferQuery::new(&[], &[], date());
         query.from_indices = vec![999];
         query.to_indices = vec![fixture.at("丙")];
-        let (plans, truncated) = search(&fixture.graph, &fixture.rules, &query, Vec::new());
+        let (plans, truncated) = search(&fixture.graph, &query, &[]);
         assert!(plans.is_empty());
         assert!(!truncated);
 
         let query = TransferQuery::new(&[], &[], date());
-        let (plans, _) = search(&fixture.graph, &fixture.rules, &query, Vec::new());
+        let (plans, _) = search(&fixture.graph, &query, &[]);
         assert!(plans.is_empty());
     }
 
