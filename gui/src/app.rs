@@ -6340,6 +6340,10 @@ fn stops_table_ui(
                     body.heterogeneous_rows(plan.heights.iter().copied(), |mut row| {
                         let index = row.index();
                         let stop = &stops[index];
+                        // 始发站没有到达时刻（数据里是发车时刻的拷贝）、终到站没有出发时刻：
+                        // 详情停站表把这两格留空，不再把同一个钟点重复写两遍。
+                        let is_first = index == 0;
+                        let is_last = index + 1 == stops.len();
                         // 换行行：站名与其余列留在上面那一条（`band`）里，标记挂在多出来的
                         // 那条里，所以非站名列要把内容矩形收窄到上面那一条，否则会整格居中。
                         let band = (!plan.inline[index]).then_some(plan.band);
@@ -6438,10 +6442,14 @@ fn stops_table_ui(
                                         }
                                     }
                                     Col::Arrive => {
-                                        ui.label(RichText::new(&stop.arrive).monospace());
+                                        if !is_first {
+                                            ui.label(RichText::new(&stop.arrive).monospace());
+                                        }
                                     }
                                     Col::Depart => {
-                                        ui.label(RichText::new(&stop.depart).monospace());
+                                        if !is_last {
+                                            ui.label(RichText::new(&stop.depart).monospace());
+                                        }
                                     }
                                     // 始发/终到没有停留：`---` 比「0 分」少一点误会。
                                     Col::Dwell => right_label(ui, dwell_text(stop.dwell_min)),
@@ -11459,6 +11467,44 @@ mod stops_table_tests {
             }
             _ => {}
         }
+    }
+
+    /// 详情停站表：首站到达、末站出发留空，其余时刻照常画。
+    #[test]
+    fn origin_arrival_and_terminus_departure_are_hidden() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx, theme::Pointer::Mouse);
+        let mut stops = vec![
+            stop(1, "北京南", "05:50"),
+            stop(2, "天津南", "06:10"),
+            stop(3, "上海虹桥", "06:35"),
+        ];
+        stops[0].depart = "05:56".to_owned();
+        stops[1].arrive = "06:10".to_owned();
+        stops[1].depart = "06:12".to_owned();
+        stops[2].arrive = "06:30".to_owned();
+        let mut output = ctx.run_ui(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(520.0, 200.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        stops_table_ui(ui, &stops, None, 520.0);
+                    },
+                );
+            });
+        });
+        // 字体纹理增量必须被消费掉，否则 epaint 的 TexturesDelta 在 drop 时 panic。
+        output.textures_delta.clear();
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            collect_text(&clipped.shape, &mut texts);
+        }
+        let has = |value: &str| texts.iter().any(|text| text.galley.text() == value);
+        assert!(!has("05:50"), "首站到达时刻应隐去");
+        assert!(has("05:56"), "首站出发时刻仍应显示");
+        assert!(has("06:30"), "末站到达时刻仍应显示");
+        assert!(!has("06:35"), "末站出发时刻应隐去");
     }
 
     /// 站名与时刻必须落在同一条水平线上。并排分支以前套 `ui.horizontal`，它按
