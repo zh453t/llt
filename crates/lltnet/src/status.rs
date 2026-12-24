@@ -6,7 +6,7 @@
 
 use serde_json::Value;
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, api_message};
 
 /// 12306 返回的列车状态。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,10 +52,10 @@ pub fn parse_train_status(body: &str) -> Result<TrainStatus> {
         .and_then(Value::as_i64)
         .unwrap_or_default();
     if http_status != 0 && http_status != 200 {
-        return Err(Error::Api(api_message(&root)));
+        return Err(Error::Api(api_message(&root, "接口未返回列车状态")));
     }
     if root.get("status").and_then(Value::as_bool) == Some(false) {
-        return Err(Error::Api(api_message(&root)));
+        return Err(Error::Api(api_message(&root, "接口未返回列车状态")));
     }
     let message = root
         .get("data")
@@ -77,30 +77,6 @@ pub fn parse_train_status(body: &str) -> Result<TrainStatus> {
         return Ok(TrainStatus::NotRunning);
     }
     Ok(TrainStatus::Unknown(message.to_owned()))
-}
-
-/// 接口的 `message` / `messages` 统一取成一句话。
-fn api_message(value: &Value) -> String {
-    for key in ["message", "messages"] {
-        let Some(message) = value.get(key) else {
-            continue;
-        };
-        match message {
-            Value::String(text) if !text.trim().is_empty() => return text.clone(),
-            Value::Array(items) => {
-                let joined = items
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .collect::<Vec<_>>()
-                    .join("");
-                if !joined.trim().is_empty() {
-                    return joined;
-                }
-            }
-            _ => {}
-        }
-    }
-    "接口未返回列车状态".to_owned()
 }
 
 #[cfg(test)]

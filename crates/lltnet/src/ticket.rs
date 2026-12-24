@@ -81,6 +81,65 @@ const FIELD_NAMES: &[&str] = &[
     "56",
 ];
 
+/// 编译期查出字段名在 [`FIELD_NAMES`] 里的下标；名字写错会直接编译不过。
+const fn field_index(key: &str) -> usize {
+    let key = key.as_bytes();
+    let mut index = 0;
+    while index < FIELD_NAMES.len() {
+        let name = FIELD_NAMES[index].as_bytes();
+        if name.len() == key.len() {
+            let mut offset = 0;
+            while offset < key.len() && name[offset] == key[offset] {
+                offset += 1;
+            }
+            if offset == key.len() {
+                return index;
+            }
+        }
+        index += 1;
+    }
+    panic!("FIELD_NAMES 里没有这个字段");
+}
+
+const F_SECRET_STR: usize = field_index("secret_Sstr");
+const F_BUTTON_TEXT: usize = field_index("button_text_info");
+const F_TRAIN_NO: usize = field_index("train_no");
+const F_TRAIN_CODE: usize = field_index("station_train_code");
+const F_START_TELECODE: usize = field_index("start_station_telecode");
+const F_END_TELECODE: usize = field_index("end_station_telecode");
+const F_FROM_TELECODE: usize = field_index("from_station_telecode");
+const F_TO_TELECODE: usize = field_index("to_station_telecode");
+const F_START_TIME: usize = field_index("start_time");
+const F_ARRIVE_TIME: usize = field_index("arrive_time");
+const F_LISHI: usize = field_index("lishi");
+const F_CAN_WEB_BUY: usize = field_index("canWebBuy");
+const F_START_TRAIN_DATE: usize = field_index("start_train_date");
+const F_FROM_STATION_NO: usize = field_index("from_station_no");
+const F_TO_STATION_NO: usize = field_index("to_station_no");
+const F_SEAT_TYPES: usize = field_index("seat_types");
+const F_YP_INFO: usize = field_index("yp_info");
+const F_YP_EX: usize = field_index("yp_ex");
+const F_YP_INFO_NEW: usize = field_index("yp_info_new");
+const F_DW_FLAG: usize = field_index("dw_flag");
+const F_SEAT_DISCOUNT_INFO: usize = field_index("seat_discount_info");
+
+/// 与 [`SeatClass::ALL`] 同序的余票字段下标。
+const COUNT_INDICES: [usize; 13] = [
+    field_index("yz_num"),
+    field_index("rz_num"),
+    field_index("yw_num"),
+    field_index("rw_num"),
+    field_index("gr_num"),
+    field_index("ze_num"),
+    field_index("zy_num"),
+    field_index("tz_num"),
+    field_index("gg_num"),
+    field_index("yb_num"),
+    field_index("swz_num"),
+    field_index("srrb_num"),
+    field_index("wz_num"),
+];
+
 /// 一次余票查询的结果。
 #[derive(Debug, Clone, Default)]
 pub struct TicketBoard {
@@ -198,39 +257,39 @@ pub struct OnlineTicket {
 
 impl OnlineTicket {
     fn from_fields(fields: &[&str], names: &BTreeMap<String, String>) -> Self {
-        let text = |key: &str| field(fields, key).to_owned();
-        let station = |key: &str| {
-            let code = field(fields, key);
+        let text = |index: usize| field_at(fields, index).to_owned();
+        let station = |index: usize| {
+            let code = field_at(fields, index);
             names.get(code).cloned().unwrap_or_else(|| code.to_owned())
         };
-        let yp_info_new = text("yp_info_new");
+        let yp_info_new = text(F_YP_INFO_NEW);
         Self {
-            secret_str: text("secret_Sstr"),
-            button_text: text("button_text_info"),
-            train_no: text("train_no"),
-            code: text("station_train_code"),
-            start_station_name: station("start_station_telecode"),
-            start_station_telecode: text("start_station_telecode"),
-            end_station_name: station("end_station_telecode"),
-            end_station_telecode: text("end_station_telecode"),
-            from_station_name: station("from_station_telecode"),
-            from_station_telecode: text("from_station_telecode"),
-            to_station_name: station("to_station_telecode"),
-            to_station_telecode: text("to_station_telecode"),
-            start_time: text("start_time"),
-            arrive_time: text("arrive_time"),
-            lishi: text("lishi"),
-            can_web_buy: text("canWebBuy"),
-            start_train_date: text("start_train_date"),
-            from_station_no: text("from_station_no"),
-            to_station_no: text("to_station_no"),
-            seat_types: text("seat_types"),
-            yp_info: text("yp_info"),
-            yp_ex: text("yp_ex"),
+            secret_str: text(F_SECRET_STR),
+            button_text: text(F_BUTTON_TEXT),
+            train_no: text(F_TRAIN_NO),
+            code: text(F_TRAIN_CODE),
+            start_station_name: station(F_START_TELECODE),
+            start_station_telecode: text(F_START_TELECODE),
+            end_station_name: station(F_END_TELECODE),
+            end_station_telecode: text(F_END_TELECODE),
+            from_station_name: station(F_FROM_TELECODE),
+            from_station_telecode: text(F_FROM_TELECODE),
+            to_station_name: station(F_TO_TELECODE),
+            to_station_telecode: text(F_TO_TELECODE),
+            start_time: text(F_START_TIME),
+            arrive_time: text(F_ARRIVE_TIME),
+            lishi: text(F_LISHI),
+            can_web_buy: text(F_CAN_WEB_BUY),
+            start_train_date: text(F_START_TRAIN_DATE),
+            from_station_no: text(F_FROM_STATION_NO),
+            to_station_no: text(F_TO_STATION_NO),
+            seat_types: text(F_SEAT_TYPES),
+            yp_info: text(F_YP_INFO),
+            yp_ex: text(F_YP_EX),
             prices: parse_yp_info_new(&yp_info_new),
             yp_info_new,
-            dw_flag: text("dw_flag"),
-            seat_discount_info: text("seat_discount_info"),
+            dw_flag: text(F_DW_FLAG),
+            seat_discount_info: text(F_SEAT_DISCOUNT_INFO),
             counts: counts_from(fields),
         }
     }
@@ -392,7 +451,7 @@ pub fn parse_left_tickets(body: &str) -> Result<TicketBoard> {
         let Some(row) = row.as_str() else { continue };
         let fields: Vec<&str> = row.split('|').collect();
         // 余票字段排到第 33 位（下标）；更短的行连席别都取不全，直接跳过。
-        if fields.len() < 34 || field(&fields, "station_train_code").is_empty() {
+        if fields.len() < 34 || field_at(&fields, F_TRAIN_CODE).is_empty() {
             continue;
         }
         trains.push(OnlineTicket::from_fields(&fields, &station_names));
@@ -480,7 +539,7 @@ pub fn parse_yp_info_new(raw: &str) -> BTreeMap<SeatClass, i64> {
         let seat = if count >= 3000 {
             SeatClass::Wz
         } else {
-            let Some(seat) = seat_from_code(code) else {
+            let Some(seat) = SeatClass::from_code(code) else {
                 continue;
             };
             seat
@@ -493,27 +552,18 @@ pub fn parse_yp_info_new(raw: &str) -> BTreeMap<SeatClass, i64> {
     prices
 }
 
-/// `yp_info_new` 的席别码 → [`SeatClass`]，与细分票价接口共用 [`SeatClass::from_code`]。
-fn seat_from_code(code: &str) -> Option<SeatClass> {
-    SeatClass::from_code(code)
-}
-
-/// 按字段名取一条竖线串里的值；字段不存在时返回空串。
-fn field<'a>(fields: &'a [&'a str], key: &str) -> &'a str {
-    FIELD_NAMES
-        .iter()
-        .position(|name| *name == key)
-        .and_then(|index| fields.get(index).copied())
-        .unwrap_or_default()
+/// 按字段下标取值；行比字段表短时返回空串。
+fn field_at<'a>(fields: &[&'a str], index: usize) -> &'a str {
+    fields.get(index).copied().unwrap_or_default()
 }
 
 /// 从一条车次行里取各席别余票原文。
 fn counts_from(fields: &[&str]) -> BTreeMap<SeatClass, String> {
     let mut counts = BTreeMap::new();
-    for seat in SeatClass::ALL {
-        let raw = field(fields, seat.count_key()).trim();
+    for (&seat, &index) in SeatClass::ALL.iter().zip(COUNT_INDICES.iter()) {
+        let raw = field_at(fields, index).trim();
         if !raw.is_empty() {
-            counts.insert(*seat, raw.to_owned());
+            counts.insert(seat, raw.to_owned());
         }
     }
     counts
@@ -562,6 +612,17 @@ mod tests {
         format!(
             r#"{{"httpstatus":200,"status":true,"data":{{"result":["{row}"],"map":{{"VNP":"北京南","AOH":"上海虹桥"}}}}}}"#
         )
+    }
+
+    /// 编译期字段下标必须与字段名表逐项对上，否则读到的都是错位字段。
+    #[test]
+    fn field_indices_match_field_names() {
+        for (index, name) in FIELD_NAMES.iter().enumerate() {
+            assert_eq!(field_index(name), index, "{name}");
+        }
+        for (&seat, &index) in SeatClass::ALL.iter().zip(COUNT_INDICES.iter()) {
+            assert_eq!(FIELD_NAMES[index], seat.count_key(), "{}", seat.label());
+        }
     }
 
     #[test]
