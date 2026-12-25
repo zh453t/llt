@@ -5533,7 +5533,9 @@ fn date_picker(ui: &mut Ui, date: &mut Date, salt: &'static str) -> bool {
         )
         .changed();
     // 日期后面固定跟星期：只看「12-03」看不出是周几，排行程时要现算。
-    ui.label(meta(weekday_cn(*date)).weak());
+    // 星期必须整块不折行：剩余宽度不够时由外层 `horizontal_wrapped` 把整个「周五」
+    // 挪到下一行；之前默认逐字折行会把「周 / 五」拆开，两半各占一行，行距也塌了。
+    ui.add(egui::Label::new(meta(weekday_cn(*date)).weak()).wrap_mode(egui::TextWrapMode::Extend));
     let current_date = clock::today();
     if *date != current_date {
         ui.add_space(theme::GAP_XS);
@@ -12848,6 +12850,59 @@ mod tests {
             lltdb::date::run_state(20261101, 20261130, 20261201, 7, 15),
             lltdb::date::RunState::Expired
         );
+    }
+
+    /// 日期后的星期「周五」必须整块不折行。
+    ///
+    /// 以前默认逐字折行，窄窗/左栏剩余宽度不足时会把「周 / 五」拆成两行，
+    /// 抬头行高跟着塌掉；现在剩余宽度不够时整块由 `horizontal_wrapped` 挪到下一行。
+    #[test]
+    fn weekday_label_never_splits_between_characters() {
+        fn visit(shape: &egui::Shape, f: &mut impl FnMut(&egui::epaint::TextShape)) {
+            match shape {
+                egui::Shape::Text(text) => f(text),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        visit(shape, f);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for width in [96.0, 112.0, 124.0, 132.0, 144.0, 160.0, 188.0, 224.0] {
+            let ctx = egui::Context::default();
+            theme::install(&ctx, theme::Pointer::Mouse);
+            let mut date = from_ymd(20261225).expect("2026-12-25 应为合法日期");
+            let mut output = ctx.run_ui(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(width, 120.0),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing.x = theme::GAP_S;
+                                date_picker(ui, &mut date, "weekday_test");
+                            });
+                        },
+                    );
+                });
+            });
+            // 字体纹理增量必须被消费掉，否则 epaint 的 TexturesDelta 在 drop 时 panic。
+            output.textures_delta.clear();
+            let mut weekday_rows = None;
+            for clipped in &output.shapes {
+                visit(&clipped.shape, &mut |text| {
+                    if text.galley.text() == weekday_cn(date) {
+                        weekday_rows = Some(text.galley.rows.len());
+                    }
+                });
+            }
+            assert_eq!(
+                weekday_rows,
+                Some(1),
+                "宽 {width} 点时星期应完整成一块、不拆字"
+            );
+        }
     }
 
     #[test]
