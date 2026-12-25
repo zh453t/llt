@@ -7645,6 +7645,41 @@ fn extras_ui(
     run_plan_ui(ui, train, plan, true, date);
 }
 
+/// 开行计划翻月按钮里的箭头三点（中心在 `rect` 正中，`next` 朝右否则朝左）。
+fn plan_arrow_points(rect: egui::Rect, next: bool) -> [egui::Pos2; 3] {
+    let center = rect.center();
+    let half_h = rect.height() * 0.16;
+    let half_w = half_h * 0.62;
+    if next {
+        [
+            egui::pos2(center.x - half_w, center.y - half_h),
+            egui::pos2(center.x + half_w, center.y),
+            egui::pos2(center.x - half_w, center.y + half_h),
+        ]
+    } else {
+        [
+            egui::pos2(center.x + half_w, center.y - half_h),
+            egui::pos2(center.x - half_w, center.y),
+            egui::pos2(center.x + half_w, center.y + half_h),
+        ]
+    }
+}
+
+/// 画一个翻月按钮：官方 `Button` 负责底色 / 边框 / hover，这里只补正中的矢量箭头。
+fn plan_nav_button(ui: &mut Ui, size: egui::Vec2, next: bool, label: &str) -> bool {
+    let response = ui
+        .add(egui::Button::new("").min_size(size))
+        .on_hover_text(label);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
+    let color = ui.style().interact(&response).fg_stroke.color;
+    let stroke = egui::Stroke::new((size.y * 0.06).max(1.5), color);
+    ui.painter().add(egui::Shape::line(
+        plan_arrow_points(response.rect, next).to_vec(),
+        stroke,
+    ));
+    response.clicked()
+}
+
 /// 开行计划日历：一天一格，可翻月。
 ///
 /// 数据完全来自本地：`date_from`/`date_to` 两个日期 + `t.rule` 里的一行
@@ -7687,26 +7722,14 @@ fn run_plan_ui(
             // 开行区间画在月历下方，不再塞进抬头；翻月按钮左边只留标题。
             // 区间文案与旧抬头一致（`开行 2026-11-25 ~ 2026-12-27`）。
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                // 翻月：方形按钮、与控件同高，字形放大到 19 点再加粗。
-                // 之前用 13 点的小字跟日历格子同宽，落在按钮里像两个小点，
-                // 几项之间又只隔 4 点，整排挤在一起。
-                let step = theme::control_height();
+                // 翻月：扁一些的矩形按钮，箭头用矢量画在按钮正中。
+                // 之前用 `‹`/`›` 字形，字体自带的边距 / 上下不对你，视觉上总偏一边；
+                // 改成从按钮中心算三点折线，hover 也走官方 Button 样式。
+                let nav = theme::plan_nav_size();
                 ui.spacing_mut().item_spacing.x = theme::GAP_S;
-                ui.spacing_mut().interact_size = egui::vec2(step, step);
-                // 箭头字号比按钮默认文字大，内边距收窄一点，按钮才不会被撑得比同行控件高。
-                ui.spacing_mut().button_padding = egui::vec2(theme::GAP_XS, 1.0);
-                let arrow = |glyph: &str| {
-                    RichText::new(glyph)
-                        .size(theme::FONT_BODY + 4.0)
-                        .family(fonts::bold_family())
-                };
-                // `interact_size` 只管高度，按钮宽度还得显式给：不给就是「一个字 + 内边距」，
-                // 于是 19 点的箭头被塞进 13 点的窄条里（实测 13×37）。
-                if ui
-                    .add(egui::Button::new(arrow("›")).min_size(egui::vec2(step, step)))
-                    .on_hover_text("下一个月")
-                    .clicked()
-                {
+                ui.spacing_mut().interact_size = nav;
+                ui.spacing_mut().button_padding = egui::vec2(0.0, 0.0);
+                if plan_nav_button(ui, nav, true, "下一个月") {
                     *plan.month = shift_month(*plan.month, 1);
                 }
                 ui.label(
@@ -7714,11 +7737,7 @@ fn run_plan_ui(
                         .size(theme::FONT_BODY)
                         .weak(),
                 );
-                if ui
-                    .add(egui::Button::new(arrow("‹")).min_size(egui::vec2(step, step)))
-                    .on_hover_text("上一个月")
-                    .clicked()
-                {
+                if plan_nav_button(ui, nav, false, "上一个月") {
                     *plan.month = shift_month(*plan.month, -1);
                 }
             });
@@ -12837,6 +12856,31 @@ mod tests {
         assert_eq!(shift_month(202601, -1), 202512);
         assert_eq!(shift_month(202611, 0), 202611);
         assert_eq!(shift_month(202601, 12), 202701);
+    }
+
+    #[test]
+    fn plan_arrow_points_are_centered() {
+        let rect = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(30.0, 24.0));
+        for next in [true, false] {
+            let pts = plan_arrow_points(rect, next);
+            let xs = pts.map(|p| p.x);
+            let ys = pts.map(|p| p.y);
+            let min_x = xs.into_iter().fold(f32::INFINITY, f32::min);
+            let max_x = xs.into_iter().fold(f32::NEG_INFINITY, f32::max);
+            let min_y = ys.into_iter().fold(f32::INFINITY, f32::min);
+            let max_y = ys.into_iter().fold(f32::NEG_INFINITY, f32::max);
+            assert!((min_x + max_x) * 0.5 - rect.center().x < 1e-4);
+            assert!((min_y + max_y) * 0.5 - rect.center().y < 1e-4);
+            let tip_x = if next { max_x } else { min_x };
+            assert!(
+                if next {
+                    tip_x > rect.center().x
+                } else {
+                    tip_x < rect.center().x
+                },
+                "箭头尖端方向应随按钮朝向变化"
+            );
+        }
     }
 
     /// 桌面端与手机端一致：开行计划月历直接内嵌在杂项下方，不再只画一行入口等弹窗。

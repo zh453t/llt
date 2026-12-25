@@ -302,6 +302,14 @@ pub fn plan_cell_height(cell_width: f32) -> f32 {
     cell_width * 0.8
 }
 
+/// 开行计划翻月按钮的尺寸：宽度沿用控件高度，高度压扁一些。
+///
+/// 按钮里用画出来的箭头而不是字体字符，避免字形偏移；高度略矮于同行控件。
+pub fn plan_nav_size() -> egui::Vec2 {
+    let width = control_height();
+    egui::vec2(width, width * 0.8)
+}
+
 /// 开行状态圆点的外径：跟同一行文字的字号走，`●` 与 `○` **共用**这一个尺寸。
 ///
 /// 圆点不再用字形画（见 `app::paint_status_dot`）：字形的墨迹大小由回退字体决定，
