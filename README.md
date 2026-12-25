@@ -78,7 +78,7 @@ Android 的 APK 单独构建（需要 `NDK`；`Gradle` 由仓库 `wrapper` 自�
 pwsh -File android/build.ps1 -Release   # -> android/app/build/outputs/apk/release/app-release.apk
 ```
 
-使用 Inno Setup 构建 Windows 安装包（脚本位于 `scripts/installer/`）：
+使用 Inno Setup 构建 Windows 安装包（需 7.2+，脚本位于 `scripts/installer/`）：
 
 ```powershell
 pwsh -File scripts/installer/build.ps1 -Build   # -> out/installer/llt-gui-setup-<版本>.exe

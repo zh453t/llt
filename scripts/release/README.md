@@ -62,7 +62,7 @@ out\release\release-notes-x.y.z.md     # release body
 
 ## 前置条件
 
-- 桌面：`cargo`、Inno Setup 6/7（`ISCC.exe` 在默认路径或 PATH 上）。
+- 桌面：`cargo`、Inno Setup 7.2+（`ISCC.exe` 在默认路径或 PATH 上；7.1.1 在高 DPI 下列表复选框会截半，见 `scripts/installer/README.md`）。
 - Android：`cargo ndk` + Android SDK（NDK 版本读 `android/app/build.gradle.kts` 的
   `ndkVersion`）；JDK 与 Gradle 由 `android/_env.ps1` 自己找（Gradle 走仓库 wrapper，
   版本下限 9.6.0，见 `docs/android.md` 的环境一节）。
