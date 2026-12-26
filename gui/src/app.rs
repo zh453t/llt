@@ -384,7 +384,7 @@ pub struct LltApp {
     /// 当前详情是不是 12306 的在线时刻表（本地库没这趟车时）。
     ///
     /// 在线详情走同一套 `detail_ui`（抬头 + 停站表 + 杂项），差别只在：停站表去掉
-    /// 里程 / 均速两列、没有经由 / 交路 / 开行计划，抬头写明「在线」。
+    /// 里程 / 均速（累计与区间）几列、没有经由 / 交路 / 开行计划，抬头写明「在线」。
     detail_online: bool,
     /// 上一次打开的在线详情：「← 上一个车次」回到它时，12306 的那份结果可能已经被
     /// 取消（本地一命中就 `cancel`），所以留一份现成的。
@@ -554,7 +554,7 @@ impl LltApp {
                 .columns
                 .stops
                 .as_deref()
-                .map(|keys| columns::parse(keys, columns::StopColumn::from_key))
+                .map(restore_stop_columns)
                 .filter(|picked| !picked.is_empty()),
             station_suggestions: Vec::new(),
             station_options: Vec::new(),
@@ -6136,7 +6136,7 @@ struct HeaderState<'a> {
     close_label: &'a str,
     close: bool,
     back: Option<DetailLink>,
-    /// 停站表列清单里能勾的列：在线时刻表没有里程 / 均速。
+    /// 停站表列清单里能勾的列：在线时刻表没有里程 / 均速（累计、区间）。
     stop_all: &'static [columns::StopColumn],
 }
 
@@ -6462,7 +6462,7 @@ fn stops_table_ui(
     let spacing = theme::CELL_GAP_X;
     let (widths, _) = column_widths(&specs, content_width, spacing);
     let width = content_width;
-    // 首站开车时刻：均速的起点（首站本身没有均速可言，显示 ---）。
+    // 首站开车时刻：累计均速的起点（首站本身没有均速可言，显示 ---）。
     let origin_depart = stops.first().map(|stop| stop.depart_min).unwrap_or(0);
     let last_seq = stops.last().map(|stop| stop.seq);
     // 行高不再一律：标记挤不下时那一行要多出一条标记行（见 [`StopRowPlan`]）。
@@ -6641,8 +6641,12 @@ fn stops_table_ui(
                                     Col::Dwell => right_label(ui, dwell_text(stop.dwell_min)),
                                     Col::Km => right_label(ui, format!("{} km", stop.km)),
                                     Col::Day => right_label(ui, format!("第 {} 天", stop.day)),
-                                    Col::Speed => {
-                                        right_label(ui, speed_text(index, stop, origin_depart))
+                                    Col::Speed => right_label(
+                                        ui,
+                                        cumulative_speed_text(index, stop, origin_depart),
+                                    ),
+                                    Col::IntervalSpeed => {
+                                        right_label(ui, interval_speed_text(index, stops))
                                     }
                                 })
                             });
@@ -6780,7 +6784,7 @@ fn online_detail_failed_ui(ui: &mut Ui, code: &str, error: &str, retry: impl FnO
 /// 在线时刻表 → 详情页用的 [`TrainDetail`]。
 ///
 /// 12306 只给站名 / 到点 / 开点 / 跨天，所以里程与站台留空（`km = 0`、`platform` 空），
-/// 停站表也因此不画「里程 / 均速」两列（见 [`ONLINE_STOP_COLUMNS`]）。
+/// 停站表也因此不画「里程 / 均速」几列（见 [`ONLINE_STOP_COLUMNS`]）。
 /// 首站与终到站缺的那一头时刻按本地数据的口径补齐（首站到达 = 发车、终到发车 = 到达），
 /// 「用时」这类按 `arrive_min - depart_min` 算的地方才对得上；开行区间只写查询那一天
 /// ——12306 只告诉我们那一天的时刻表。
@@ -6857,6 +6861,21 @@ fn online_detail(code: &str, date: Date, timetable: &TrainTimetable) -> TrainDet
     }
 }
 
+/// 恢复停站列配置：老配置只勾了 `speed` 时，把新增的 `interval_speed` 接在它后面。
+///
+/// 新列在旧版本里不存在，旧配置不可能明确表示“不要它”；已经有区间均速的保持原顺序。
+fn restore_stop_columns(keys: &[String]) -> Vec<columns::StopColumn> {
+    let mut picked = columns::parse(keys, columns::StopColumn::from_key);
+    if let Some(at) = picked
+        .iter()
+        .position(|column| *column == columns::StopColumn::Speed)
+        && !picked.contains(&columns::StopColumn::IntervalSpeed)
+    {
+        picked.insert(at + 1, columns::StopColumn::IntervalSpeed);
+    }
+    picked
+}
+
 /// 停站表要画的列：本地车次按用户勾的（`None` = 按宽度自动），在线车次先把里程 / 均速滤掉。
 ///
 /// 别把本地车次也走 [`online_stop_columns`]：那样用户勾的列就白勾了（传 `None` 等于回到自动）。
@@ -6871,7 +6890,7 @@ fn stop_table_columns(
     }
 }
 
-/// 在线详情能显示的停站列：用户勾的列里去掉里程 / 均速（在线没有这两项）。
+/// 在线详情能显示的停站列：用户勾的列里去掉里程 / 累计均速 / 区间均速（在线没有这些）。
 ///
 /// 一列都不剩（只勾了里程 / 均速）时回到在线默认的那五列，而不是画一张空表。
 fn online_stop_columns(picked: Option<&[columns::StopColumn]>) -> Vec<columns::StopColumn> {
@@ -6890,10 +6909,10 @@ fn online_stop_columns(picked: Option<&[columns::StopColumn]>) -> Vec<columns::S
     columns
 }
 
-/// 均速：本站里程 ÷ 从始发开车到本站到达的时间。
+/// 累计均速：本站里程 ÷ 从始发开车到本站到达的时间。
 ///
 /// 首站（`index == 0`）没有区间可言，按约定显示 `---`；里程或时间算不出正数时同样。
-fn speed_text(index: usize, stop: &Stop, origin_depart: i64) -> String {
+fn cumulative_speed_text(index: usize, stop: &Stop, origin_depart: i64) -> String {
     if index == 0 || stop.km <= 0 {
         return "---".to_owned();
     }
@@ -6902,6 +6921,29 @@ fn speed_text(index: usize, stop: &Stop, origin_depart: i64) -> String {
         return "---".to_owned();
     }
     let speed = stop.km as f64 * 60.0 / minutes as f64;
+    format!("{speed:.0} km/h")
+}
+
+/// 区间均速：与上一站之间的里程 ÷（上一站开车 → 本站到达）。
+///
+/// 与累计均速统一四舍五入（常州 39 km / 27 min 显示 87，原版截断显示 86）。
+/// 首站没有上一站，显示 `---`；里程或时间算不出正数时同样。
+fn interval_speed_text(index: usize, stops: &[Stop]) -> String {
+    if index == 0 {
+        return "---".to_owned();
+    }
+    let (Some(previous), Some(stop)) = (
+        index.checked_sub(1).and_then(|i| stops.get(i)),
+        stops.get(index),
+    ) else {
+        return "---".to_owned();
+    };
+    let km = stop.km - previous.km;
+    let minutes = stop.arrive_min - previous.depart_min;
+    if km <= 0 || minutes <= 0 {
+        return "---".to_owned();
+    }
+    let speed = km as f64 * 60.0 / minutes as f64;
     format!("{speed:.0} km/h")
 }
 
@@ -11804,6 +11846,112 @@ mod stops_table_tests {
             );
         }
     }
+
+    fn timed_stop(seq: i64, station: &str, km: i64, arrive_min: i64, depart_min: i64) -> Stop {
+        Stop {
+            seq,
+            station: station.to_owned(),
+            station_index: seq,
+            display_train: "V1332".to_owned(),
+            platform: String::new(),
+            is_turn: false,
+            arrive: format!("{:02}:{:02}", arrive_min / 60 % 24, arrive_min % 60),
+            depart: format!("{:02}:{:02}", depart_min / 60 % 24, depart_min % 60),
+            dwell_min: depart_min - arrive_min,
+            km,
+            day: 1,
+            arrive_min,
+            depart_min,
+        }
+    }
+
+    /// V1332/V1333 昆山 → 苏州 → 无锡 → 常州：累计均速走始发，区间均速走上一站开车。
+    fn v1332_stops() -> Vec<Stop> {
+        vec![
+            timed_stop(1, "昆山", 0, 1160, 1160),
+            timed_stop(2, "苏州", 35, 1184, 1199),
+            timed_stop(3, "无锡", 77, 1227, 1230),
+            timed_stop(4, "常州", 116, 1257, 1260),
+        ]
+    }
+
+    #[test]
+    fn old_stop_config_gets_interval_speed_after_speed() {
+        let keys = |items: &[&str]| -> Vec<String> {
+            items.iter().map(|item| (*item).to_owned()).collect()
+        };
+        assert_eq!(
+            restore_stop_columns(&keys(&["station", "speed", "arrive"])),
+            vec![
+                columns::StopColumn::Station,
+                columns::StopColumn::Speed,
+                columns::StopColumn::IntervalSpeed,
+                columns::StopColumn::Arrive,
+            ]
+        );
+        // 没勾均速的配置不动。
+        assert_eq!(
+            restore_stop_columns(&keys(&["station", "arrive"])),
+            vec![columns::StopColumn::Station, columns::StopColumn::Arrive]
+        );
+        // 已经有区间均速的保持原顺序。
+        assert_eq!(
+            restore_stop_columns(&keys(&["interval_speed", "speed"])),
+            vec![
+                columns::StopColumn::IntervalSpeed,
+                columns::StopColumn::Speed,
+            ]
+        );
+    }
+
+    #[test]
+    fn cumulative_and_interval_speed_use_their_own_definitions() {
+        let stops = v1332_stops();
+        let origin_depart = stops[0].depart_min;
+        // 累计：始发开车 → 本站到达，含中间停站。
+        assert_eq!(cumulative_speed_text(0, &stops[0], origin_depart), "---");
+        assert_eq!(
+            cumulative_speed_text(2, &stops[2], origin_depart),
+            "69 km/h"
+        );
+        // 区间：上一站开车 → 本站到达，四舍五入与累计均速一致。
+        assert_eq!(interval_speed_text(0, &stops), "---");
+        assert_eq!(interval_speed_text(1, &stops), "88 km/h");
+        assert_eq!(interval_speed_text(2, &stops), "90 km/h");
+        assert_eq!(interval_speed_text(3, &stops), "87 km/h");
+    }
+
+    #[test]
+    fn speed_columns_render_both_headers_and_values() {
+        use columns::StopColumn as Col;
+        let ctx = egui::Context::default();
+        theme::install(&ctx, theme::Pointer::Mouse);
+        let stops = v1332_stops();
+        let picked = [Col::Station, Col::Speed, Col::IntervalSpeed];
+        let mut output = ctx.run_ui(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(520.0, 200.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        stops_table_ui(ui, &stops, Some(&picked), 520.0);
+                    },
+                );
+            });
+        });
+        output.textures_delta.clear();
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            collect_text(&clipped.shape, &mut texts);
+        }
+        let has = |value: &str| texts.iter().any(|text| text.galley.text() == value);
+        assert!(has("累计均速"), "应画出累计均速表头");
+        assert!(has("区间均速"), "应画出区间均速表头");
+        assert!(has("69 km/h"), "无锡行应显示累计均速 69 km/h");
+        assert!(has("88 km/h"), "苏州行应显示区间均速 88 km/h");
+        assert!(has("90 km/h"), "无锡行应显示区间均速 90 km/h");
+        assert!(has("87 km/h"), "常州行应显示区间均速 87 km/h");
+    }
 }
 
 #[cfg(test)]
@@ -13216,14 +13364,20 @@ mod online_train_tests {
         use columns::StopColumn as Col;
         // 默认（用户没挑过）：在线那五列。
         assert_eq!(online_stop_columns(None), ONLINE_STOP_COLUMNS.to_vec());
-        // 挑了里程 / 均速：过滤掉；剩下的照用户顺序。
+        // 挑了里程 / 两种均速：过滤掉；剩下的照用户顺序。
         assert_eq!(
-            online_stop_columns(Some(&[Col::Day, Col::Km, Col::Station, Col::Speed])),
+            online_stop_columns(Some(&[
+                Col::Day,
+                Col::Km,
+                Col::Station,
+                Col::Speed,
+                Col::IntervalSpeed,
+            ])),
             vec![Col::Day, Col::Station]
         );
         // 只挑了在线没有的列：回到默认，而不是画一张空表。
         assert_eq!(
-            online_stop_columns(Some(&[Col::Km, Col::Speed])),
+            online_stop_columns(Some(&[Col::Km, Col::Speed, Col::IntervalSpeed])),
             ONLINE_STOP_COLUMNS.to_vec()
         );
     }
@@ -13240,7 +13394,10 @@ mod online_train_tests {
         assert_eq!(stop_table_columns(false, None), None);
         // 在线：里程 / 均速滤掉。
         assert_eq!(
-            stop_table_columns(true, Some(&[Col::Km, Col::Arrive, Col::Day])),
+            stop_table_columns(
+                true,
+                Some(&[Col::Km, Col::Arrive, Col::Day, Col::IntervalSpeed])
+            ),
             Some(vec![Col::Arrive, Col::Day])
         );
     }
@@ -13328,7 +13485,7 @@ mod online_train_tests {
         show_columns(&ctx, picked, all, input);
     }
 
-    /// 回归：在线时刻表的列清单里不出现里程 / 均速，本地那份也不被改。
+    /// 回归：在线时刻表的列清单里不出现里程 / 累计均速 / 区间均速，本地那份也不被改。
     #[test]
     fn online_column_list_hides_columns_without_data() {
         use columns::StopColumn as Col;
@@ -13349,8 +13506,12 @@ mod online_train_tests {
             "在线没有里程，不该列出来：{labels:?}"
         );
         assert!(
-            !labels.iter().any(|label| label == "均速"),
-            "在线没有均速，不该列出来：{labels:?}"
+            !labels.iter().any(|label| label == "累计均速"),
+            "在线没有累计均速，不该列出来：{labels:?}"
+        );
+        assert!(
+            !labels.iter().any(|label| label == "区间均速"),
+            "在线没有区间均速，不该列出来：{labels:?}"
         );
         // 只是不列出来，用户为本地车次存的那份不能被改。
         assert_eq!(

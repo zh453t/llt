@@ -107,8 +107,10 @@ pub enum StopColumn {
     Dwell,
     Km,
     Day,
-    /// 均速：本站里程 ÷ 从始发开车到本站到达的时间；首站没有意义，显示 `---`。
+    /// 累计均速：本站里程 ÷ 从始发开车到本站到达的时间；首站没有意义，显示 `---`。
     Speed,
+    /// 区间均速：本站与上一站之间的里程 ÷ 上一站开车到本站到达的时间；首站显示 `---`。
+    IntervalSpeed,
 }
 
 /// 列清单里的折叠分组：返回组名表示这一列收进该组，不再单独占主清单的一行。
@@ -749,6 +751,7 @@ impl StopColumn {
         Self::Km,
         Self::Day,
         Self::Speed,
+        Self::IntervalSpeed,
     ];
 
     pub fn spec(self) -> Spec<Self> {
@@ -797,10 +800,19 @@ impl StopColumn {
             ),
             // 「第 12 天」= 4.13 em（62 点）；右对齐、不省略。
             Self::Day => spec(self, "天", true, em(FONT_BODY, 3.6), em(FONT_BODY, 2.94), 0),
-            // 「298 km/h」= 4.41 em（58.9 点），加内边距 66.9。
+            // 「298 km/h」= 4.41 em（58.9 点），加内边距 66.9；表头四个汉字
+            // 在 FONT_META 下约 52 点，也不超过这个宽度。
             Self::Speed => spec(
                 self,
-                "均速",
+                "累计均速",
+                true,
+                em(FONT_BODY, 4.41),
+                em(FONT_BODY, 3.74),
+                0,
+            ),
+            Self::IntervalSpeed => spec(
+                self,
+                "区间均速",
                 true,
                 em(FONT_BODY, 4.41),
                 em(FONT_BODY, 3.74),
@@ -818,6 +830,7 @@ impl StopColumn {
             Self::Km => "km",
             Self::Day => "day",
             Self::Speed => "speed",
+            Self::IntervalSpeed => "interval_speed",
         }
     }
 
@@ -836,6 +849,7 @@ impl StopColumn {
                 | Self::Km
                 | Self::Day
                 | Self::Speed
+                | Self::IntervalSpeed
         )
     }
 
@@ -1119,7 +1133,16 @@ mod tests {
         case!("停站", StopColumn::Dwell, bodyw("12 分"));
         case!("停站", StopColumn::Km, bodyw("1142 km"));
         case!("停站", StopColumn::Day, bodyw("第 12 天"));
-        case!("停站", StopColumn::Speed, bodyw("298 km/h"));
+        case!(
+            "停站",
+            StopColumn::Speed,
+            bodyw("298 km/h").max(meta("累计均速"))
+        );
+        case!(
+            "停站",
+            StopColumn::IntervalSpeed,
+            bodyw("298 km/h").max(meta("区间均速"))
+        );
 
         for (table, head, width, need) in cases {
             let total = need + 2.0 * CELL_PAD_X;

@@ -159,7 +159,8 @@
   **不进清单、也不能拖**，但写回 `picked` 时要原样带回去——同一份 `picked` 也服务本地
   车次，不能因为在线详情里改了一下列就把本地那两列弄丢。另外停站表的列集合走
   `stop_table_columns(online, picked)`：本地原样用 `picked`（`None` = 自动），在线先滤掉
-  里程 / 均速。两边都别把本地那份传成 `None`，否则列设置看着像失效。
+  里程 / 累计均速 / 区间均速。两边都别把本地那份传成 `None`，否则列设置看着像失效。
+  老配置只勾了 `speed` 时，载入时自动把新增的 `interval_speed` 接在它后面（`restore_stop_columns`）。
 - **列宽记忆**：四张表（`od_results` / `train_results` / `station_board` / `train_stops`）的
   宽度工作副本在 egui 界面状态里（`(salt, "widths")`），`persist` 时读出来取整写进
   `columns.widths.<表>`，启动时 `seed_column_widths` 塞回去。列序变了按列名把宽度重排
@@ -185,7 +186,7 @@
   `lltnet::Client::timetable` 先查 `search/v1/train/search`（只认车次号完全相等的那条），
   再拉 `otn/queryTrainInfo`。**查询页只画一行结果，停站表进详情**：`ONLINE_TRAIN_INDEX`（`-1`）
   是合成出来的假下标，详情由 `online_detail()` 造的一个 `TrainDetail` 表达，走同一套 `detail_ui`。
-  因此停站列只留在线给得出的五列（`ONLINE_STOP_COLUMNS`；用户勾的里程 / 均速会被滤掉，
+  因此停站列只留在线给得出的五列（`ONLINE_STOP_COLUMNS`；用户勾的里程 / 累计均速 / 区间均速会被滤掉，
   只勾了它们时回到默认五列）、没有经由 / 交路 / 餐车，开行计划靠 `RunPlan::available = false`
   关掉；「← 上一个车次」回在线车次时用 `online_detail_cache`。不要再另写一套停站表。
 - **在线详情只有一个入口 `open_online_train(车次, 日期)`**（车次页兜底、站站补录行、「← 上一个
