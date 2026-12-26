@@ -61,14 +61,17 @@ pub enum GpuPick {
     Auto,
 }
 
-/// 桌面探测后端的顺序：Vulkan → DX12 → GL。
+/// 桌面探测后端的顺序：DX12 → Vulkan → GL。
 ///
-/// Vulkan 放最前：它就是 wgpu 在 Windows 上本来会选中的那个（收窄之后选中的后端不变），
-/// 驱动给的堆也最小；DX12 是没装 Vulkan 驱动 / 远程桌面时的兜底（还能退到 WARP 软件光栅）；
-/// GL 放最后（占得最少，但依赖显卡厂商的 GL 3.3 驱动）。
+/// DX12 放最前：Windows 上默认可用，还能退到 WARP 软件光栅；更重要的是避开 Intel
+/// 核显旧 Vulkan 驱动（`igvk64.dll`）在 wgpu 30.0.2 建设备时的访问违例——wgpu 给空
+/// bind group layout 预建 descriptor pool，`poolSizeCount == 0` 会让 Intel 驱动直接崩溃，
+/// 表现为进程一启动就退出、连窗口都不出（UHD 630 实测）。DX12 能列出适配器时根本不会
+/// 初始化 Vulkan 驱动。非 Windows 没有 DX12，自然落到 Vulkan；GL 放最后（占得最少，但
+/// 依赖显卡厂商的 GL 3.3 驱动）。
 const DESKTOP_GPU_CANDIDATES: &[wgpu::Backends] = &[
-    wgpu::Backends::VULKAN,
     wgpu::Backends::DX12,
+    wgpu::Backends::VULKAN,
     wgpu::Backends::GL,
 ];
 
@@ -508,6 +511,25 @@ mod tests {
         let parsed = args(&["--config", "--db", "a.sqlite"]);
         assert_eq!(parsed.config, None);
         assert_eq!(parsed.db.as_deref(), Some(Path::new("a.sqlite")));
+    }
+
+    #[test]
+    fn desktop_gpu_candidates_try_dx12_before_vulkan() {
+        // 回归：Vulkan 排第一会让 Intel UHD 630 在 wgpu 30.0.2 建设备时直接崩溃。
+        let dx12 = DESKTOP_GPU_CANDIDATES
+            .iter()
+            .position(|b| *b == wgpu::Backends::DX12)
+            .expect("桌面候选里应有 DX12");
+        let vulkan = DESKTOP_GPU_CANDIDATES
+            .iter()
+            .position(|b| *b == wgpu::Backends::VULKAN)
+            .expect("桌面候选里应保留 Vulkan 兜底");
+        assert!(dx12 < vulkan, "DX12 必须排在 Vulkan 前面");
+        assert_eq!(
+            DESKTOP_GPU_CANDIDATES[0],
+            wgpu::Backends::DX12,
+            "首选应为 DX12"
+        );
     }
 
     #[test]

@@ -150,7 +150,7 @@
 下限之上，所以 90% 是实打实的 90%）。超出范围按 100% 处理。
 
 `render.backend` 是启动时用的 wgpu 后端：`auto`（缺省）/ `vulkan` / `dx12` / `gl`。
-`auto` 在桌面按 Vulkan → DX12 → GL 顺序探测，只启用命中的那一个；Android 交给系统。
+`auto` 在桌面按 DX12 → Vulkan → GL 顺序探测，只启用命中的那一个；Android 交给系统。
 这一项**只在建 wgpu 设备之前读一次**（见 §13），改了要重启；环境变量 `WGPU_BACKEND`
 优先级比它高（调试 / 量内存用）。
 
@@ -434,8 +434,8 @@ Android 的 `Platform::gpu` 是 `GpuPick::Auto`（后端交给 wgpu）：设备�
 
 ### 两项改动
 
-1. **只启用一个后端**：`Platform::gpu = GpuPick::Probe(DESKTOP_GPU_CANDIDATES)`（Vulkan →
-   DX12 → GL，第一个能列出适配器的就只用它；全部探不到才退回 wgpu 默认的全开）。
+1. **只启用一个后端**：`Platform::gpu = GpuPick::Probe(DESKTOP_GPU_CANDIDATES)`（DX12 →
+   Vulkan → GL，第一个能列出适配器的就只用它；全部探不到才退回 wgpu 默认的全开）。
    配置里的 `render.backend` 可以钉死某一个，`WGPU_BACKEND` 环境变量优先于两者。
    `options()` 不再自带 `wgpu_options`，而是由 `run_with` 在 `run_native` 之前填好。
 2. **字体改成只读映射**：`fonts.rs::map_font` 用 `memmap2` 把字体文件映射进来
@@ -461,8 +461,11 @@ Android 的 `Platform::gpu` 是 `GpuPick::Auto`（后端交给 wgpu）：设备�
 - GL 依赖显卡厂商的 GL 3.3 驱动。远程桌面 / 没装驱动的虚机里只有微软的 GDI Generic
   GL 1.1，wgpu 起不来，**窗口都出不了**（DX12 还能退到 WARP）。所以缺省不用 GL，
   它是需要自己写进配置的选项。
-- 探测到的后端和改动前 `auto` 选中的一致（Windows 上 wgpu 本来就优先 Vulkan），
-  所以界面行为不变；变的只是不再把另外两个后端也拉起来。
+- 探测顺序后来改成 **DX12 优先**（原来是 Vulkan 优先）：wgpu 30.0.2 在 Vulkan 上给空
+  bind group layout 预建 descriptor pool 时 `poolSizeCount == 0`，Intel 核显旧驱动
+  （`igvk64.dll`，UHD 630 等）会直接访问违例，进程一启动就退出、**没有窗口**；
+  DX12 能列出适配器时根本不会加载 Vulkan 驱动。`render.backend` / `WGPU_BACKEND`
+  仍可显式钉死 Vulkan。
 - 换机器（NVIDIA / Intel、1080p）数值差别很大，建议先在目标机器上量一遍再定缺省：
   任务管理器的「内存」列就是这里的专用内存；想拆开看具体是哪个后端占的，用
   `WGPU_BACKEND` / `render.backend` 分别跑一遍对比即可。

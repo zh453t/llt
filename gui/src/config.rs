@@ -132,7 +132,7 @@ pub struct RenderSettings {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GpuBackend {
-    /// 按平台给的顺序探测（桌面 Vulkan → DX12 → GL）；Android 交给 wgpu。
+    /// 按平台给的顺序探测（桌面 DX12 → Vulkan → GL）；Android 交给 wgpu。
     #[default]
     Auto,
     /// 只开 Vulkan。

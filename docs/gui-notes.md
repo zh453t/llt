@@ -78,6 +78,9 @@
   `WGPU_BACKEND` 优先）：wgpu 默认把 Vulkan / DX12 / GL 一起实例化，三个驱动的堆各占几十 MB，
   而界面只用其中一个（本机实测 365 MB → 264 MB，见 `docs/gui-config.md` §13）。
   改 `wgpu_options` / `run_with` 时别把 `backends` 放回去。
+- **桌面探测顺序 DX12 在 Vulkan 前**：wgpu 30.0.2 的 Vulkan 后端建设备时会用
+  `poolSizeCount == 0` 调 `vkCreateDescriptorPool`，Intel 核显旧驱动（`igvk64.dll`，UHD 630）
+  直接访问违例，进程启动即退出、无窗口。DX12 优先就完全不加载 Vulkan 驱动；别把 Vulkan 改回第一位。
 - 具体差异三件：**系统栏安全区**（`ScreenInsets`，根 `Ui` 已经缩进，新建模态/弹窗时要用
   `safe_screen()` 而不是 `ctx.content_rect()`）、**软键盘**（高度算进 bottom 缩进）、
   **没有鼠标悬停**（悬停才出现的信息不能是唯一入口，现有悬停提示都是补充说明）。
