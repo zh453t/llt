@@ -24,6 +24,7 @@
 pub mod date;
 pub mod extras;
 pub mod fare;
+pub mod filter;
 pub mod path;
 pub mod transfer;
 
