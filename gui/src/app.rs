@@ -19,6 +19,9 @@ use crate::{columns, config, fonts, theme};
 use lltdb::date::{date_window, date_ymd, from_ymd, weekday_cn, ymd};
 use lltdb::extras::{DiningCar, Duty, DutySegment, StationSelection, ViaPoint};
 use lltdb::fare::{Fare, FareQuery, yuan};
+use lltdb::filter::{
+    TrainClass, TrainClassFilter, TrainCodeFilter, TrainCodeRow, TrainLetterFilter, train_letter,
+};
 use lltdb::transfer::{TransferPlan, TransferQuery};
 use lltdb::{Db, OdResult, StationStop, Stop, TrainDetail, TrainRule, TrainSummary};
 use lltnet::{FareSlot, OnlineTicket, SeatClass, TicketAvailability, TrainTimetable};
@@ -221,6 +224,185 @@ struct StationOption {
     name: String,
 }
 
+/// 当前结果里实际出现过的车次等级与字头，用来生成筛选项。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct FilterChoices {
+    classes: Vec<TrainClass>,
+    letters: Vec<char>,
+}
+
+impl FilterChoices {
+    /// 是否有值得展示的车次筛选（某一维至少有两种选择）。
+    fn has_choices(&self) -> bool {
+        self.classes.len() > 1 || self.letters.len() > 1
+    }
+}
+
+/// 一次刷新后站站出发 / 到达车站的可用集合（用于禁用另一侧不可达的 chip）。
+struct OdFilterAvailability {
+    from: BTreeSet<String>,
+    to: BTreeSet<String>,
+    /// 本轮是否清掉了不兼容的车站选择。
+    changed: bool,
+}
+
+/// 按结果行里实际出现的车次等级与字头汇总筛选项。
+fn filter_choices<'a, T: TrainCodeRow + 'a>(
+    rows: impl IntoIterator<Item = &'a T>,
+) -> FilterChoices {
+    let mut present_classes = [false; 3];
+    let mut letters = BTreeSet::new();
+    for row in rows {
+        if let Some(class) = row.train_class() {
+            let slot = match class {
+                TrainClass::HighSpeed => 0,
+                TrainClass::Regular => 1,
+                TrainClass::Suburban => 2,
+            };
+            present_classes[slot] = true;
+        }
+        if let Some(letter) = train_letter(row.display_code()) {
+            letters.insert(letter);
+        }
+    }
+    let classes = TrainClass::ALL
+        .into_iter()
+        .filter(|class| {
+            let slot = match class {
+                TrainClass::HighSpeed => 0,
+                TrainClass::Regular => 1,
+                TrainClass::Suburban => 2,
+            };
+            present_classes[slot]
+        })
+        .collect();
+    FilterChoices {
+        classes,
+        letters: letters.into_iter().collect(),
+    }
+}
+
+/// 筛选区块的标题行：左边「筛选」，有激活条件时右侧给「清除筛选」。
+fn filter_header_ui(ui: &mut Ui, active: bool) -> bool {
+    let mut clear = false;
+    ui.horizontal(|ui| {
+        ui.label(meta("筛选").weak());
+        if active {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add(egui::Button::new(meta("清除筛选"))).clicked() {
+                    clear = true;
+                }
+            });
+        }
+    });
+    clear
+}
+
+/// 车次等级 chips（可多选；未选任何等级 = 全部）。
+fn filter_class_chips_ui(
+    ui: &mut Ui,
+    filter: &mut TrainClassFilter,
+    classes: &[TrainClass],
+) -> bool {
+    let mut changed = false;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+        ui.spacing_mut().item_spacing.y = 3.0;
+        ui.label(meta("类型").weak());
+        if ui
+            .selectable_label(
+                !filter.is_active(),
+                RichText::new("全部").size(theme::FONT_META),
+            )
+            .on_hover_text("不限车次类型")
+            .clicked()
+        {
+            filter.clear();
+            changed = true;
+        }
+        for class in classes {
+            let active = filter.contains(*class);
+            let prefixes = class
+                .prefixes()
+                .iter()
+                .map(char::to_string)
+                .collect::<Vec<_>>()
+                .join(" / ");
+            let response = ui
+                .add(egui::Button::selectable(
+                    active,
+                    RichText::new(class.label()).size(theme::FONT_META),
+                ))
+                .on_hover_text(format!("只看{}车次（{prefixes}）", class.label()));
+            if response.clicked() {
+                // 从「全部」点某个等级时直接只选它；已经选了等级再点是多选切换。
+                if !filter.is_active() {
+                    filter.select(*class, true);
+                } else {
+                    filter.toggle(*class);
+                }
+                changed = true;
+            }
+        }
+    });
+    changed
+}
+
+/// 单字头 chips（单选；点已选中的字头退回「全部」）。
+fn filter_letter_chips_ui(ui: &mut Ui, filter: &mut TrainLetterFilter, letters: &[char]) -> bool {
+    let mut changed = false;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+        ui.spacing_mut().item_spacing.y = 3.0;
+        ui.label(meta("字头").weak());
+        if ui
+            .selectable_label(
+                !filter.is_active(),
+                RichText::new("全部").size(theme::FONT_META),
+            )
+            .on_hover_text("不限车次字头")
+            .clicked()
+        {
+            filter.clear();
+            changed = true;
+        }
+        for letter in letters {
+            let active = filter.letter() == Some(*letter);
+            if ui
+                .selectable_label(
+                    active,
+                    RichText::new(letter.to_string()).size(theme::FONT_META),
+                )
+                .on_hover_text(format!("只看 {letter} 字头车次"))
+                .clicked()
+            {
+                if active {
+                    filter.clear();
+                } else {
+                    filter.select(Some(*letter));
+                }
+                changed = true;
+            }
+        }
+    });
+    changed
+}
+
+/// 画车次筛选行（只在某一维至少有两种选择时出现）。
+fn code_filter_rows_ui(ui: &mut Ui, filter: &mut TrainCodeFilter, choices: &FilterChoices) -> bool {
+    let mut changed = false;
+    if choices.classes.len() > 1 {
+        changed |= filter_class_chips_ui(ui, &mut filter.classes, &choices.classes);
+    }
+    if choices.letters.len() > 1 {
+        if choices.classes.len() > 1 {
+            ui.add_space(theme::GAP_XS);
+        }
+        changed |= filter_letter_chips_ui(ui, &mut filter.letter, &choices.letters);
+    }
+    changed
+}
+
 /// 车次详情里的附加数据（交路 / 经由 / 餐车）。
 ///
 /// 某趟车没有某一类数据时字段为空数组，详情面板相应隐藏那一块，不占额外空间。
@@ -315,6 +497,10 @@ pub struct LltApp {
     station_options: Vec<StationOption>,
     /// 车站筛选里勾选的车站下标。
     station_selected: BTreeSet<i64>,
+    /// 车站页的车次等级 / 单字头筛选。
+    station_filter_code: TrainCodeFilter,
+    /// 车站时刻表里实际出现过的等级 / 字头（加载 / 重载时缓存）。
+    station_filter_choices: FilterChoices,
     station_board_for: Option<String>,
     station_board: Vec<StationStop>,
 
@@ -333,12 +519,23 @@ pub struct LltApp {
     /// 本帧画的是**桌面左栏**（不是横屏控件列）：左栏要竖着分区摆，横屏那边高度最紧，
     /// 仍旧紧凑平铺。
     rail_on: bool,
+    /// 当前查询选中的车次等级 / 单字头筛选（站站 / 车次 / 车站各一份）。
+    train_filter_code: TrainCodeFilter,
+    /// 车次页结果里实际出现过的等级 / 字头（数据变化时缓存，避免逐帧扫描）。
+    train_filter_choices: FilterChoices,
     /// 结果表按实际出发站/到达站筛选。
     od_filter_from: Option<String>,
     od_filter_to: Option<String>,
-    /// 触摸屏上「出发 / 到达」两组筛选是否展开：默认收成一行摘要（见 `od_ui`）。
-    /// 只在本次查询里有效，换查询 / 换日期 / 清除筛选都收起。
+    /// 站站表另外按车次等级 / 单字头筛选。
+    od_filter_code: TrainCodeFilter,
+    /// 站站结果缓存的筛选项：车次条件、出发站集合、到达站集合（结果变化时更新）。
+    od_filter_choices: FilterChoices,
+    od_from_options: BTreeSet<String>,
+    od_to_options: BTreeSet<String>,
+    /// 触摸端站站表格上方的车站快捷筛选是否展开（会话状态）。
     od_filter_open: bool,
+    /// 触摸端底部「筛选」弹层是否打开（只在当前页生效）。
+    filter_sheet_open: bool,
     /// 站站页下半部分画哪个视图（表格 / 路线），由顶栏那颗按钮切换。
     od_view: OdView,
     od_last: OdField,
@@ -554,6 +751,8 @@ impl LltApp {
             station_suggestions: Vec::new(),
             station_options: Vec::new(),
             station_selected: BTreeSet::new(),
+            station_filter_code: TrainCodeFilter::new(),
+            station_filter_choices: FilterChoices::default(),
             station_board_for: None,
             station_board: Vec::new(),
             od_from: settings.od.from.clone(),
@@ -563,9 +762,16 @@ impl LltApp {
             rail_collapsed: false,
             side_controls: false,
             rail_on: false,
+            train_filter_code: TrainCodeFilter::new(),
+            train_filter_choices: FilterChoices::default(),
             od_filter_from: None,
             od_filter_to: None,
+            od_filter_code: TrainCodeFilter::new(),
+            od_filter_choices: FilterChoices::default(),
+            od_from_options: BTreeSet::new(),
+            od_to_options: BTreeSet::new(),
             od_filter_open: false,
+            filter_sheet_open: false,
             od_view: OdView::Table,
             od_last: OdField::From,
             od_missing: None,
@@ -952,14 +1158,51 @@ impl LltApp {
 
     // ------------------------------------------------------------ 查询
 
+    /// 写入站站结果并刷新筛选缓存（出发 / 到达站集合、车次等级 / 字头）。
+    fn set_od_results(&mut self, rows: Vec<OdResult>) {
+        self.od_filter_choices = filter_choices(rows.iter());
+        self.od_from_options = rows.iter().map(|hit| hit.from_station.clone()).collect();
+        self.od_to_options = rows.iter().map(|hit| hit.to_station.clone()).collect();
+        self.od_results = rows;
+    }
+
+    fn clear_od_results(&mut self) {
+        self.od_results.clear();
+        self.od_filter_choices = FilterChoices::default();
+        self.od_from_options.clear();
+        self.od_to_options.clear();
+    }
+
+    fn set_train_results(&mut self, rows: Vec<TrainSummary>) {
+        self.train_filter_choices = filter_choices(rows.iter());
+        self.train_results = rows;
+    }
+
+    fn clear_train_results(&mut self) {
+        self.train_results.clear();
+        self.train_filter_choices = FilterChoices::default();
+    }
+
+    fn set_station_board(&mut self, board: Vec<StationStop>) {
+        self.station_filter_choices = filter_choices(board.iter());
+        self.station_board = board;
+    }
+
+    fn clear_station_board(&mut self) {
+        self.station_board.clear();
+        self.station_filter_choices = FilterChoices::default();
+    }
+
     fn refresh_train_search(&mut self) {
         self.error = None;
         // 车次号原地转大写再查（像 CSS 的 `text-transform: uppercase`）：输入 g1 当场
         // 变成 G1，显示、落盘、结果三者一个口径；改写只在这里做，别的入口都会走一遍。
         uppercase_in_place(&mut self.train_query);
+        self.train_filter_code.clear();
+        self.filter_sheet_open = false;
         let query = normalize_code(&self.train_query);
         if query.is_empty() {
-            self.train_results.clear();
+            self.clear_train_results();
             self.train_online.cancel();
             return;
         }
@@ -977,7 +1220,7 @@ impl LltApp {
             Vec::new()
         };
         self.error = error;
-        self.train_results = results;
+        self.set_train_results(results);
         // 不再因本地命中取消在线查询：输入停下来后照样自动查 12306（见 `train_results_ui`），
         // 换车次 / 换日期由 `TrainLookup::sync` 自己按 key 作废旧结果。
         self.table_cursor = TableCursor::at(self.train_results.len());
@@ -985,13 +1228,15 @@ impl LltApp {
 
     fn refresh_station(&mut self) {
         self.error = None;
+        self.station_filter_code.clear();
+        self.filter_sheet_open = false;
         let query = normalize_station(&self.station_query);
         if query.is_empty() {
             self.station_suggestions.clear();
             self.station_options.clear();
             self.station_selected.clear();
             self.station_board_for = None;
-            self.station_board.clear();
+            self.clear_station_board();
             return;
         }
 
@@ -1033,7 +1278,7 @@ impl LltApp {
             self.station_options.clear();
             self.station_selected.clear();
             self.station_board_for = None;
-            self.station_board.clear();
+            self.clear_station_board();
         }
     }
 
@@ -1058,7 +1303,7 @@ impl LltApp {
 
     /// 按当前车站筛选重新加载时刻表（状态按车站页的查询日期算）。
     fn reload_station_board(&mut self) {
-        self.station_board.clear();
+        self.clear_station_board();
         let indices: Vec<i64> = self
             .station_options
             .iter()
@@ -1078,7 +1323,7 @@ impl LltApp {
                 Err(err) => error = Some(format!("读取车站时刻表失败：{err}")),
             }
         }
-        self.station_board = board;
+        self.set_station_board(board);
         self.table_cursor = TableCursor::at(self.station_board.len());
         if let Some(err) = error {
             self.error = Some(err);
@@ -1088,7 +1333,7 @@ impl LltApp {
     fn refresh_od(&mut self) {
         self.error = None;
         self.online.cancel();
-        self.od_results.clear();
+        self.clear_od_results();
         self.od_transfers.clear();
         self.od_transfers_ready = false;
         self.od_plan_query = None;
@@ -1100,7 +1345,9 @@ impl LltApp {
         self.od_suggestions.clear();
         self.od_filter_from = None;
         self.od_filter_to = None;
+        self.od_filter_code.clear();
         self.od_filter_open = false;
+        self.filter_sheet_open = false;
         // 路线视图的「出发晚于」跟着查询重开：查今天就从现在（向上取整到步长）开始，
         // 查别的日期整天都算——列出来却已经开走的车比空列表更糟。
         self.route_state
@@ -1226,7 +1473,7 @@ impl LltApp {
         });
         match db.od_search_multi_on(&from_indices, &to_indices, date, OD_RESULT_LIMIT) {
             Ok((rows, truncated)) => {
-                self.od_results = rows;
+                self.set_od_results(rows);
                 self.table_cursor = TableCursor::at(self.od_results.len());
                 self.od_truncated = truncated;
                 if self.od_results.is_empty() {
@@ -1508,6 +1755,7 @@ impl LltApp {
     /// 这样连续按 ←/→ 能一路翻页，接着按 ↑/↓ 也是表格在响应。
     fn switch_tab(&mut self, tab: Tab, focus_input: bool) {
         self.tab = tab;
+        self.filter_sheet_open = false;
         self.table_cursor = TableCursor::at(self.row_count_of(tab));
         if focus_input {
             self.focus_request = Some(self.focus_field(tab));
@@ -1995,6 +2243,34 @@ impl LltApp {
         }
     }
 
+    /// 车次页界面是否值得显示筛选入口。
+    fn train_filter_visible(&self) -> bool {
+        self.train_filter_choices.has_choices()
+    }
+
+    /// 车次页筛选区块（带标题与「清除筛选」），返回是否改动。
+    fn train_filter_panel_ui(&mut self, ui: &mut Ui) -> bool {
+        if !self.train_filter_visible() {
+            return false;
+        }
+        let active = self.train_filter_code.is_active();
+        ui.scope(|ui| {
+            ui.spacing_mut().interact_size.y = theme::chip_height();
+            ui.spacing_mut().button_padding = theme::chip_padding();
+            ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+            ui.spacing_mut().item_spacing.y = 3.0;
+            let mut changed = false;
+            if filter_header_ui(ui, active) {
+                self.train_filter_code.clear();
+                changed = true;
+            }
+            changed |=
+                code_filter_rows_ui(ui, &mut self.train_filter_code, &self.train_filter_choices);
+            changed
+        })
+        .inner
+    }
+
     fn train_ui(&mut self, ui: &mut Ui, part: TabPart) {
         let bar = self.bottom_bar();
         let screen = self.safe_screen(ui.ctx());
@@ -2053,9 +2329,24 @@ impl LltApp {
         });
         if clear {
             self.train_query.clear();
-            self.train_results.clear();
+            self.clear_train_results();
+            self.train_filter_code.clear();
+            self.filter_sheet_open = false;
             // 清空是为了立刻重输，焦点留在（还给）输入框。
             self.focus_request = Some(FocusField::Train);
+        }
+        if part == TabPart::Controls && self.rail_on {
+            if self.train_filter_visible() {
+                rail_divider(ui);
+                if self.train_filter_panel_ui(ui) {
+                    self.table_cursor.reveal = true;
+                }
+            }
+        } else if part == TabPart::Stacked && !bar && self.train_filter_visible() {
+            ui.add_space(theme::GAP_XS);
+            if self.train_filter_panel_ui(ui) {
+                self.table_cursor.reveal = true;
+            }
         }
         if part == TabPart::Stacked {
             self.train_results_ui(ui, bar);
@@ -2089,9 +2380,18 @@ impl LltApp {
             return;
         }
 
+        let filtered_results: Vec<&TrainSummary> = self
+            .train_results
+            .iter()
+            .filter(|train| self.train_filter_code.matches_row(*train))
+            .collect();
+        if filtered_results.is_empty() {
+            empty_state(ui, "当前筛选没有车次", "调整筛选条件，或清除筛选。");
+            return;
+        }
         let selected_ymd = ymd(self.dates.train);
         let (running, not_running): (Vec<&TrainSummary>, Vec<&TrainSummary>) =
-            self.train_results.iter().partition(|train| {
+            filtered_results.into_iter().partition(|train| {
                 self.train_state(train, selected_ymd) == lltdb::date::RunState::Running
             });
         let rows: Vec<&TrainSummary> = running.iter().chain(not_running.iter()).copied().collect();
@@ -2272,46 +2572,58 @@ impl LltApp {
         clicked.is_some()
     }
 
-    /// 同城组内的车站筛选 chips；勾选变化后按新集合重新查一次停站。
-    fn station_filter_ui(&mut self, ui: &mut Ui) {
+    /// 车站页界面是否值得显示筛选入口。
+    fn station_filter_visible(&self) -> bool {
+        self.station_options.len() > 1 || self.station_filter_choices.has_choices()
+    }
+
+    /// 车站页是否有同城站快捷筛选行。
+    fn station_quick_visible(&self) -> bool {
+        self.station_options.len() > 1
+    }
+
+    /// 车站页是否有激活的筛选条件（同城站未全选，或选了车次条件）。
+    fn station_filter_active(&self) -> bool {
+        self.station_filter_code.is_active()
+            || (self.station_options.len() > 1
+                && self.station_selected.len() != self.station_options.len())
+    }
+
+    /// 同城站多选行（车站页筛选与快捷入口共用）；返回是否改动。
+    fn station_options_row_ui(&mut self, ui: &mut Ui) -> bool {
+        if self.station_options.len() <= 1 {
+            return false;
+        }
         let mut toggle = None;
         let mut select_all = false;
         let mut select_none = false;
-        ui.add_space(theme::GAP_XS);
-        ui.scope(|ui| {
-            ui.spacing_mut().interact_size.y = theme::chip_height();
-            ui.spacing_mut().button_padding = theme::chip_padding();
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = theme::GAP_XS;
-                ui.spacing_mut().item_spacing.y = 3.0;
-                ui.label(meta("筛选").weak());
-                ui.add_space(theme::GAP_XS);
-                for option in &self.station_options {
-                    let selected = self.station_selected.contains(&option.index);
-                    if ui
-                        .selectable_label(
-                            selected,
-                            RichText::new(&option.name).size(theme::FONT_META),
-                        )
-                        .clicked()
-                    {
-                        toggle = Some(option.index);
-                    }
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+            ui.spacing_mut().item_spacing.y = 3.0;
+            ui.label(meta("车站").weak());
+            for option in &self.station_options {
+                let selected = self.station_selected.contains(&option.index);
+                if ui
+                    .selectable_label(selected, RichText::new(&option.name).size(theme::FONT_META))
+                    .clicked()
+                {
+                    toggle = Some(option.index);
                 }
-                ui.add_space(theme::GAP_S);
-                if ui.add(egui::Button::new(meta("全选"))).clicked() {
-                    select_all = true;
-                }
-                if ui.add(egui::Button::new(meta("全不选"))).clicked() {
-                    select_none = true;
-                }
-            });
+            }
+            ui.add_space(theme::GAP_S);
+            if ui.add(egui::Button::new(meta("全选"))).clicked() {
+                select_all = true;
+            }
+            if ui.add(egui::Button::new(meta("全不选"))).clicked() {
+                select_none = true;
+            }
         });
         if let Some(index) = toggle {
             if !self.station_selected.remove(&index) {
                 self.station_selected.insert(index);
             }
             self.reload_station_board();
+            true
         } else if select_all {
             self.station_selected = self
                 .station_options
@@ -2319,10 +2631,72 @@ impl LltApp {
                 .map(|option| option.index)
                 .collect();
             self.reload_station_board();
+            true
         } else if select_none {
             self.station_selected.clear();
             self.reload_station_board();
+            true
+        } else {
+            false
         }
+    }
+
+    /// 触摸端车站页的快捷入口：只保留同城站多选一行，车次条件仍走底部筛选弹层。
+    fn station_quick_ui(&mut self, ui: &mut Ui) -> bool {
+        if !self.station_quick_visible() {
+            return false;
+        }
+        ui.add_space(theme::GAP_XS);
+        ui.scope(|ui| {
+            ui.spacing_mut().interact_size.y = theme::chip_height();
+            ui.spacing_mut().button_padding = theme::chip_padding();
+            self.station_options_row_ui(ui)
+        })
+        .inner
+    }
+
+    /// 车站页筛选内容：同城站多选 + 车次等级 / 单字头；返回是否有改动。
+    fn station_filter_body_ui(&mut self, ui: &mut Ui) -> bool {
+        let mut changed = self.station_options_row_ui(ui);
+        if self.station_filter_choices.has_choices() {
+            if self.station_options.len() > 1 {
+                ui.add_space(theme::GAP_XS);
+            }
+            changed |= code_filter_rows_ui(
+                ui,
+                &mut self.station_filter_code,
+                &self.station_filter_choices,
+            );
+        }
+        changed
+    }
+
+    /// 车站页筛选区块（带标题与「清除筛选」），返回是否改动。
+    fn station_filter_panel_ui(&mut self, ui: &mut Ui) -> bool {
+        if !self.station_filter_visible() {
+            return false;
+        }
+        let active = self.station_filter_active();
+        ui.scope(|ui| {
+            ui.spacing_mut().interact_size.y = theme::chip_height();
+            ui.spacing_mut().button_padding = theme::chip_padding();
+            ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+            ui.spacing_mut().item_spacing.y = 3.0;
+            let mut changed = false;
+            if filter_header_ui(ui, active) {
+                self.station_selected = self
+                    .station_options
+                    .iter()
+                    .map(|option| option.index)
+                    .collect();
+                self.station_filter_code.clear();
+                self.reload_station_board();
+                changed = true;
+            }
+            changed |= self.station_filter_body_ui(ui);
+            changed
+        })
+        .inner
     }
 
     fn station_ui(&mut self, ui: &mut Ui, part: TabPart) {
@@ -2409,8 +2783,10 @@ impl LltApp {
             self.station_suggestions.clear();
             self.station_options.clear();
             self.station_selected.clear();
+            self.station_filter_code.clear();
             self.station_board_for = None;
-            self.station_board.clear();
+            self.clear_station_board();
+            self.filter_sheet_open = false;
             self.focus_request = Some(FocusField::Station);
         } else if changed {
             self.refresh_station();
@@ -2435,13 +2811,32 @@ impl LltApp {
             }
         }
 
-        // 同城组内的车站筛选；勾选变化后按新集合重新查一次停站。
-        if self.station_options.len() > 1 {
-            if part == TabPart::Stacked && self.station_wide_band(ui) {
+        // 筛选入口：桌面左栏 / 竖排结果上方；触摸端改用底栏「筛选」弹层。
+        if part == TabPart::Controls && self.rail_on {
+            if self.station_filter_visible() {
+                rail_divider(ui);
+                let changed = self.station_filter_panel_ui(ui);
+                if changed {
+                    self.table_cursor.reveal = true;
+                }
+            }
+        } else if part == TabPart::Stacked && bar {
+            if self.station_quick_visible() && self.station_quick_ui(ui) {
+                self.table_cursor.reveal = true;
+            }
+        } else if part == TabPart::Controls && bar && !self.rail_on && self.station_quick_visible()
+        {
+            if self.station_quick_ui(ui) {
+                self.table_cursor.reveal = true;
+            }
+        } else if part == TabPart::Stacked && !bar && self.station_filter_visible() {
+            if self.station_wide_band(ui) {
                 // 左栏收起后结果区变宽：筛选与排序 / 计数并排成两栏，少占表格高度。
                 ui.add_space(theme::GAP_XS);
                 ui.columns(2, |columns| {
-                    self.station_filter_ui(&mut columns[0]);
+                    if self.station_filter_panel_ui(&mut columns[0]) {
+                        self.table_cursor.reveal = true;
+                    }
                     let (running, not_running) = self.running_split();
                     let row_count = running + not_running;
                     let mut sort_changed = false;
@@ -2462,7 +2857,10 @@ impl LltApp {
                     }
                 });
             } else {
-                self.station_filter_ui(ui);
+                ui.add_space(theme::GAP_XS);
+                if self.station_filter_panel_ui(ui) {
+                    self.table_cursor.reveal = true;
+                }
             }
         }
 
@@ -2498,10 +2896,18 @@ impl LltApp {
             empty_state(ui, "所选车站暂无经停列车", "换一个车站，或检查数据库。");
             return;
         }
-
-        let (mut running, mut not_running): (Vec<&StationStop>, Vec<&StationStop>) = self
+        let filtered_board: Vec<&StationStop> = self
             .station_board
             .iter()
+            .filter(|stop| self.station_filter_code.matches_row(*stop))
+            .collect();
+        if filtered_board.is_empty() {
+            empty_state(ui, "当前筛选没有车次", "调整筛选条件，或清除筛选。");
+            return;
+        }
+
+        let (mut running, mut not_running): (Vec<&StationStop>, Vec<&StationStop>) = filtered_board
+            .into_iter()
             .partition(|stop| stop.state == lltdb::date::RunState::Running);
         let row_count = running.len() + not_running.len();
         sort_station(&mut running, self.station_sort);
@@ -2615,6 +3021,212 @@ impl LltApp {
                 }
             },
         )
+    }
+
+    /// 站站表格视图是否值得显示筛选入口。
+    fn od_filter_visible(&self) -> bool {
+        self.od_has_filter_choices()
+    }
+
+    /// 站站表格是否有同城出发 / 到达快捷筛选。
+    fn od_station_quick_visible(&self) -> bool {
+        self.od_from_options.len() > 1 || self.od_to_options.len() > 1
+    }
+
+    /// 清理与另一侧不兼容的出发 / 到达选择，并返回两侧可用站集合。
+    fn od_filter_availability(&mut self) -> OdFilterAvailability {
+        let mut to = od_to_available(&self.od_results, self.od_filter_from.as_deref());
+        let mut changed = false;
+        if self
+            .od_filter_to
+            .as_ref()
+            .is_some_and(|name| !to.contains(name))
+        {
+            self.od_filter_to = None;
+            changed = true;
+        }
+        let mut from = od_from_available(&self.od_results, self.od_filter_to.as_deref());
+        if self
+            .od_filter_from
+            .as_ref()
+            .is_some_and(|name| !from.contains(name))
+        {
+            self.od_filter_from = None;
+            from = od_from_available(&self.od_results, self.od_filter_to.as_deref());
+            to = od_to_available(&self.od_results, None);
+            changed = true;
+        }
+        OdFilterAvailability { from, to, changed }
+    }
+
+    /// 站站表格是否有激活的筛选条件。
+    fn od_filter_active(&self) -> bool {
+        self.od_filter_from.is_some()
+            || self.od_filter_to.is_some()
+            || self.od_filter_code.is_active()
+    }
+
+    /// 触摸端站站表格上方的快捷入口：只放出发 / 到达车站 chips。
+    ///
+    /// 默认收成一行摘要（出发：全部 / 到达：全部），点开才铺完整 chips；
+    /// 车次等级 / 单字头仍由底栏「筛选」弹层负责。
+    fn od_station_quick_ui(&mut self, ui: &mut Ui) -> bool {
+        if !self.od_station_quick_visible() {
+            return false;
+        }
+        let availability = self.od_filter_availability();
+        let mut changed = availability.changed;
+        let active = self.od_filter_active();
+        ui.add_space(theme::GAP_XS);
+        ui.scope(|ui| {
+            ui.spacing_mut().interact_size.y = theme::chip_height();
+            ui.spacing_mut().button_padding = theme::chip_padding();
+            ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+            ui.spacing_mut().item_spacing.y = 3.0;
+            if !self.od_filter_open {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = theme::GAP_S;
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    for (label, picked) in [
+                        ("出发", self.od_filter_from.as_deref()),
+                        ("到达", self.od_filter_to.as_deref()),
+                    ] {
+                        let text = format!("{label}：{}", picked.unwrap_or("全部"));
+                        if ui
+                            .add(egui::Button::new(
+                                RichText::new(text).size(theme::FONT_META),
+                            ))
+                            .clicked()
+                        {
+                            self.od_filter_open = true;
+                        }
+                    }
+                    if active && ui.add(egui::Button::new(meta("清除筛选"))).clicked() {
+                        self.od_filter_from = None;
+                        self.od_filter_to = None;
+                        self.od_filter_code.clear();
+                        self.od_filter_open = false;
+                        changed = true;
+                    }
+                });
+            } else {
+                let mut drew = false;
+                if self.od_from_options.len() > 1 {
+                    ui.horizontal_wrapped(|ui| {
+                        changed |= Self::filter_chips(
+                            ui,
+                            "出发",
+                            &self.od_from_options,
+                            &availability.from,
+                            &mut self.od_filter_from,
+                        );
+                    });
+                    drew = true;
+                }
+                if self.od_to_options.len() > 1 {
+                    if drew {
+                        ui.add_space(theme::GAP_XS);
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        changed |= Self::filter_chips(
+                            ui,
+                            "到达",
+                            &self.od_to_options,
+                            &availability.to,
+                            &mut self.od_filter_to,
+                        );
+                    });
+                    drew = true;
+                }
+                if active || self.od_filter_open {
+                    if drew {
+                        ui.add_space(theme::GAP_XS);
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        if active && ui.add(egui::Button::new(meta("清除筛选"))).clicked() {
+                            self.od_filter_from = None;
+                            self.od_filter_to = None;
+                            self.od_filter_code.clear();
+                            self.od_filter_open = false;
+                            changed = true;
+                        }
+                        if ui.add(egui::Button::new(meta("收起"))).clicked() {
+                            self.od_filter_open = false;
+                        }
+                    });
+                }
+            }
+        });
+        changed
+    }
+
+    /// 站站筛选内容（车次等级 / 字头 + 同城出发 / 到达站），返回是否有改动。
+    fn od_filter_body_ui(&mut self, ui: &mut Ui) -> bool {
+        let availability = self.od_filter_availability();
+        let mut changed = availability.changed;
+        let mut drew_any = false;
+        if self.od_filter_choices.has_choices() {
+            changed |= code_filter_rows_ui(ui, &mut self.od_filter_code, &self.od_filter_choices);
+            drew_any = true;
+        }
+        if self.od_from_options.len() > 1 {
+            if drew_any {
+                ui.add_space(theme::GAP_XS);
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+                ui.spacing_mut().item_spacing.y = 3.0;
+                changed |= Self::filter_chips(
+                    ui,
+                    "出发",
+                    &self.od_from_options,
+                    &availability.from,
+                    &mut self.od_filter_from,
+                );
+            });
+            drew_any = true;
+        }
+        if self.od_to_options.len() > 1 {
+            if drew_any {
+                ui.add_space(theme::GAP_XS);
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+                ui.spacing_mut().item_spacing.y = 3.0;
+                changed |= Self::filter_chips(
+                    ui,
+                    "到达",
+                    &self.od_to_options,
+                    &availability.to,
+                    &mut self.od_filter_to,
+                );
+            });
+        }
+        changed
+    }
+
+    /// 站站筛选区块（带标题与「清除筛选」），返回是否改动。
+    fn od_filter_panel_ui(&mut self, ui: &mut Ui) -> bool {
+        if !self.od_filter_visible() {
+            return false;
+        }
+        let active = self.od_filter_active();
+        ui.scope(|ui| {
+            ui.spacing_mut().interact_size.y = theme::chip_height();
+            ui.spacing_mut().button_padding = theme::chip_padding();
+            ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+            ui.spacing_mut().item_spacing.y = 3.0;
+            let mut changed = false;
+            if filter_header_ui(ui, active) {
+                self.od_filter_from = None;
+                self.od_filter_to = None;
+                self.od_filter_code.clear();
+                changed = true;
+            }
+            changed |= self.od_filter_body_ui(ui);
+            changed
+        })
+        .inner
     }
 
     fn od_ui(&mut self, ui: &mut Ui, part: TabPart) {
@@ -2847,145 +3459,37 @@ impl LltApp {
             return;
         }
 
-        // 同城结果里按实际出发站/到达站筛选；两侧互为约束：
-        // 选定出发站后，没有对应直达车次的到达站 chip 会被禁用（反向同理）。
-        let from_options: BTreeSet<String> = self
-            .od_results
-            .iter()
-            .map(|hit| hit.from_station.clone())
-            .collect();
-        let to_options: BTreeSet<String> = self
-            .od_results
-            .iter()
-            .map(|hit| hit.to_station.clone())
-            .collect();
-        // 先清掉与另一侧筛选不兼容的选择，避免筛出空列表。
-        let mut to_available = od_to_available(&self.od_results, self.od_filter_from.as_deref());
-        if self
-            .od_filter_to
-            .as_ref()
-            .is_some_and(|name| !to_available.contains(name))
-        {
-            self.od_filter_to = None;
-        }
-        let mut from_available = od_from_available(&self.od_results, self.od_filter_to.as_deref());
-        if self
-            .od_filter_from
-            .as_ref()
-            .is_some_and(|name| !from_available.contains(name))
-        {
-            self.od_filter_from = None;
-            // 出发站被清掉后，到达站重新全部可用。
-            from_available = od_from_available(&self.od_results, self.od_filter_to.as_deref());
-            to_available = od_to_available(&self.od_results, None);
+        if self.od_filter_visible() {
+            if part == TabPart::Controls && self.rail_on {
+                rail_divider(ui);
+                if self.od_filter_panel_ui(ui) {
+                    self.table_cursor.reveal = true;
+                }
+            } else if part == TabPart::Stacked && !bar {
+                if self.od_wide_controls(ui) {
+                    // 桌面左栏收起后结果区变宽：筛选、排序、在线并排成三栏。
+                    ui.add_space(theme::GAP_XS);
+                    let show_sort = self
+                        .od_results
+                        .iter()
+                        .filter(|hit| self.od_filtered(hit))
+                        .count()
+                        > 1;
+                    self.od_wide_controls_ui(ui, show_sort);
+                } else {
+                    ui.add_space(theme::GAP_XS);
+                    if self.od_filter_panel_ui(ui) {
+                        self.table_cursor.reveal = true;
+                    }
+                }
+            }
         }
 
-        if from_options.len() > 1 || to_options.len() > 1 {
-            if part == TabPart::Controls && self.rail_on {
-                // 只画分隔线，不再写「筛选」：两组 chip 自己带着「出发 / 到达」。
-                rail_divider(ui);
-            }
-            let had_filter = self.od_filter_from.is_some() || self.od_filter_to.is_some();
-            if part == TabPart::Stacked && self.od_wide_controls(ui) {
-                // 桌面左栏收起后结果区变宽：两组筛选与排序、在线开关并排成三栏，
-                // 不再一行一组往下堆。
-                ui.add_space(theme::GAP_XS);
-                let show_sort = self
-                    .od_results
-                    .iter()
-                    .filter(|hit| self.od_filtered(hit))
-                    .count()
-                    > 1;
-                self.od_wide_controls_ui(
-                    ui,
-                    &from_options,
-                    &to_options,
-                    &from_available,
-                    &to_available,
-                    had_filter,
-                    show_sort,
-                );
-            } else {
-                // 触摸屏上两组 chips 合起来能铺四行（北京 → 天津 + 模糊就是 4 行 ≈ 屏高
-                // 的六分之一），把结果表挤得只剩六七行；默认收成一行摘要，点摘要才展开
-                // 完整 chips。展开后不再多占一行（「收起」跟在 chips 末尾），桌面一行铺得
-                // 下，保持原样，少一次点击。
-                let foldable = self.bottom_bar();
-                let collapsed = foldable && !self.od_filter_open;
-                ui.add_space(theme::GAP_XS);
-                // 这一块是「筛子」，不是主操作：整块压矮一档，别把表格挤下去。
-                ui.scope(|ui| {
-                    ui.spacing_mut().interact_size.y = theme::chip_height();
-                    ui.spacing_mut().button_padding = theme::chip_padding();
-                    ui.spacing_mut().item_spacing.x = theme::GAP_XS;
-                    ui.spacing_mut().item_spacing.y = 3.0;
-                    if collapsed {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing.x = theme::GAP_S;
-                            ui.spacing_mut().item_spacing.y = 3.0;
-                            for (label, picked) in [
-                                ("出发", self.od_filter_from.as_deref()),
-                                ("到达", self.od_filter_to.as_deref()),
-                            ] {
-                                let text = format!("{label}：{}", picked.unwrap_or("全部"));
-                                let response = ui.add(egui::Button::new(
-                                    RichText::new(text).size(theme::FONT_META),
-                                ));
-                                if response.clicked() {
-                                    self.od_filter_open = true;
-                                }
-                            }
-                            if had_filter && ui.add(egui::Button::new(meta("清除筛选"))).clicked()
-                            {
-                                self.od_filter_from = None;
-                                self.od_filter_to = None;
-                            }
-                        });
-                    } else {
-                        // 出发、到达**各占一行**：合成一条可换行的流时，两组会在窄栏里从
-                        // 同一行中间接上（「…清河 到达 全部…」），分组边界看不出来；
-                        // 各占一行只多一行高度，换来一眼能分清「这组在筛哪一头」。
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing.x = theme::GAP_XS;
-                            ui.spacing_mut().item_spacing.y = 3.0;
-                            Self::filter_chips(
-                                ui,
-                                "出发",
-                                &from_options,
-                                &from_available,
-                                &mut self.od_filter_from,
-                            );
-                        });
-                        // 两组之间的空隙比一行内的 chip 间距稍大一点：没有「筛选」灰标题后，
-                        // 出发 / 到达两组的边界就靠这一档间距分出来。
-                        ui.add_space(theme::GAP_XS);
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing.x = theme::GAP_XS;
-                            ui.spacing_mut().item_spacing.y = 3.0;
-                            Self::filter_chips(
-                                ui,
-                                "到达",
-                                &to_options,
-                                &to_available,
-                                &mut self.od_filter_to,
-                            );
-                            if had_filter {
-                                ui.add_space(theme::GAP_S);
-                                if ui.add(egui::Button::new(meta("清除筛选"))).clicked() {
-                                    self.od_filter_from = None;
-                                    self.od_filter_to = None;
-                                    self.od_filter_open = false;
-                                }
-                            }
-                            if foldable {
-                                ui.add_space(theme::GAP_S);
-                                if ui.add(egui::Button::new(meta("收起"))).clicked() {
-                                    self.od_filter_open = false;
-                                }
-                            }
-                        });
-                    }
-                });
+        if bar && self.od_station_quick_visible() {
+            let show_quick =
+                part == TabPart::Stacked || (part == TabPart::Controls && !self.rail_on);
+            if show_quick && self.od_station_quick_ui(ui) {
+                self.table_cursor.reveal = true;
             }
         }
 
@@ -2997,21 +3501,14 @@ impl LltApp {
         }
     }
 
-    /// 桌面左栏收起后的站站筛选带：出发 / 到达 / 排序与在线并排三栏。
+    /// 桌面左栏收起后的站站筛选带：车次条件 / 出发到达 / 排序与在线并排三栏。
     ///
     /// 多栏只在足够宽时走（[`Self::od_wide_controls`]）；窄栏 / 触摸屏仍按原来的
-    /// 摘要或两行铺。排序与在线开关也在这里画，结果区不再重复一份。
-    #[allow(clippy::too_many_arguments)]
-    fn od_wide_controls_ui(
-        &mut self,
-        ui: &mut Ui,
-        from_options: &BTreeSet<String>,
-        to_options: &BTreeSet<String>,
-        from_available: &BTreeSet<String>,
-        to_available: &BTreeSet<String>,
-        had_filter: bool,
-        show_sort: bool,
-    ) {
+    /// 两行铺或弹层。排序与在线开关也在这里画，结果区不再重复一份。
+    fn od_wide_controls_ui(&mut self, ui: &mut Ui, show_sort: bool) {
+        let availability = self.od_filter_availability();
+        let mut changed = availability.changed;
+        let had_filter = self.od_filter_active();
         let mut sort_changed = false;
         ui.columns(3, |columns| {
             for column in columns.iter_mut().take(2) {
@@ -3020,25 +3517,38 @@ impl LltApp {
                 column.spacing_mut().item_spacing.x = theme::GAP_XS;
                 column.spacing_mut().item_spacing.y = 3.0;
             }
-            columns[0].horizontal_wrapped(|ui| {
-                Self::filter_chips(
-                    ui,
-                    "出发",
-                    from_options,
-                    from_available,
-                    &mut self.od_filter_from,
+            if self.od_filter_choices.has_choices() {
+                changed |= code_filter_rows_ui(
+                    &mut columns[0],
+                    &mut self.od_filter_code,
+                    &self.od_filter_choices,
                 );
-            });
-            columns[1].horizontal_wrapped(|ui| {
-                Self::filter_chips(ui, "到达", to_options, to_available, &mut self.od_filter_to);
-                if had_filter {
-                    ui.add_space(theme::GAP_S);
-                    if ui.add(egui::Button::new(meta("清除筛选"))).clicked() {
-                        self.od_filter_from = None;
-                        self.od_filter_to = None;
-                    }
+            }
+            if self.od_from_options.len() > 1 {
+                columns[1].horizontal_wrapped(|ui| {
+                    changed |= Self::filter_chips(
+                        ui,
+                        "出发",
+                        &self.od_from_options,
+                        &availability.from,
+                        &mut self.od_filter_from,
+                    );
+                });
+            }
+            if self.od_to_options.len() > 1 {
+                if self.od_from_options.len() > 1 {
+                    columns[1].add_space(theme::GAP_XS);
                 }
-            });
+                columns[1].horizontal_wrapped(|ui| {
+                    changed |= Self::filter_chips(
+                        ui,
+                        "到达",
+                        &self.od_to_options,
+                        &availability.to,
+                        &mut self.od_filter_to,
+                    );
+                });
+            }
             columns[2].horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = theme::GAP_S;
                 if show_sort {
@@ -3053,9 +3563,15 @@ impl LltApp {
                 if self.online_enabled {
                     online_status(ui, &mut self.online);
                 }
+                if had_filter && ui.add(egui::Button::new(meta("清除筛选"))).clicked() {
+                    self.od_filter_from = None;
+                    self.od_filter_to = None;
+                    self.od_filter_code.clear();
+                    changed = true;
+                }
             });
         });
-        if sort_changed {
+        if sort_changed || changed {
             self.table_cursor.reveal = true;
         }
     }
@@ -3301,6 +3817,7 @@ impl LltApp {
         keys: &[crate::online::Key],
         from_filter: Option<&str>,
         to_filter: Option<&str>,
+        code_filter: TrainCodeFilter,
     ) -> Vec<OdResult> {
         let mut extra = Vec::new();
         let mut seen = std::collections::HashSet::new();
@@ -3327,8 +3844,10 @@ impl LltApp {
                     continue;
                 }
                 if let Some(result) = online_od_result(&row.ticket, date) {
-                    // 在线补录行也要过「出发 / 到达」筛选，不能因为它是补录行就绕过。
-                    if od_station_filter_matches(&result, from_filter, to_filter) {
+                    // 在线补录行也要过车站 / 车次筛选，不能因为它是补录行就绕过。
+                    if od_station_filter_matches(&result, from_filter, to_filter)
+                        && code_filter.matches_row(&result)
+                    {
                         extra.push(result);
                     }
                 }
@@ -3344,13 +3863,7 @@ impl LltApp {
         let filtered: Vec<&OdResult> = self
             .od_results
             .iter()
-            .filter(|hit| {
-                od_station_filter_matches(
-                    hit,
-                    self.od_filter_from.as_deref(),
-                    self.od_filter_to.as_deref(),
-                )
-            })
+            .filter(|hit| self.od_filtered(hit))
             .collect();
         let date = self.dates.get(self.tab);
         let aliases = self.od_online_aliases();
@@ -3425,6 +3938,7 @@ impl LltApp {
                 &online_keys,
                 self.od_filter_from.as_deref(),
                 self.od_filter_to.as_deref(),
+                self.od_filter_code,
             )
         } else {
             Vec::new()
@@ -3442,11 +3956,7 @@ impl LltApp {
                 None if self.od_results.is_empty() => {
                     empty_state(ui, "站站", "输入出发站和到达站，查询可直达的列车。")
                 }
-                None => empty_state(
-                    ui,
-                    "当前筛选没有车次",
-                    "调整出发站/到达站筛选，或清除筛选。",
-                ),
+                None => empty_state(ui, "当前筛选没有车次", "调整筛选条件，或清除筛选。"),
             }
             return;
         }
@@ -3493,7 +4003,7 @@ impl LltApp {
                 "候选超过 {OD_RESULT_LIMIT} 趟，只显示前 {OD_RESULT_LIMIT} 趟"
             ))
         } else if filtered.len() != self.od_results.len() {
-            Some(format!("共 {} 趟", self.od_results.len()))
+            Some(format!("筛选前共 {} 趟", self.od_results.len()))
         } else {
             None
         };
@@ -3612,7 +4122,8 @@ impl LltApp {
         options: &BTreeSet<String>,
         available: &BTreeSet<String>,
         selected: &mut Option<String>,
-    ) {
+    ) -> bool {
+        let mut changed = false;
         ui.label(meta(label).weak());
         if ui
             .selectable_label(
@@ -3622,6 +4133,7 @@ impl LltApp {
             .clicked()
         {
             *selected = None;
+            changed = true;
         }
         for option in options {
             let active = selected.as_deref() == Some(option.as_str());
@@ -3632,11 +4144,13 @@ impl LltApp {
             );
             if response.clicked() {
                 *selected = Some(option.clone());
+                changed = true;
             }
             if !enabled {
                 response.on_disabled_hover_text(format!("另一侧已选车站没有到{option}的直达车次"));
             }
         }
+        changed
     }
 
     /// 站站结果表。
@@ -4389,12 +4903,14 @@ impl eframe::App for LltApp {
         let insets = self.safe_insets(ui.ctx());
         if insets == MarginF32::ZERO {
             self.body(ui);
+            self.filter_sheet_overlay(ui.ctx());
             return;
         }
         ui.painter().rect_filled(full, 0.0, ui.visuals().panel_fill);
         // `Rect - MarginF32` 是 epaint 自带实现：左上角加、右下角减。
         let safe = full - insets;
         ui.scope_builder(egui::UiBuilder::new().max_rect(safe), |ui| self.body(ui));
+        self.filter_sheet_overlay(ui.ctx());
     }
 
     /// 正常关窗时兜底一次（`persist` 的去抖窗口内可能还没写）。
@@ -4815,21 +5331,9 @@ impl LltApp {
 
     /// 站站结果里出发 / 到达是否有多座可选车站（决定显示不显示两组筛选）。
     fn od_has_filter_choices(&self) -> bool {
-        let mut from: Option<&str> = None;
-        let mut to: Option<&str> = None;
-        for hit in &self.od_results {
-            match from {
-                None => from = Some(hit.from_station.as_str()),
-                Some(name) if name != hit.from_station => return true,
-                _ => {}
-            }
-            match to {
-                None => to = Some(hit.to_station.as_str()),
-                Some(name) if name != hit.to_station => return true,
-                _ => {}
-            }
-        }
-        false
+        self.od_filter_choices.has_choices()
+            || self.od_from_options.len() > 1
+            || self.od_to_options.len() > 1
     }
 
     /// 站站表格视图在结果区顶上的多栏控件带是否启用（筛选 + 排序 + 在线同一排）。
@@ -4839,7 +5343,7 @@ impl LltApp {
 
     /// 车站页在左栏收起后把同城站筛选与排序并成两栏。
     fn station_wide_band(&self, ui: &Ui) -> bool {
-        self.results_controls_in_columns(ui) && self.station_options.len() > 1
+        self.results_controls_in_columns(ui) && self.station_filter_visible()
     }
 
     /// 当前页有没有动作可放：没输入时底栏只剩一条空栏，不如收起来。
@@ -4894,20 +5398,211 @@ impl LltApp {
         });
     }
 
-    /// 站站的动作行：清空 + 列设置 + 在线查询（开关 / 状态），开行计数贴右。
+    /// 筛选条件数（用于底栏按钮的激活计数）。
+    fn code_filter_active_count(filter: TrainCodeFilter) -> usize {
+        usize::from(filter.classes.is_active()) + usize::from(filter.letter.is_active())
+    }
+
+    /// 当前页的筛选条件数。
+    fn filter_active_count(&self, tab: Tab) -> usize {
+        match tab {
+            Tab::Od => {
+                usize::from(self.od_filter_from.is_some())
+                    + usize::from(self.od_filter_to.is_some())
+                    + Self::code_filter_active_count(self.od_filter_code)
+            }
+            Tab::Train => Self::code_filter_active_count(self.train_filter_code),
+            Tab::Station => {
+                usize::from(
+                    self.station_options.len() > 1
+                        && self.station_selected.len() != self.station_options.len(),
+                ) + Self::code_filter_active_count(self.station_filter_code)
+            }
+            Tab::Data => 0,
+        }
+    }
+
+    /// 触摸端底栏的筛选入口：替换原先低频的「清空」按钮。
+    fn filter_entry_ui(&mut self, ui: &mut Ui, tab: Tab, visible: bool) {
+        if !visible {
+            return;
+        }
+        let count = self.filter_active_count(tab);
+        let label = if count > 0 {
+            format!("筛选 · {count}")
+        } else {
+            "筛选".to_owned()
+        };
+        let height = theme::bar_height() - 8.0;
+        let mut button = egui::Button::new(meta(label))
+            .min_size(egui::vec2(0.0, height))
+            .frame(true);
+        if count > 0 {
+            button = button.fill(ui.visuals().selection.bg_fill);
+        }
+        if ui.add(button).clicked() {
+            self.filter_sheet_open = !self.filter_sheet_open;
+        }
+    }
+
+    /// 清除当前页的全部筛选条件。
+    fn clear_filters(&mut self, tab: Tab) {
+        match tab {
+            Tab::Od => {
+                self.od_filter_from = None;
+                self.od_filter_to = None;
+                self.od_filter_code.clear();
+                self.od_filter_open = false;
+            }
+            Tab::Train => self.train_filter_code.clear(),
+            Tab::Station => {
+                self.station_selected = self
+                    .station_options
+                    .iter()
+                    .map(|option| option.index)
+                    .collect();
+                self.station_filter_code.clear();
+                self.reload_station_board();
+            }
+            Tab::Data => {}
+        }
+        self.table_cursor.reveal = true;
+    }
+
+    /// 触摸端筛选弹层：从底栏「筛选」打开，所有条件集中在一处，
+    /// 不再把结果表上方挤掉几行。
+    fn filter_sheet_overlay(&mut self, ctx: &egui::Context) {
+        if !self.filter_sheet_open || !self.bottom_bar() {
+            return;
+        }
+        let tab = self.tab;
+        let visible = match tab {
+            Tab::Od => self.od_view == OdView::Table && self.od_filter_visible(),
+            Tab::Train => self.train_filter_visible(),
+            Tab::Station => self.station_filter_visible(),
+            Tab::Data => false,
+        };
+        if !visible {
+            self.filter_sheet_open = false;
+            return;
+        }
+        let screen = self.safe_screen(ctx);
+        let outer_margin = 12.0;
+        let inner_margin = 16.0;
+        // Frame 的 inner_margin 是在内容宽度之外再加一圈，所以这里先把两侧边距扣掉，
+        // 真机上才不会顶到屏幕边缘、把圆角裁掉。
+        let width = (screen.x - outer_margin * 2.0 - inner_margin * 2.0).clamp(240.0, 480.0);
+        // 弹窗别缩成一条窄卡片：给足纵向空间，筛选行较少时也保持稳定的拇指操作区。
+        let sheet_height = (screen.y * 0.5).clamp(320.0, 560.0);
+        let header_height = theme::control_height();
+        let footer_height = theme::bar_height();
+        let body_height = (sheet_height
+            - header_height
+            - footer_height
+            - theme::GAP_S * 2.0
+            - inner_margin * 2.0)
+            .max(140.0);
+        let actual_height =
+            body_height + header_height + footer_height + theme::GAP_S * 2.0 + inner_margin * 2.0;
+        let frame = egui::Frame::new()
+            .fill(ctx.style_of(ctx.theme()).visuals.panel_fill)
+            .stroke(
+                ctx.style_of(ctx.theme())
+                    .visuals
+                    .widgets
+                    .noninteractive
+                    .bg_stroke,
+            )
+            .corner_radius(egui::CornerRadius::same(14))
+            .inner_margin(inner_margin as i8);
+        let size_key = (width.round() as i32, actual_height.round() as i32);
+        let mut close = false;
+        let mut clear = false;
+        let _ = egui::Modal::new(egui::Id::unique((
+            "llt-filter-sheet",
+            tab.label(),
+            size_key,
+        )))
+        .frame(frame)
+        .backdrop_color(egui::Color32::from_black_alpha(140))
+        .show(ctx, |ui| {
+            ui.set_width(width);
+            ui.set_min_height(actual_height - inner_margin * 2.0);
+            ui.horizontal(|ui| {
+                ui.label(bold(format!("筛选 · {}", tab.label())).size(theme::FONT_SECTION));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(setting_label("完成"))
+                                .min_size(egui::vec2(0.0, theme::control_height())),
+                        )
+                        .clicked()
+                    {
+                        close = true;
+                    }
+                });
+            });
+            ui.add_space(theme::GAP_XS);
+            ui.scope(|ui| {
+                ui.spacing_mut().interact_size.y = theme::control_height();
+                ui.spacing_mut().button_padding = theme::chip_padding();
+                ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+                ui.spacing_mut().item_spacing.y = theme::GAP_S;
+                egui::ScrollArea::vertical()
+                    .id_salt("filter_sheet_scroll")
+                    .min_scrolled_height(body_height)
+                    .max_height(body_height)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let changed = match tab {
+                            Tab::Od => self.od_filter_body_ui(ui),
+                            Tab::Train => code_filter_rows_ui(
+                                ui,
+                                &mut self.train_filter_code,
+                                &self.train_filter_choices,
+                            ),
+                            Tab::Station => self.station_filter_body_ui(ui),
+                            Tab::Data => false,
+                        };
+                        if changed {
+                            self.table_cursor.reveal = true;
+                        }
+                    });
+            });
+            ui.add_space(theme::GAP_S);
+            ui.separator();
+            ui.add_space(theme::GAP_XS);
+            let height = theme::bar_height() - 8.0;
+            let active = self.filter_active_count(tab) > 0;
+            if ui
+                .add_enabled(
+                    active,
+                    egui::Button::new(setting_label("清除筛选"))
+                        .min_size(egui::vec2(ui.available_width(), height)),
+                )
+                .clicked()
+            {
+                clear = true;
+            }
+        });
+        if clear {
+            self.clear_filters(tab);
+        }
+        if close {
+            self.filter_sheet_open = false;
+        }
+    }
+
+    /// 站站的动作行：筛选 / 列设置 / 在线查询（开关 / 状态），开行计数贴右。
     ///
     /// 触摸屏底栏就两行（排序 chips + 这一行），所以在线查询的状态不单独占一行，
     /// 而是接在计数后面当 note；失败了也只给一个「重试」。
     fn od_bar(&mut self, ui: &mut Ui) {
-        let height = theme::bar_height() - 8.0;
-        let has_query = !self.od_from.trim().is_empty() || !self.od_to.trim().is_empty();
-        if has_query
-            && ui
-                .add(egui::Button::new(meta("清空")).min_size(egui::vec2(0.0, height)))
-                .clicked()
-        {
-            self.clear_od();
-        }
+        self.filter_entry_ui(
+            ui,
+            Tab::Od,
+            self.od_view == OdView::Table && self.od_filter_visible(),
+        );
         // 手机竖屏的「列设置」在顶栏右上（`header_columns`）；横屏没有顶栏，仍在这里
         // （触屏没有右键表头，查询行末尾又容易被键盘顶走）。
         let screen = self.safe_screen(ui.ctx());
@@ -4963,20 +5658,9 @@ impl LltApp {
         self.refresh_od();
     }
 
-    /// 按车次的动作行：清空 + 计数。
+    /// 按车次的动作行：筛选 + 计数。
     fn train_bar(&mut self, ui: &mut Ui) {
-        let height = theme::bar_height() - 8.0;
-        let has_query = !self.train_query.trim().is_empty();
-        if has_query
-            && ui
-                .add(egui::Button::new(meta("清空")).min_size(egui::vec2(0.0, height)))
-                .clicked()
-        {
-            self.train_query.clear();
-            self.train_results.clear();
-            // 清空是为了立刻重输，焦点留在（还给）输入框。
-            self.focus_request = Some(FocusField::Train);
-        }
+        self.filter_entry_ui(ui, Tab::Train, self.train_filter_visible());
         // 手机竖屏的「列设置」在顶栏右上（`header_columns`）；横屏没有顶栏，仍在这里
         // （触屏没有右键表头，查询行末尾又容易被键盘顶走）。
         let screen = self.safe_screen(ui.ctx());
@@ -5000,22 +5684,9 @@ impl LltApp {
         });
     }
 
-    /// 按车站的动作行：清空 / 模糊 + 计数。
+    /// 按车站的动作行：筛选 + 计数。
     fn station_bar(&mut self, ui: &mut Ui) {
-        let height = theme::bar_height() - 8.0;
-        if !self.station_query.trim().is_empty()
-            && ui
-                .add(egui::Button::new(meta("清空")).min_size(egui::vec2(0.0, height)))
-                .clicked()
-        {
-            self.station_query.clear();
-            self.station_suggestions.clear();
-            self.station_options.clear();
-            self.station_selected.clear();
-            self.station_board_for = None;
-            self.station_board.clear();
-            self.focus_request = Some(FocusField::Station);
-        }
+        self.filter_entry_ui(ui, Tab::Station, self.station_filter_visible());
         // 手机竖屏的「列设置」在顶栏右上（`header_columns`）；横屏没有顶栏，仍在这里
         // （触屏没有右键表头，查询行末尾又容易被键盘顶走）。
         let screen = self.safe_screen(ui.ctx());
@@ -5046,21 +5717,29 @@ impl LltApp {
     fn running_split(&self) -> (usize, usize) {
         let selected = ymd(self.dates.get(self.tab));
         match self.tab {
-            Tab::Train => self.train_results.iter().fold((0, 0), |(on, off), train| {
-                if self.train_state(train, selected) == lltdb::date::RunState::Running {
-                    (on + 1, off)
-                } else {
-                    (on, off + 1)
-                }
-            }),
-            // 车站 / 站站两页的状态是查询时按页面日期算好的，直接数。
-            Tab::Station => self.station_board.iter().fold((0, 0), |(on, off), stop| {
-                if stop.state == lltdb::date::RunState::Running {
-                    (on + 1, off)
-                } else {
-                    (on, off + 1)
-                }
-            }),
+            Tab::Train => self
+                .train_results
+                .iter()
+                .filter(|train| self.train_filter_code.matches_row(*train))
+                .fold((0, 0), |(on, off), train| {
+                    if self.train_state(train, selected) == lltdb::date::RunState::Running {
+                        (on + 1, off)
+                    } else {
+                        (on, off + 1)
+                    }
+                }),
+            // 车站 / 站站两页的状态是查询时按页面日期算好的，直接数（车站页要过车次筛选）。
+            Tab::Station => self
+                .station_board
+                .iter()
+                .filter(|stop| self.station_filter_code.matches_row(*stop))
+                .fold((0, 0), |(on, off), stop| {
+                    if stop.state == lltdb::date::RunState::Running {
+                        (on + 1, off)
+                    } else {
+                        (on, off + 1)
+                    }
+                }),
             Tab::Od => self
                 .od_results
                 .iter()
@@ -5076,13 +5755,13 @@ impl LltApp {
         }
     }
 
-    /// 站站结果是否通过了「出发站 / 到达站」筛选（两侧互为约束）。
+    /// 站站结果是否通过了「出发站 / 到达站」与车次筛选。
     fn od_filtered(&self, hit: &OdResult) -> bool {
         od_station_filter_matches(
             hit,
             self.od_filter_from.as_deref(),
             self.od_filter_to.as_deref(),
-        )
+        ) && self.od_filter_code.matches_row(hit)
     }
 
     /// 系统「返回」（Android 的左/右边缘滑动、返回键都是它）。
@@ -5094,7 +5773,9 @@ impl LltApp {
         if !ctx.input(|input| input.key_pressed(egui::Key::BrowserBack)) {
             return;
         }
-        if close_columns_ui(ctx) {
+        if self.filter_sheet_open {
+            self.filter_sheet_open = false;
+        } else if close_columns_ui(ctx) {
             // 列清单：返回键先收它，再轮到详情/退出。
         } else if self.via_side_open {
             // 宽屏经由分栏：它比经由弹窗更靠「外」，先收它。
@@ -5137,7 +5818,9 @@ impl LltApp {
         }
         // 先看这一下 Esc 有没有「自己的东西」可关；没有就不消费，
         // 留给 egui 的日期选择 / 下拉（它们只在没被吃掉时才能收到 Esc）。
-        let target = if columns_ui_open(ctx) {
+        let target = if self.filter_sheet_open {
+            Some(EscapeTarget::FilterSheet)
+        } else if columns_ui_open(ctx) {
             Some(EscapeTarget::Columns)
         } else if self.via_page_open {
             Some(EscapeTarget::ViaPage)
@@ -5155,6 +5838,7 @@ impl LltApp {
             return;
         }
         match target {
+            EscapeTarget::FilterSheet => self.filter_sheet_open = false,
             EscapeTarget::Columns => {
                 close_columns_ui(ctx);
             }
@@ -9477,6 +10161,7 @@ pub(crate) fn sort_chips(
 
 /// Esc 一次只关最上面的一层。
 enum EscapeTarget {
+    FilterSheet,
     Columns,
     ViaPage,
     ViaSide,
@@ -12883,6 +13568,7 @@ mod tests {
             &keys,
             Some("北京站"),
             None,
+            TrainCodeFilter::new(),
         );
         assert_eq!(rows.len(), 1, "筛选北京站只该留下北京站始发的在线车次");
         assert_eq!(rows[0].code, "G101");
@@ -12896,9 +13582,98 @@ mod tests {
             &keys,
             Some("北京西站"),
             Some("良乡"),
+            TrainCodeFilter::new(),
         );
         assert_eq!(rows.len(), 1, "出发站 / 到达站都匹配时仍应保留在线车次");
         assert_eq!(rows[0].code, "G102");
+    }
+
+    #[test]
+    fn filter_choices_follow_present_classes_and_letters() {
+        let rows = [
+            od_row("G1", "08:00", 480, "09:00", 540),
+            od_row("D2", "08:10", 490, "09:10", 550),
+            od_row("C3", "08:20", 500, "09:20", 560),
+            od_row("S4", "08:30", 510, "09:30", 570),
+        ];
+        let choices = filter_choices(rows.iter());
+        assert_eq!(
+            choices.classes,
+            vec![
+                TrainClass::HighSpeed,
+                TrainClass::Regular,
+                TrainClass::Suburban
+            ]
+        );
+        assert_eq!(choices.letters, vec!['C', 'D', 'G', 'S']);
+        assert!(choices.has_choices());
+
+        // 只有一种等级 / 一个字头时没有可筛项。
+        let only_g = [od_row("G5", "08:00", 480, "09:00", 540)];
+        let choices = filter_choices(only_g.iter());
+        assert!(!choices.has_choices());
+    }
+
+    #[test]
+    fn online_rows_follow_code_filter() {
+        let date = Date::new(2026, 12, 12).unwrap();
+        let ticket = |code: &str| OnlineRow {
+            fare: OnlineFare::default(),
+            ticket: OnlineTicket {
+                code: code.to_owned(),
+                from_station_name: "北京南".to_owned(),
+                to_station_name: "上海虹桥".to_owned(),
+                start_time: "08:00".to_owned(),
+                arrive_time: "12:00".to_owned(),
+                button_text: "预订".to_owned(),
+                ..Default::default()
+            },
+        };
+        let mut online = OnlineQueries::default();
+        online.seed_for_test(
+            date,
+            "北京南",
+            "上海虹桥",
+            vec![ticket("G101"), ticket("D102")],
+        );
+        let keys = [crate::online::Key {
+            from: "北京南".to_owned(),
+            to: "上海虹桥".to_owned(),
+            date,
+        }];
+        let from_group = ["北京南".to_owned()];
+        let to_group = ["上海虹桥".to_owned()];
+        let mut filter = TrainCodeFilter::new();
+        filter.classes.select(TrainClass::HighSpeed, true);
+        let rows = LltApp::od_online_rows(
+            &online,
+            date,
+            &[],
+            &from_group,
+            &to_group,
+            &keys,
+            None,
+            None,
+            filter,
+        );
+        assert_eq!(rows.len(), 1, "选高速只保留 G 字头在线车次");
+        assert_eq!(rows[0].code, "G101");
+
+        let mut filter = TrainCodeFilter::new();
+        filter.letter.select(Some('d'));
+        let rows = LltApp::od_online_rows(
+            &online,
+            date,
+            &[],
+            &from_group,
+            &to_group,
+            &keys,
+            None,
+            None,
+            filter,
+        );
+        assert_eq!(rows.len(), 1, "选 D 字头只保留 D 字头在线车次");
+        assert_eq!(rows[0].code, "D102");
     }
 
     #[test]
