@@ -3296,6 +3296,7 @@ impl LltApp {
     /// 只新增在线独有车次；两边都有的车次仍保留本地行，不用在线行覆盖。
     /// 合成行的 `train_index = ONLINE_TRAIN_INDEX`：本地没有这趟车，点击时用行自己的
     /// 车次号开在线详情（见 `od_pick` / `open_online_train`），不能当本地下标用。
+    #[allow(clippy::too_many_arguments)]
     fn od_online_rows(
         online: &OnlineQueries,
         date: Date,
@@ -3303,6 +3304,8 @@ impl LltApp {
         from_group: &[String],
         to_group: &[String],
         keys: &[crate::online::Key],
+        from_filter: Option<&str>,
+        to_filter: Option<&str>,
     ) -> Vec<OdResult> {
         let mut extra = Vec::new();
         let mut seen = std::collections::HashSet::new();
@@ -3329,7 +3332,10 @@ impl LltApp {
                     continue;
                 }
                 if let Some(result) = online_od_result(&row.ticket, date) {
-                    extra.push(result);
+                    // 在线补录行也要过「出发 / 到达」筛选，不能因为它是补录行就绕过。
+                    if od_station_filter_matches(&result, from_filter, to_filter) {
+                        extra.push(result);
+                    }
                 }
             }
         }
@@ -3344,13 +3350,11 @@ impl LltApp {
             .od_results
             .iter()
             .filter(|hit| {
-                self.od_filter_from
-                    .as_ref()
-                    .is_none_or(|name| &hit.from_station == name)
-                    && self
-                        .od_filter_to
-                        .as_ref()
-                        .is_none_or(|name| &hit.to_station == name)
+                od_station_filter_matches(
+                    hit,
+                    self.od_filter_from.as_deref(),
+                    self.od_filter_to.as_deref(),
+                )
             })
             .collect();
         let date = self.dates.get(self.tab);
@@ -3424,6 +3428,8 @@ impl LltApp {
                 &self.od_from_stations,
                 &self.od_to_stations,
                 &online_keys,
+                self.od_filter_from.as_deref(),
+                self.od_filter_to.as_deref(),
             )
         } else {
             Vec::new()
@@ -5077,13 +5083,11 @@ impl LltApp {
 
     /// 站站结果是否通过了「出发站 / 到达站」筛选（两侧互为约束）。
     fn od_filtered(&self, hit: &OdResult) -> bool {
-        self.od_filter_from
-            .as_ref()
-            .is_none_or(|name| &hit.from_station == name)
-            && self
-                .od_filter_to
-                .as_ref()
-                .is_none_or(|name| &hit.to_station == name)
+        od_station_filter_matches(
+            hit,
+            self.od_filter_from.as_deref(),
+            self.od_filter_to.as_deref(),
+        )
     }
 
     /// 系统「返回」（Android 的左/右边缘滑动、返回键都是它）。
@@ -9266,6 +9270,11 @@ fn od_sort_key(hit: &OdResult, sort: SortState, fare: Option<i64>) -> (bool, i64
     (missing, if sort.desc { -value } else { value })
 }
 
+/// 站站结果行是否符合「出发 / 到达」车站筛选（两侧未选时都通过）。
+fn od_station_filter_matches(hit: &OdResult, from: Option<&str>, to: Option<&str>) -> bool {
+    from.is_none_or(|name| hit.from_station == name) && to.is_none_or(|name| hit.to_station == name)
+}
+
 /// 结果行的车次号：优先「出发站的车次」，为空时退回全程车次。
 pub(crate) fn od_display_code(hit: &OdResult) -> &str {
     if hit.display_train.is_empty() {
@@ -12837,6 +12846,64 @@ mod tests {
         let hit = online_od_result(ticket, Date::new(2026, 12, 12).unwrap()).unwrap();
         assert_eq!(hit.from_station, "北京南");
         assert_eq!(hit.to_station, "上海虹桥");
+    }
+
+    /// 站站的车站筛选也要管到在线补录行：查北京→良乡、筛选北京站时，
+    /// 北京西站始发的在线车次不能留在结果里。
+    #[test]
+    fn online_rows_follow_station_filter() {
+        let date = Date::new(2026, 12, 12).unwrap();
+        let ticket = |code: &str, from: &str| OnlineRow {
+            fare: OnlineFare::default(),
+            ticket: OnlineTicket {
+                code: code.to_owned(),
+                from_station_name: from.to_owned(),
+                to_station_name: "良乡".to_owned(),
+                start_time: "08:00".to_owned(),
+                arrive_time: "08:40".to_owned(),
+                button_text: "预订".to_owned(),
+                ..Default::default()
+            },
+        };
+        let mut online = OnlineQueries::default();
+        online.seed_for_test(
+            date,
+            "北京",
+            "良乡",
+            vec![ticket("G101", "北京站"), ticket("G102", "北京西站")],
+        );
+        let keys = [crate::online::Key {
+            from: "北京".to_owned(),
+            to: "良乡".to_owned(),
+            date,
+        }];
+        let from_group = ["北京站".to_owned(), "北京西站".to_owned()];
+        let to_group = ["良乡".to_owned()];
+        let rows = LltApp::od_online_rows(
+            &online,
+            date,
+            &[],
+            &from_group,
+            &to_group,
+            &keys,
+            Some("北京站"),
+            None,
+        );
+        assert_eq!(rows.len(), 1, "筛选北京站只该留下北京站始发的在线车次");
+        assert_eq!(rows[0].code, "G101");
+        assert_eq!(rows[0].from_station, "北京站");
+        let rows = LltApp::od_online_rows(
+            &online,
+            date,
+            &[],
+            &from_group,
+            &to_group,
+            &keys,
+            Some("北京西站"),
+            Some("良乡"),
+        );
+        assert_eq!(rows.len(), 1, "出发站 / 到达站都匹配时仍应保留在线车次");
+        assert_eq!(rows[0].code, "G102");
     }
 
     #[test]
