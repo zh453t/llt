@@ -144,17 +144,12 @@ impl Dates {
 
 /// 启动时确定各查询页的日期。
 ///
-/// 配置里存的是上次退出时选的日期：昨天可能是特意挑的，保留；前天及更早的
-/// 已经反映不了当下的开行情况，视同没有配置，直接回到今天。未来日期不受影响。
+/// 配置里存的是上次退出时选的日期：早于今天的一律改为今天，今天与未来日期保留。
 /// 调整后的日期会在第一帧由 `LltApp::persist` 照常写回配置。
 fn startup_date(saved: Option<Date>) -> Date {
     let today = clock::today();
     let Some(date) = saved else { return today };
-    match today.checked_sub(jiff::Span::new().days(1)) {
-        // 昨天（含）之后的保留原值，更早的一律回到今天。
-        Ok(yesterday) if date >= yesterday => date,
-        _ => today,
-    }
+    if date < today { today } else { date }
 }
 
 /// 一个查询页要画哪一半。
@@ -13301,7 +13296,7 @@ mod tests {
     }
 
     #[test]
-    fn startup_date_drops_stale_saved_dates() {
+    fn startup_date_drops_past_saved_dates() {
         // 默认读系统时钟（测试里所有日期都相对它构造）；场景脚本可用 LLT_TODAY 固定。
         let today = clock::today();
         let shift = |days: i64| {
@@ -13314,9 +13309,8 @@ mod tests {
         // 今天与未来日期：原样保留。
         assert_eq!(startup_date(Some(shift(0))), today);
         assert_eq!(startup_date(Some(shift(7))), shift(7));
-        // 昨天可能是特意挑的：保留。
-        assert_eq!(startup_date(Some(shift(-1))), shift(-1));
-        // 前天及更早已经过期：回到今天。
+        // 早于今天：包括昨天在内一律回到今天。
+        assert_eq!(startup_date(Some(shift(-1))), today);
         assert_eq!(startup_date(Some(shift(-2))), today);
         assert_eq!(startup_date(Some(shift(-90))), today);
     }

@@ -223,7 +223,7 @@ pub struct ColumnWidths {
 #[serde(default)]
 pub struct TrainSettings {
     pub query: String,
-    /// 车次页的查询日期；`None` = 今天（每次启动重新取，不把「昨天」留在配置里）。
+    /// 车次页的查询日期；`None` = 今天（每次启动重新取，早于今天的一律回到今天）。
     pub date: Option<Date>,
 }
 
