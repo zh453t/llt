@@ -21,7 +21,7 @@ use lltdb::date::{date_window, date_ymd, from_ymd, weekday_cn, ymd};
 use lltdb::extras::{DiningCar, Duty, DutySegment, StationSelection, ViaPoint};
 use lltdb::fare::{Fare, FareQuery, yuan};
 use lltdb::filter::{TrainClass, TrainCodeFilter, TrainCodeRow, train_letter};
-use lltdb::transfer::{TransferPlan, TransferQuery};
+use lltdb::transfer::{DEFAULT_MIN_WAIT, TransferPlan, TransferQuery};
 use lltdb::{Db, OdResult, StationStop, Stop, TrainDetail, TrainRule, TrainSummary};
 use lltnet::{FareSlot, OnlineTicket, SeatClass, TicketAvailability, TrainTimetable};
 
@@ -608,6 +608,10 @@ pub struct LltApp {
     od_transfers: Vec<TransferPlan>,
     /// 中转方案是否已与当前查询同步：切到路线视图时才现查，表格视图不查。
     od_transfers_ready: bool,
+    /// 定制中转的方案（按侧栏里的中转站 / 接续条件现查，和自动中转分开存）。
+    custom_transfers: Vec<TransferPlan>,
+    /// 定制中转方案是否与当前条件同步。
+    custom_transfers_ready: bool,
     /// 路线卡片要显示的段票价（车次 + 站对 → 最低席别价，角）。
     ///
     /// 卡片逐帧画，票价在这里一次算好，视图只查表。
@@ -619,6 +623,9 @@ pub struct LltApp {
     od_from_stations: Vec<String>,
     od_to_stations: Vec<String>,
     od_truncated: bool,
+    /// 站站查询的提示 / 报错（站名未解析、出发到达同城、无直达车次等）。
+    ///
+    /// 只在结果区的空状态（或定制页面的提示）里画一次，不在侧栏 / 输入区重复。
     od_message: Option<String>,
 
     selected: Option<i64>,
@@ -849,6 +856,8 @@ impl LltApp {
             od_plan_query: None,
             od_transfers: Vec::new(),
             od_transfers_ready: false,
+            custom_transfers: Vec::new(),
+            custom_transfers_ready: false,
             od_fares: route::FareTable::new(),
             route_state: route::RouteState::default(),
             od_from_stations: Vec::new(),
@@ -1615,6 +1624,9 @@ impl LltApp {
         self.clear_od_results();
         self.od_transfers.clear();
         self.od_transfers_ready = false;
+        self.custom_transfers.clear();
+        self.custom_transfers_ready = false;
+        self.route_state.custom.message = None;
         self.od_plan_query = None;
         self.od_from_stations.clear();
         self.od_to_stations.clear();
@@ -1797,6 +1809,155 @@ impl LltApp {
         }
     }
 
+    /// 定制中转的站名候选：输入变了才查库，组名在前、车站名在后。
+    fn sync_custom_suggestions(&mut self) {
+        let raw = self.route_state.custom.station.clone();
+        if raw == self.route_state.custom.suggestions_for {
+            return;
+        }
+        let suggestions = route::custom_suggestions(self.db.as_ref(), &raw);
+        self.route_state.custom.suggestions = suggestions;
+        self.route_state.custom.suggestions_for = raw;
+    }
+
+    /// 定制中转：按当前表单条件（中转站 + 同城勾选 + 第二程等级 / 车次 / 发车窗口 +
+    /// 最低时限）现查一次；中转站留空时不限制中转站，其余条件照常生效。
+    ///
+    /// 中转站按「北京 = 同城多站，北京南 = 单站」解析；单站固定同站换乘，
+    /// 多站才看表单里的「同城」勾选。`min_wait` 对同站与同城异站都生效；
+    /// 过滤条件交给 `lltdb::transfer::LegFilter` 在搜索剪枝前生效，不在 GUI 事后筛。
+    fn refresh_custom_transfers(&mut self) {
+        self.custom_transfers_ready = true;
+        self.custom_transfers.clear();
+        self.route_state.custom.message = None;
+        let station_query = normalize_station(&self.route_state.custom.station);
+        // `None` 表示中转站留空：不设 `mid_filter`，也不要求指定站。
+        let resolved_station = if station_query.is_empty() {
+            self.route_state.custom.resolved = None;
+            self.route_state.custom.resolved_multi = false;
+            None
+        } else {
+            let resolved = self
+                .db
+                .as_ref()
+                .and_then(|db| resolve_custom_station(db, &station_query));
+            let Some((indices, label, multi)) = resolved else {
+                self.route_state.custom.resolved = None;
+                self.route_state.custom.resolved_multi = false;
+                self.route_state.custom.message = Some(format!("未找到中转站：{station_query}"));
+                return;
+            };
+            self.route_state.custom.resolved = Some(label);
+            self.route_state.custom.resolved_multi = multi;
+            Some((indices, multi))
+        };
+
+        let outcome = {
+            let Some(db) = self.db.as_ref() else {
+                return;
+            };
+            let Some(plan) = self.od_plan_query.as_ref() else {
+                return;
+            };
+            let custom = &self.route_state.custom;
+            let mut request = TransferQuery::new(&plan.from, &plan.to, plan.date);
+            request.max_wait = Some(self.route_state.max_wait_min());
+            request.min_wait = custom.min_wait_min.max(0);
+            request.max_transfers = 1;
+            request.min_transfers = 1;
+            // 指定具体单站时只允许同站换乘，避免「指定北京南却从北京西上车」；
+            // 中转站留空时没有绑站，按顶部勾选决定要不要跨站（默认允许，同路线视图）。
+            request.allow_cross_station = match resolved_station.as_ref() {
+                Some((_, multi)) => custom.same_city && *multi,
+                None => custom.same_city,
+            };
+            request.mid_filter = resolved_station
+                .as_ref()
+                .map(|(indices, _)| indices.clone());
+            request.depart_after = 0;
+            request.limit = OD_TRANSFER_LIMIT;
+            request.max_per_first_leg = route::TRANSFER_FETCH_PER_FIRST_LEG;
+            let filter = route::custom_leg_filter(custom);
+            request.leg_filters = vec![None, Some(filter)];
+            db.transfer_search(&request)
+        };
+        match outcome {
+            Ok((plans, _)) => self.custom_transfers = plans,
+            Err(err) => {
+                self.route_state.custom.message = Some(format!("定制中转查询失败：{err}"));
+            }
+        }
+    }
+
+    /// 定制条件是否全部处于默认（等价于自动路线视图的筛选条件）。
+    fn custom_is_default(&self) -> bool {
+        let custom = &self.route_state.custom;
+        normalize_station(&custom.station).is_empty()
+            && custom.train.trim().is_empty()
+            && custom.classes.is_empty()
+            && custom.depart_from == 0
+            && custom.depart_to == 24 * 60 - 1
+            && custom.same_city
+            && custom.min_wait_min == DEFAULT_MIN_WAIT
+    }
+
+    /// 定制中转没有方案时的提示文案；条件均为默认时与路线视图的空状态一致。
+    fn custom_empty_message(&self) -> String {
+        if let Some(message) = &self.route_state.custom.message {
+            return message.clone();
+        }
+        if self.od_plan_query.is_none() {
+            return self
+                .od_message
+                .clone()
+                .unwrap_or_else(|| "先输入出发站和到达站，再定制中转。".to_owned());
+        }
+        let min_wait = self.route_state.custom.min_wait_min.max(0);
+        let max_wait_min = self.route_state.max_wait_min();
+        if min_wait > max_wait_min {
+            return format!(
+                "最低时限 {min_wait} 分超过了换乘等待上限 {} 小时，没有方案；先调小最低时限或调大上限。",
+                self.route_state.max_wait_hours()
+            );
+        }
+        let station_query = normalize_station(&self.route_state.custom.station);
+        if station_query.is_empty() {
+            let from = self.od_from.trim();
+            let to = self.od_to.trim();
+            return if self.custom_is_default() {
+                format!("没有找到 {from} → {to} 的直达或中转方案，换个日期或放宽换乘等待再试。")
+            } else {
+                format!("没有找到 {from} → {to} 的直达或中转方案，放宽换乘等待或接续条件再试。")
+            };
+        }
+        let station = self
+            .route_state
+            .custom
+            .resolved
+            .as_deref()
+            .unwrap_or(station_query.as_str());
+        format!("没有在 {station} 中转并符合接续条件的方案，放宽等待或接续条件再试。")
+    }
+
+    /// 定制模式的结果路线。
+    ///
+    /// 条件全是默认（中转站 / 车次留空且没有额外限制）时，连同直达一起列，
+    /// 与默认路线视图完全一致；一旦加了任何定制条件，直达不再符合「定制中转」，
+    /// 只列定制查询得到的换乘方案。
+    fn custom_routes(&self) -> Vec<route::Route> {
+        let mut routes = if self.custom_is_default() {
+            route::from_od_results(&self.od_results, &self.od_fares)
+        } else {
+            Vec::new()
+        };
+        routes.extend(
+            self.custom_transfers
+                .iter()
+                .map(|plan| route::Route::from_plan(plan, &self.od_fares)),
+        );
+        routes
+    }
+
     /// 路线卡片要的段票价：把当前这批结果里每一段的「最低席别价」算一遍。
     ///
     /// 卡片是逐帧画的，那一层不能查库；这里按 (车次, 站对) 记账——整份票价进
@@ -1823,7 +1984,7 @@ impl LltApp {
                 lowest_local_fare(fare.as_ref(), &hit.code, hit.seat_mask),
             );
         }
-        for plan in &self.od_transfers {
+        for plan in self.od_transfers.iter().chain(self.custom_transfers.iter()) {
             for leg in &plan.legs {
                 let key = (
                     leg.train_index,
@@ -3815,11 +3976,6 @@ impl LltApp {
             }
         }
 
-        if let Some(message) = &self.od_message {
-            ui.add_space(theme::GAP_XS);
-            ui.label(meta(message).weak());
-        }
-
         // 候选站：贴在「没解析出来」的那个输入框下方，和车站页同一套下拉。
         // 原来是在这里铺两排 chip（同城组 + 候选站），解析不出结果时会把结果区往下压。
         if let Some(field) = self.od_missing {
@@ -3845,8 +4001,9 @@ impl LltApp {
                 }
             }
             // 还在填第一站：候选画完继续往下画空状态。
-            // 两站都有字时这里只是兜底，画完就收。
-            if !self.od_to.trim().is_empty() {
+            // 分栏时（左栏 / 结果栏）两站都有字就收住，单栏（触摸 / 窄窗）继续往下，
+            // 由结果区的空状态统一报错，不在输入区重复一遍。
+            if !self.od_to.trim().is_empty() && part != TabPart::Stacked {
                 return;
             }
         }
@@ -3891,10 +4048,10 @@ impl LltApp {
         }
 
         if self.od_results.is_empty() {
-            // 横屏的控件列不重复写空状态：右边结果区已经写着同一句话（那个区域
-            // 折叠后就是整块结果区，所以它必须自己说清楚）。
-            if part == TabPart::Stacked && self.od_message.is_none() {
-                empty_state(ui, "站站查询", "输入出发站和到达站，查询直达车次。");
+            // 分栏时留给结果栏的空状态；单栏（Stacked）这里就是结果区，
+            // 统一由 `od_results_ui` 画空状态（含 `od_message`），不另起一份提示。
+            if part == TabPart::Stacked {
+                self.od_results_ui(ui);
             }
             return;
         }
@@ -4099,20 +4256,73 @@ impl LltApp {
         // 「换乘等待上限」是查询参数：改了要重跑一次中转搜索，不能只重画。
         if self.route_state.take_params_dirty() {
             self.od_transfers_ready = false;
+            self.custom_transfers_ready = false;
         }
-        if !self.od_transfers_ready {
-            self.refresh_od_transfers();
-        }
-        if self.od_results.is_empty() && self.od_transfers.is_empty() {
-            ui.add_space(theme::GAP_XS);
-            match self.od_message.as_deref() {
-                Some(message) => empty_state(ui, "站站", message),
-                None => empty_state(ui, "路线", "输入出发站和到达站，查出可以走的行程。"),
+        let custom = self.route_state.custom.open;
+        let custom_default = custom && self.custom_is_default();
+        let routes = if custom {
+            // 共享参数（出发晚于 / 换乘等待 / 排序 / 定制按钮）：侧栏已经画过就不重复。
+            if !self.side_controls {
+                if self.bottom_bar() {
+                    route::controls_ui(ui, &mut self.route_state, false, true);
+                } else {
+                    route::controls_ui(ui, &mut self.route_state, true, false);
+                }
+                ui.add_space(theme::GAP_XS);
             }
-            return;
-        }
-        self.ensure_od_fares();
-        let routes = self.od_routes();
+            self.sync_custom_suggestions();
+            let max_wait_hours = self.route_state.max_wait_hours();
+            let change = route::custom_form_ui(
+                ui,
+                &mut self.route_state.custom,
+                self.db.as_ref(),
+                max_wait_hours,
+            );
+            if change.station_changed {
+                self.sync_custom_suggestions();
+            }
+            if change.changed {
+                self.custom_transfers_ready = false;
+            }
+            if !self.custom_transfers_ready {
+                self.refresh_custom_transfers();
+            }
+            if self.custom_transfers.is_empty() && !(custom_default && !self.od_results.is_empty())
+            {
+                ui.add_space(theme::GAP_XS);
+                let message = self.custom_empty_message();
+                empty_state(ui, "定制中转", &message);
+                return;
+            }
+            self.ensure_od_fares();
+            self.custom_routes()
+        } else {
+            if !self.od_transfers_ready {
+                self.refresh_od_transfers();
+            }
+            if self.od_results.is_empty() && self.od_transfers.is_empty() {
+                ui.add_space(theme::GAP_XS);
+                if self.od_plan_query.is_none() {
+                    match self.od_message.as_deref() {
+                        Some(message) => empty_state(ui, "站站", message),
+                        None => empty_state(ui, "路线", "输入出发站和到达站，查出可以走的行程。"),
+                    }
+                } else {
+                    let from = self.od_from.trim();
+                    let to = self.od_to.trim();
+                    empty_state(
+                        ui,
+                        "路线",
+                        &format!(
+                            "没有找到 {from} → {to} 的直达或中转方案，换个日期或放宽换乘等待再试。"
+                        ),
+                    );
+                }
+                return;
+            }
+            self.ensure_od_fares();
+            self.od_routes()
+        };
         let date = self.dates.get(Tab::Od);
         // 侧栏（桌面左栏 / 横屏控件列）已经画过这些控件时，结果列不再重复；
         // 触摸屏的在线开关在底栏（`od_bar`），这里也不重复。
@@ -4162,7 +4372,7 @@ impl LltApp {
             self.online.cancel();
             None
         };
-        if self.od_truncated {
+        if (!custom || custom_default) && self.od_truncated {
             // 与表格上方那句同一口径：截断发生在 `lltdb` 里，开场就交代一声。
             ui.label(
                 meta(format!(
@@ -4172,8 +4382,8 @@ impl LltApp {
             );
             ui.add_space(theme::GAP_XS);
         }
-        // 控件在侧栏里就什么都不画；触摸屏的排序在底栏（`action_bar`），卡片上方也不画。
-        let header = if self.side_controls {
+        // 控件在侧栏里 / 定制页里都不再画；触摸屏的排序在底栏（`action_bar`）。
+        let header = if custom || self.side_controls {
             route::CardHeader::None
         } else if self.bottom_bar() {
             route::CardHeader::WindowOnly
@@ -4395,10 +4605,8 @@ impl LltApp {
         all_rows.extend(extra_rows.iter());
         if all_rows.is_empty() {
             ui.add_space(theme::GAP_XS);
-            // 横屏右栏（折叠后就是整块结果区）只有这半边：没查过时说「输入…」；
-            // 查过但没直达 / 站名没解析出来时把左边那句 `od_message` 再摆一次
-            // （折叠后左栏整块收起，提示不能只画在看不见的地方）；
-            // 真的被筛选筛空时才说「当前筛选没有车次」。
+            // 结果区只有这半边：没查过时说「输入…」；查过但没直达 / 站名没解析出来时
+            // 在这里显示 `od_message`；真的被筛选筛空时才说「当前筛选没有车次」。
             match self.od_message.as_deref() {
                 Some(message) => empty_state(ui, "站站", message),
                 None if self.od_results.is_empty() => {
@@ -6927,7 +7135,7 @@ fn swap_glyph_size(ui: &Ui, button_size: f32) -> f32 {
 ///
 /// 触摸屏上**第一次点进一个已经有字的输入框会全选**：接着打字就是替换，原文还看得见；
 /// 再点一次才把光标挪到某个字上改。鼠标端不动，还是普通的点击定位光标。
-fn query_field(
+pub(crate) fn query_field(
     ui: &mut Ui,
     salt: &'static str,
     suggestion: Option<&'static str>,
@@ -7144,6 +7352,51 @@ fn duty_runs(db: &Db, duties: &[Duty], date: i64) -> HashMap<(i64, i64), DutyRun
 /// 站名只做全角转半角并去掉首尾空白，中文本身不改动。
 fn normalize_station(input: &str) -> String {
     normalize_width(input).trim().to_owned()
+}
+
+/// 解析定制中转的中转站：城市名取同城组全部车站，具体站名只取这一站。
+///
+/// 返回 `(station_index 列表, 展示文案, 是否多站)`。判据：`same_city_selection`
+/// 查到站名且标题不是输入本身（如输入「北京南」返回组标题「北京」）时按单站；
+/// 输入就是组名（如「北京」）时按整组。
+fn resolve_custom_station(db: &Db, query: &str) -> Option<(Vec<i64>, String, bool)> {
+    let selection = db.same_city_selection(query).ok()??;
+    if let Some(index) = db.station_index(query).ok().flatten()
+        && selection.title != query
+    {
+        return Some((vec![index], format!("{query}（单站）"), false));
+    }
+    let indices: Vec<i64> = selection
+        .stations
+        .iter()
+        .map(|choice| choice.index)
+        .collect();
+    if indices.is_empty() {
+        return None;
+    }
+    if indices.len() == 1 {
+        let name = &selection.stations[0].name;
+        return Some((indices, format!("{name}（单站）"), false));
+    }
+    let mut preview = selection
+        .stations
+        .iter()
+        .take(2)
+        .map(|choice| choice.name.as_str())
+        .collect::<Vec<_>>()
+        .join("、");
+    if selection.stations.len() > 2 {
+        preview.push_str(" 等");
+    }
+    Some((
+        indices,
+        format!(
+            "{}（{} 站：{preview}）",
+            selection.title,
+            selection.stations.len()
+        ),
+        true,
+    ))
 }
 
 fn normalize_width(input: &str) -> String {
@@ -7466,7 +7719,7 @@ fn candidate_popup_id(salt: &str) -> egui::Id {
 }
 
 /// 这个候选下拉现在开着吗。
-fn popup_open(ui: &Ui, salt: &str) -> bool {
+pub(crate) fn popup_open(ui: &Ui, salt: &str) -> bool {
     egui::Popup::is_id_open(ui.ctx(), candidate_popup_id(salt))
 }
 
@@ -7474,7 +7727,7 @@ fn popup_open(ui: &Ui, salt: &str) -> bool {
 ///
 /// 必须提前消费：egui 的焦点导航在帧首就把焦点挪走（弹窗会失焦收起），
 /// 而 TextEdit 又会把上下键当成自己的键。返回被选中的站名。
-fn suggestion_keys(ui: &Ui, salt: &str, stations: &[String]) -> Option<String> {
+pub(crate) fn suggestion_keys(ui: &Ui, salt: &str, stations: &[String]) -> Option<String> {
     if stations.is_empty() {
         return None;
     }
@@ -7520,7 +7773,7 @@ fn enter_pressed(ui: &Ui) -> bool {
     ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter))
 }
 
-fn candidates_popup(
+pub(crate) fn candidates_popup(
     ui: &mut Ui,
     input: &egui::Response,
     salt: &'static str,
@@ -7566,7 +7819,7 @@ fn candidates_popup(
         .gap(theme::GAP_XS)
         .frame(egui::Frame::popup(ui.style()))
         .show(|ui| {
-            ui.set_min_width(width);
+            ui.set_width(width);
             egui::ScrollArea::vertical()
                 .max_height(max_height)
                 .auto_shrink([false, true])
