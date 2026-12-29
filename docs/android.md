@@ -160,20 +160,22 @@ GB2312 一级字库」做子集，得到 **919 KB** 的 `llt-bold.otf`，放在
 经 JNI 交给 Rust，再由界面转成 `egui::Event::Ime`。详见 `android/src/ime.rs` 与
 `android/app/src/main/java/org/llt/timetable/ImeBridge.java`。
 
-**为什么键盘会自己收起来**（已修）：egui 每次 `Memory::request_focus` 都会调
-`interrupt_ime`，egui-winit 于是在帧末 `set_ime_allowed(false)` + `(true)`——在 Android 上
-就是 `hide_soft_input` 收键盘，而「再弹」走 `showSoftInput(DecorView)`，因为焦点在我们的
-桥 View 上被系统忽略。触发 `request_focus` 的一共有三种日常操作，三种都要补弹：
+**为什么键盘会自己收起来**（已修）：egui 的 `Memory::request_focus` 在焦点变化时调
+`interrupt_ime`，`TextEdit` 在已聚焦控件上的新按下也会调一次；egui-winit 于是在帧末
+`set_ime_allowed(false)` + `(true)`——在 Android 上就是 `hide_soft_input` 收键盘，
+而「再弹」走 `showSoftInput(DecorView)`，因为焦点在我们的桥 View 上被系统忽略。
+（egui 0.38 起打字本身已不再触发这条路径，见 upstream PR #8885。）
 
-| 操作 | 为什么算 request_focus |
-|---|---|
-| 点一下输入框 | 点击会请求焦点 |
-| 焦点换到另一个输入框（出发 → 到达、按 Enter 跳格） | 新控件请求焦点，`Some(id)` 变成 `Some(other_id)` |
-| 打了一个字 | 输入事件本身会经过 egui 的焦点路径 |
-
-界面里记的是**焦点控件 id**（不是「有没有焦点」），三者任一发生时都标记「补弹两次」，
+界面里记的是**焦点控件 id**（不是「有没有焦点」），换框时标记「补弹两次」，
 40 ms 后重新请求一帧、再 `showSoftInput`；`ensure_shown` 只 show、**不** `restartInput`
-（后者会让键盘闪一下）。
+（后者会让键盘闪一下），且 `imeVisible` 为真时不再下发 show（重复 show 会让键盘再弹一次）。
+
+已聚焦的输入框上再次点按（挪光标）焦点没变，但 egui 0.38 仍会在**按下**那一帧为新按下调
+`interrupt_ime`（不是松手的 click 帧）：`pump_ime` 在 pressed 帧同步调 `ImeBridge::keep_shown`
+记下「这次收起是抖动」，赶在帧末 winit 的开关之前；Java 随即等窗口 insets 的 IME 可见性
+变化——API 36 起 `HIDE_IMPLICIT_ONLY` 已失效，这次开关会真的收起键盘——于是在
+`onApplyWindowInsets` 里**立刻同步** `showSoftInput` 补回，把收起掐在动画刚起时，
+不再等 40 ms 后的补弹（那会看到明显跳跃）。
 
 #### 用户自己收起键盘（返回键 / 键盘上的「收起」）
 
@@ -526,6 +528,7 @@ adb shell screencap -p /sdcard/s.png   # 无窗口也能截屏
 | 工具链升级后（JDK 25 / Gradle 9.9 / AGP 9.5.1 / compileSdk 36） | 真机与模拟器都重新安装验证通过；targetSdk 36 的强制 edge-to-edge 下缩进仍然正确；明文 HTTP 的版本接口照常可用 |
 | 底栏 | 标签页 + 动作行落在底部；车次页从「输入 + 计数 + 表格」变成「输入 + 表格」，多出约 2 行 |
 | 输入框第一次点按（模拟器） | 已有文字保留并全选、结果不清空；再点一次定位光标；键盘不丢 |
+| 键盘弹出时再点同一输入框（真机 vivo / Android 17 + 模拟器 Android 13） | 改前真机第二次点按有多次 `onRequestHide`/`onRequestShow`（约 470 ms 后才 `onShown`）、模拟器多下发两次 `ImeBridge.showSoftInput()`；改后按下帧同步 `keepShown`，真机在 insets 报收起时立刻补回（1 次 show、hide 在动画起时被取消），模拟器 0 次重复 show，`mInputShown` 始终为 true。切框 / 打字 / 返回收起 / 再点均正常，打字后立刻按返回也能收起 |
 | 软键盘动作键（模拟器） | 站站「出发」显示「下一项」（→），按了焦点到到达框、键盘保持；车次 / 到达框显示「搜索」（🔍），按了收键盘、结果列表留在原页（不再打开第一条详情） |
 | 站站出发候选（模拟器） | 只填出发站也会展开候选（「北京朝」→「北京朝阳」）；点选或按「下一项」后焦点到到达框、键盘保持 |
 | 紧凑头部 | 一行头部（标题 + 日期 + 主题），比原来三行多出约 2 行列表空间 |

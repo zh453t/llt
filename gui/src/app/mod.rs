@@ -662,9 +662,10 @@ pub struct LltApp {
     ime_action: Option<crate::ImeAction>,
     /// 上一帧的可用尺寸（逻辑点），用来发现横竖屏/分屏变化。
     last_screen: egui::Vec2,
-    /// 点击输入框后还要补几次「弹键盘」：egui 每次点击都会 interrupt_ime，
+    /// 焦点换到另一个输入框后还要补几次「弹键盘」：egui 换焦点会 interrupt_ime，
     /// egui-winit 随之 set_ime_allowed(false)+(true)，Android 上先收后弹，
     /// 而「弹」会被系统忽略（焦点在我们的桥 View 上），所以要自己补一次。
+    /// 同一输入框上的再次点按不走这里，由 `ImeBridge::keep_shown` 同步处理。
     ime_reshow: u8,
     /// 上一次读到的缩进。
     safe_area: crate::ScreenInsets,
@@ -1013,16 +1014,19 @@ impl LltApp {
         }
         // 焦点变化时过一次 JNI：Android 靠它把输入法连接挂到自己的 View 上、并弹键盘。
         //
-        // 三件事都会让 egui 调 `Memory::request_focus` → `interrupt_ime`，
-        // egui-winit 收到后就在帧末 `set_ime_allowed(false)` + `(true)`：
-        // Android 上等于先收键盘，「再弹」又被系统忽略（焦点在我们的桥 View 上）。
-        // 用户看到的是「打一个字键盘就没了」/「回车跳格后键盘没了」。所以这三处之后
-        // 都补两次 show（跨过那一帧的 hide）：
-        //   1. 焦点换到另一个输入框（`Some(id)` → `Some(other)` 也算）；
-        //   2. 点了一下界面（egui 每次点击都会 request_focus）；
-        //   3. 刚刚输入了内容（打字本身不该影响键盘）。
+        // egui 换焦点会 `Memory::request_focus` → `interrupt_ime`，egui-winit 收到后
+        // 就在帧末 `set_ime_allowed(false)` + `(true)`：Android 上等于先收键盘，
+        // 「再弹」又被系统忽略（焦点在我们的桥 View 上）。所以换框之后补两次 show
+        // （跨过那一帧的 hide）。
+        //
+        // 同一输入框上的再次点按（挪光标）焦点没变，但 egui 0.38 仍会为新按下调
+        // `interrupt_ime`；Android 16+ 已让 `HIDE_IMPLICIT_ONLY` 失效，这次开关会真的
+        // 收起键盘。走 `keep_shown` 在本帧同步标记抖动，由平台侧在 insets 回调里
+        // 立刻补回，不再等 40 ms 后的补弹（那会看到键盘收下又弹出）。
         let focused = ctx.memory(|memory| memory.focused());
-        let clicked = ctx.input(|input| input.pointer.any_click());
+        // `TextEdit` 是在**按下**那一帧（不是松手的 click）为新按下调 `interrupt_ime` 的，
+        // 所以要在 pressed 帧同步标记抖动，赶在帧末 winit 的 `set_ime_allowed(false)` 之前。
+        let pressed = ctx.input(|input| input.pointer.any_pressed());
         if focused != self.ime_focus {
             self.ime_focus = focused;
             self.ime_reshow = 0;
@@ -1035,10 +1039,10 @@ impl LltApp {
                 self.ime_reshow = 2;
                 ctx.request_repaint_after(std::time::Duration::from_millis(40));
             }
-        } else if focused.is_some() && (clicked || typed) {
-            self.ime_reshow = 2;
-            ctx.request_repaint_after(std::time::Duration::from_millis(40));
-        } else if self.ime_reshow > 0 && focused.is_some() {
+        } else if focused.is_some() && pressed {
+            ime.keep_shown();
+        }
+        if focused.is_some() && self.ime_reshow > 0 {
             self.ime_reshow -= 1;
             ime.ensure_shown();
             if self.ime_reshow > 0 {

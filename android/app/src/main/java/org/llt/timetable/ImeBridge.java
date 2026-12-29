@@ -43,13 +43,28 @@ public final class ImeBridge extends View {
      */
     private static final long CHURN_MS = 600;
 
+    /**
+     * 已聚焦输入框上的一次新按下只等一帧的 IME 中断（winit 帧末的
+     * {@code set_ime_allowed(false)+(true)} → insets 收起），不需要 600 ms 那么长，
+     * 免得挡住紧接着按返回收起键盘。
+     */
+    private static final long INTERRUPT_CHURN_MS = 200;
+
     /** UI 线程上创建的唯一实例；没装上时为 null。 */
     private static ImeBridge sInstance;
 
     private final BridgeConnection connection = new BridgeConnection(this);
 
-    /** 输入法当前是否显示：由窗口 insets 的 IME 可见性推出来。 */
-    private boolean imeVisible;
+    /** 输入法当前是否显示：由窗口 insets 的 IME 可见性推出来（渲染线程也会读，故 volatile）。 */
+    private volatile boolean imeVisible;
+
+    /**
+     * 等这一帧 winit 的 IME 开关造成的「假收起」，在 insets 回调里立刻同步补弹。
+     *
+     * <p>只由 {@link #keepShown()} 置位，遇到第一个抖动收起或重新显示时清掉，
+     * 不与 {@link #setActive(boolean)} / {@link #ensureActive()} 的补弹重叠。
+     */
+    private volatile boolean interruptPending;
 
     /**
      * 焦点输入框要的动作键（{@link EditorInfo#IME_ACTION_*}）。
@@ -119,6 +134,7 @@ public final class ImeBridge extends View {
         // `set_ime_allowed(false)+(true)`，insets 上的「收起」比 post 出去的
         // Runnable 还早 1 毫秒到（实测 54.638 收起 / 54.641 才轮到焦点切换那条链）。
         bridge.dismissed = false;
+        bridge.interruptPending = false;
         if (active) {
             bridge.churnUntilMs = SystemClock.uptimeMillis() + CHURN_MS;
         }
@@ -157,16 +173,36 @@ public final class ImeBridge extends View {
     }
 
     /**
-     * 焦点没变、用户又点了一下输入框：只把键盘叫回来。
+     * 已聚焦的输入框上又按下一次（挪光标）：同步记下「这一帧的收起是抖动」。
+     *
+     * <p>egui 0.38 会为新按下调 {@code interrupt_ime}，egui-winit 随即在帧末
+     * {@code set_ime_allowed(false)+(true)}。API 36 起 {@code HIDE_IMPLICIT_ONLY}
+     * 不再有效，这次开关在 Android 16+ 上会真的收起键盘；等 40 ms 后
+     * {@link #ensureActive()} 再弹会看见一次收弹跳跃。这里必须在按下那一帧同步置位，
+     * 由 {@link #onApplyWindowInsets} 在 insets 报收起时立刻补回。
+     */
+    public static void keepShown() {
+        final ImeBridge bridge = sInstance;
+        if (bridge == null || bridge.dismissed || !bridge.imeVisible) {
+            return;
+        }
+        bridge.interruptPending = true;
+        bridge.churnUntilMs = SystemClock.uptimeMillis() + INTERRUPT_CHURN_MS;
+    }
+
+    /**
+     * 焦点换到另一个输入框后的兜底补弹：只把键盘叫回来，别重启输入会话。
      *
      * <p>不能复用 {@link #setActive(boolean)}：那里有 {@code restartInput}，
-     * 键盘已经显示时重启输入会话会让它闪一下又收起。
+     * 键盘已经显示时重启输入会话会让它闪一下又收起；重复 {@code showSoftInput}
+     * 会让已经弹出的键盘再弹一次。同一输入框上的再次点按走 {@link #keepShown()}。
      */
     public static void ensureActive() {
         final ImeBridge bridge = sInstance;
         if (bridge == null) {
             return;
         }
+        bridge.interruptPending = false;
         bridge.churnUntilMs = SystemClock.uptimeMillis() + CHURN_MS;
         bridge.post(new Runnable() {
             @Override
@@ -174,6 +210,11 @@ public final class ImeBridge extends View {
                 // 用户刚自己收起的键盘不要弹回来（egui 每次点击都会 request_focus，
                 // 这条 show 是给它兜底的，不该盖过用户的意思）。
                 if (bridge.dismissed) {
+                    return;
+                }
+                // 键盘已经弹出时不再调 showSoftInput：重复 show 会让输入法重新弹出、
+                // 造成跳跃；只有真收起了才补弹。
+                if (bridge.imeVisible) {
                     return;
                 }
                 InputMethodManager imm =
@@ -207,16 +248,31 @@ public final class ImeBridge extends View {
         if (visible != imeVisible) {
             imeVisible = visible;
             Log.i(TAG, "输入法 " + (visible ? "显示" : "收起"));
-            if (!visible) {
-                if (hidingByUs) {
-                    hidingByUs = false;
-                } else if (SystemClock.uptimeMillis() < churnUntilMs) {
+            if (visible) {
+                interruptPending = false;
+            } else if (hidingByUs) {
+                hidingByUs = false;
+            } else if (SystemClock.uptimeMillis() < churnUntilMs) {
+                if (interruptPending) {
+                    // 刚点过已聚焦输入框：winit 的开关真的把键盘收了（API 36+）。
+                    // 在 insets 回调里立刻同步补回，把收起掐在动画刚起时；
+                    // 等下一帧 ensureActive 再弹就会看到明显的一收一弹。
+                    interruptPending = false;
+                    Log.i(TAG, "收起是 IME 中断抖动，立刻补回");
+                    InputMethodManager imm =
+                            (InputMethodManager)
+                                    getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+                    if (imm != null) {
+                        imm.showSoftInput(this, 0);
+                    }
+                } else {
                     // 刚请求过显示：这是重启输入会话的抖动，不是用户收起了键盘。
                     Log.i(TAG, "收起是我方抖动，忽略");
-                } else {
-                    dismissed = true;
-                    nativeImeHidden();
                 }
+            } else {
+                interruptPending = false;
+                dismissed = true;
+                nativeImeHidden();
             }
         }
         return super.onApplyWindowInsets(insets);

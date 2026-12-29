@@ -161,6 +161,15 @@ pub trait ImeBridge: Send + Sync {
     ///
     /// 直接再走一遍 [`Self::set_text_focus`] 会 `restartInput`，键盘会闪一下再收起。
     fn ensure_shown(&self);
+    /// 已聚焦的输入框上又发生一次按下：egui 会 `interrupt_ime`，egui-winit
+    /// 在帧末把它变成 `set_ime_allowed(false)+(true)`，Android 上等于真收一次键盘。
+    ///
+    /// 平台侧要在这一帧**同步**把这次收起标成抖动，并在 insets 报收起时立刻补回，
+    /// 不要等下一帧的 [`Self::ensure_shown`]（那会看到一次明显的收弹跳跃）。
+    /// 默认空实现——桌面没有这条通道。
+    fn keep_shown(&self) {
+        let _ = self;
+    }
     /// 把界面句柄交给平台侧。
     ///
     /// 输入法上屏发生在系统自己的线程里，egui 并不知道有新输入；界面空闲时

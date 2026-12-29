@@ -182,6 +182,10 @@ impl ImeBridgeTrait for Bridge {
         call_static("ensureActive", &[]);
     }
 
+    fn keep_shown(&self) {
+        call_static("keepShown", &[]);
+    }
+
     fn attach_context(&self, ctx: &egui::Context) {
         let _ = EGUI_CTX.set(ctx.clone());
     }
