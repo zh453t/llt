@@ -1,8 +1,8 @@
 //! 界面偏好的持久化：`llt-gui.json`（紧挨可执行文件，绿色版可直接带走）。
 //!
 //! 只存「下次打开还想保留」的少量状态：当前标签页、三种查询方式的查询词、
-//! 车站/站站查询的模糊开关、车次详情经由的「只看车站」。会话现场（查询日期、选中车次、
-//! 同城车站勾选、站站结果筛选）不落盘，重启后回到干净状态。
+//! 车站/站站查询的模糊开关、车次详情经由的「只看车站」与搜索历史。会话现场
+//! （查询日期、选中车次、同城车站勾选、站站结果筛选）不落盘，重启后回到干净状态。
 //!
 //! 读写策略：
 //!
@@ -20,6 +20,8 @@ use eframe::wgpu;
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
+use crate::history::History;
+
 /// 配置文件默认文件名（放在可执行文件旁）。
 pub const CONFIG_FILE: &str = "llt-gui.json";
 /// 当前格式版本；只在未来做不兼容迁移时才会变。
@@ -31,7 +33,7 @@ const MAX_QUERY_CHARS: usize = 32;
 ///
 /// 声明顺序就是界面顺序，也是第一次启动时的默认页（站站）。
 /// 落盘时用 `snake_case`（`od` / `train` / `station`），手改配置也读得懂。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Tab {
     #[default]
@@ -60,6 +62,8 @@ pub struct Settings {
     pub appearance: AppearanceSettings,
     /// 渲染：用哪个 wgpu 后端（见 [`GpuBackend`]）。
     pub render: RenderSettings,
+    /// 三个查询页的最近查询（最近优先，各限 10 条）。
+    pub history: History,
 }
 
 /// 与具体查询无关的界面状态。
@@ -295,6 +299,7 @@ impl Default for Settings {
             columns: ColumnSettings::default(),
             appearance: AppearanceSettings::default(),
             render: RenderSettings::default(),
+            history: History::default(),
         }
     }
 }
@@ -319,6 +324,7 @@ pub fn load(path: &Path) -> (Settings, Option<String>) {
         Ok(mut settings) => {
             settings.version = CONFIG_VERSION;
             settings.clamp_queries();
+            settings.history.sanitize();
             (settings, None)
         }
         Err(err) => {
@@ -496,6 +502,14 @@ mod tests {
             render: RenderSettings {
                 backend: GpuBackend::Gl,
             },
+            history: History {
+                train: vec!["G1".to_owned(), "D2".to_owned()],
+                station: vec!["北京南".to_owned()],
+                od: vec![crate::history::OdQuery {
+                    from: "北京南".to_owned(),
+                    to: "上海虹桥".to_owned(),
+                }],
+            },
         }
     }
 
@@ -561,6 +575,31 @@ mod tests {
         assert_eq!(settings.ui.tab, Tab::Od);
         // 在线查询默认关闭，老配置文件不会突然联网。
         assert!(!settings.od.online);
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn history_defaults_to_empty_and_is_sanitized_on_load() {
+        let dir = tempdir();
+        let path = dir.join(CONFIG_FILE);
+        // 老配置没有 history 段：不影响其它字段。
+        fs::write(&path, r#"{ "train": { "query": "G1" } }"#).unwrap();
+        let (settings, _) = load(&path);
+        assert!(settings.history.is_empty());
+        assert_eq!(settings.train.query, "G1");
+
+        // 手改过 history：空项、重复项与超出上限的条目都要清干净。
+        let too_many: Vec<String> = (0..20).map(|i| format!("G{i}")).collect();
+        let json = format!(
+            r#"{{ "history": {{ "train": {}, "station": ["北京", "北京", "  "], "od": [{{"from":"北京","to":"上海"}},{{"from":" 北京 ","to":"上海"}}] }} }}"#,
+            serde_json::to_string(&too_many).unwrap()
+        );
+        fs::write(&path, json).unwrap();
+        let (settings, warning) = load(&path);
+        assert!(warning.is_none(), "{warning:?}");
+        assert_eq!(settings.history.train.len(), crate::history::HISTORY_LIMIT);
+        assert_eq!(settings.history.station, ["北京"]);
+        assert_eq!(settings.history.od.len(), 1);
         fs::remove_dir_all(dir).ok();
     }
 

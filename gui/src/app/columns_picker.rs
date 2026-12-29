@@ -68,6 +68,30 @@ pub(super) fn column_picker<C: Copy + PartialEq + Send + Sync + 'static + Column
     spec: fn(C) -> columns::Spec<C>,
     screen: egui::Vec2,
 ) {
+    column_picker_inner(ui, table, all, spec, screen, None);
+}
+
+/// 指定最小尺寸的「列设置」按钮：桌面左栏操作行里与「历史」「清空」三等分用。
+/// 弹窗 / 触屏整页的行为与 [`column_picker`] 完全一致。
+pub(super) fn column_picker_sized<C: Copy + PartialEq + Send + Sync + 'static + ColumnGroup>(
+    ui: &mut Ui,
+    table: ColumnTable<'_, C>,
+    all: &[C],
+    spec: fn(C) -> columns::Spec<C>,
+    screen: egui::Vec2,
+    min_size: egui::Vec2,
+) {
+    column_picker_inner(ui, table, all, spec, screen, Some(min_size));
+}
+
+fn column_picker_inner<C: Copy + PartialEq + Send + Sync + 'static + ColumnGroup>(
+    ui: &mut Ui,
+    table: ColumnTable<'_, C>,
+    all: &[C],
+    spec: fn(C) -> columns::Spec<C>,
+    screen: egui::Vec2,
+    min_size: Option<egui::Vec2>,
+) {
     let ColumnTable {
         salt,
         title,
@@ -86,7 +110,11 @@ pub(super) fn column_picker<C: Copy + PartialEq + Send + Sync + 'static + Column
                 .to_owned()
         }
     };
-    let response = ui.add(egui::Button::new(meta("列设置"))).on_hover_text(tip);
+    let mut button = egui::Button::new(meta("列设置"));
+    if let Some(size) = min_size {
+        button = button.min_size(size);
+    }
+    let response = ui.add(button).on_hover_text(tip);
     // 表头右键写下的「请打开」：表头比按钮后画，所以要到下一帧才被读到。
     let requested = ui
         .data_mut(|data| data.remove_temp::<bool>(egui::Id::unique((salt, "open_request"))))

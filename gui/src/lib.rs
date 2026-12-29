@@ -12,6 +12,7 @@ pub mod data;
 mod fares;
 pub mod files;
 pub mod fonts;
+pub mod history;
 mod online;
 pub mod route;
 pub mod theme;

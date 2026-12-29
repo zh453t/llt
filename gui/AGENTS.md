@@ -34,7 +34,13 @@
 - **尺寸只从 `theme` 取**：鼠标/触摸两档（控件、列表行高、详情行高、表头、滚动条、热区），
   表格行高必须用 `list_row_height` / `detail_row_height` / `list_header_height` / `detail_header_height`
   （已乘用户 `appearance.row_percent`），不要写死数字；宽度阈值集中在 `WIDE_MIN_WIDTH` /
-  `STACKED_DETAIL_MAX_WIDTH` / `INLINE_DATE_MIN_WIDTH` / 各表 `*_MIN_WIDTH` 等常量。
+  `STACKED_DETAIL_MAX_WIDTH` / `INLINE_DATE_MIN_WIDTH` / `RAIL_LABEL_WIDTH` / 各表 `*_MIN_WIDTH` 等常量。
+- **桌面左栏表单**：`part == Controls && rail_on`（宽 ≥ 820 且左栏展开）时输入框独占整行，选项区走
+  `rail_query_options_ui`（`日期` / `匹配` 标签列 + `[历史][列设置][清空]` 三等分操作条）；
+  视图切换、筛选 chips、在线查询用短标签列 `theme::RAIL_LABEL_WIDTH`（32，两个汉字），
+  路线参数与排序用四字标签列 `theme::ROUTE_LABEL_WIDTH`（56），都走 `form_row` /
+  `form_label_cell` 对齐，不要退回平铺换行，也不要为一个长标签把所有短标签列拉宽；
+  窄窗 / 触摸屏仍走 `query_row_tail` 紧凑横排。
 - **缩进用 `MarginF32`**：`egui::Margin` 是 `i8`，软键盘高度会被截断到 127。
 - **表格口径**（egui 0.38 起表格不看 `item_spacing`）：行距由 `theme::apply_table_style` 写进
   `TableStyle::cell_margin`，左右列缝是 `theme::CELL_GAP_X`（当前 0，内边距由 `CELL_PAD_X`）；
@@ -42,7 +48,8 @@
   `theme::table_row_gap()`；改列缝要同时改两处。
 - **列宽用字号倍数（em）表达**：`columns::spec` 走 `em(size, k)`（系数依据在 `columns.rs` 模块文档），
   改字号/换字体后跑 `cargo test -p llt-gui --lib columns` 的 `widths_fit_typical_content` /
-  `advance_ratios_match_docs`。
+  `advance_ratios_match_docs`。拖动列宽的下限统一用 `columns::MIN_COLUMN_WIDTH`，不要在
+  `Spec` 或列定义里加回逐列的最小宽度。
 - **结果表骨架只有一份**：车次/车站/站站结果都走 `result_table`（`ResultRows` + `table_specs`），
   不要另抄 `scrollable_table`；表格下面还要叠控件时用 `fixed_height`；详情停站表走
   `stops_table_ui`，经由表走 `via_table_ui`；`TableBuilder::new` 只允许在 `gui/src/app/` 的骨架文件里
@@ -92,6 +99,10 @@
   「在线查询」「路线」两节和 `online.rs` / `route.rs` 模块文档。
 - **列设置 / 持久化**：配置字段与加载回退见 `docs/gui-config.md`；坏文件改名 `.bad`、原子写盘；
   列设置清单（`column_picker`）、右键表头、触摸「列设置」入口复用同一份。
+- **搜索历史**：数据模型在 `gui/src/history.rs`（每页 10 条、MRU 去重、`sanitize`），记录口径与
+  下拉排版见 `docs/gui-config.md` §14：只记有效查询、停手 1.2 s 去抖 + Enter / 选候选 / 失焦 /
+  切页立即记、启动恢复不记；入口只走 `query_row_tail` 的「历史」按钮 + 下拉（不铺常驻 chip 行，
+  不与候选站下拉同时开）；配置格式保持 JSON（评估见 §15）。
 
 ## 修改约束
 

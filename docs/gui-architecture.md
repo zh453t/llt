@@ -19,6 +19,7 @@
 | `gui/src/columns.rs` | 四张表的列定义、em 宽度、显隐/排序、自动列集合 | 新增/调整列、列宽系数 |
 | `gui/src/data.rs` | 数据页：版本检查、下载重建、备份导入导出、恢复页 | 数据维护流程/恢复页 |
 | `gui/src/config.rs` | `llt-gui.json` 读写、字段与回退、路径解析、配置结构 | 新增持久化设置、改配置 schema |
+| `gui/src/history.rs` | 搜索历史数据模型：每页最近 10 条、MRU 去重、加载清洗 | 改历史保留规则 / 结构 / 清洗口径 |
 | `gui/src/theme.rs` | 字号层级、两档尺寸、颜色、表格/间距/过渡样式、阈值常量 | 调视觉规范或响应式阈值 |
 | `gui/src/fonts.rs` | 字体候选、粗体族、符号兜底（唯一允许 `cfg(target_os)`） | 字体/粗体/跨平台字形 |
 | `gui/src/files.rs` | 文件选择器桥接（桌面/Android） | 导入导出选文件 |
@@ -37,9 +38,9 @@
 
 ## 状态在哪
 
-- **`LltApp`（`app/mod.rs`）**：当前标签页 `tab`、`dates`、三种查询词/模糊开关、结果与选中、筛选、排序、
-  光标、列工作副本、详情与附加信息、在线会话、路线会话、弹窗/折叠态、错误/提示、`persisted` 快照。
-  会话态不落盘；需跨启动的字段才在 `config::Settings`。
+- **`LltApp`（`app/mod.rs`）**：当前标签页 `tab`、`dates`、三种查询词/模糊开关、搜索历史与待记去抖、
+  结果与选中、筛选、排序、光标、列工作副本、详情与附加信息、在线会话、路线会话、弹窗/折叠态、
+  错误/提示、`persisted` 快照。会话态不落盘；需跨启动的字段才在 `config::Settings`。
 - **`RouteState`（`route.rs`）**：路线自己的展开段与停站 / 本地票价缓存、`after` 出发窗口、`today`、`sort`、
   `online_wanted`、`max_wait_hours` / `params_dirty`、`params_open`。
 - **`OnlineQueries`（`online.rs`）**：查询身份 `QueryId`、站对结果缓存、飞行中任务与 worker 通道、
@@ -63,7 +64,8 @@
 | 改站站在线查询/余票/补录/缓存 | `gui/src/online.rs`、`lltnet` | 同城 `aliases`、`fares.rs` 落盘、`online.rs` 测试、`LLT_ONLINE_BASE` |
 | 改车次页在线查询/在线详情 | `gui/src/train_online.rs`、`app/mod.rs::open_online_train`、`app/detail.rs` | `detail_lookup` 独立于 `train_lookup`，核对（车次，日期） |
 | 改设置/持久化/配置字段 | `gui/src/config.rs`、`app/mod.rs` | `docs/gui-config.md`、旧键 alias、`persisted` 去抖、备份兼容 |
-| 改主题/字号/尺寸/间距/响应式阈值 | `gui/src/theme.rs`、`app/mod.rs` 布局分支、`app/cells.rs` | `gui/AGENTS.md` 硬约束；场景脚本验宽窄/浅深 |
+| 改搜索历史（记录时机 / 下拉 / 清空） | `gui/src/history.rs`、`app/mod.rs::query_row_tail` + `history_button_ui` + `settle_history` | `docs/gui-config.md` §14/§15、`history_*` 单测、inspection 实跑 |
+| 改主题/字号/尺寸/间距/响应式阈值 | `gui/src/theme.rs`、`app/mod.rs` 布局分支、`app/cells.rs` | `gui/AGENTS.md` 硬约束；桌面左栏表单走 `rail_query_options_ui` / `form_row`，宽窄/浅深都要看截图 |
 | 改字体/粗体/中文回退 | `gui/src/fonts.rs` | 唯一 `cfg(target_os)` 例外；`fonts::tests`／`columns` 度量 |
 | 改 Android 系统栏/键盘/文件选择/主题/GPU | `android/` + `gui/src/lib.rs::Platform` | `docs/android.md`；`Platform` 加能力，不散落 cfg |
 | 改数据页下载/重建/导入导出/恢复 | `gui/src/data.rs`、`crates/lltdata` | 版本判定 `lltdata::decide`、后台线程/关闭库时机 |

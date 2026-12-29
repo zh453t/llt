@@ -303,12 +303,12 @@ pub(super) fn apply_resize_drag<C: Copy>(
     let Some(anchor) = anchor else {
         return;
     };
-    let Some(spec) = specs
+    if !specs
         .get(anchor.index)
-        .filter(|spec| resizable(spec.column))
-    else {
+        .is_some_and(|spec| resizable(spec.column))
+    {
         return;
-    };
+    }
     let touch = theme::pointer() == theme::Pointer::Touch;
     if touch && pointer_held(ui, salt) < RESIZE_LONG_PRESS {
         return;
@@ -327,7 +327,7 @@ pub(super) fn apply_resize_drag<C: Copy>(
         return;
     }
     if let Some(width) = widths.get_mut(anchor.index) {
-        let wanted = (anchor.width + (pointer.x - anchor.pointer_x)).max(spec.min);
+        let wanted = dragged_width(anchor.width, pointer.x - anchor.pointer_x);
         if (*width - wanted).abs() > 0.01 {
             *width = wanted;
             ui.data_mut(|data| {
@@ -335,6 +335,12 @@ pub(super) fn apply_resize_drag<C: Copy>(
             });
         }
     }
+}
+
+/// 拖动列宽后的宽度：所有可拖列共用 [`columns::MIN_COLUMN_WIDTH`] 这个下限，
+/// 不再按列各设一个最小值。
+fn dragged_width(anchor_width: f32, delta: f32) -> f32 {
+    (anchor_width + delta).max(columns::MIN_COLUMN_WIDTH)
 }
 
 /// 拖列宽时的锚点：按下那一刻在哪一列、当时多宽、指针在哪。
@@ -432,7 +438,7 @@ pub(super) fn table_resize_handles<C: Copy>(
             let anchor = anchor.expect("dragging 蕴含 anchor");
             if let Some(pointer) = pointer {
                 // 松手那一帧也补一次：那时表已经按旧宽度画完了，这条记录留给下一帧。
-                widths[index] = (anchor.width + (pointer.x - anchor.pointer_x)).max(spec.min);
+                widths[index] = dragged_width(anchor.width, pointer.x - anchor.pointer_x);
                 ui.data_mut(|data| data.insert_temp(widths_id, widths.to_vec()));
             }
         }
@@ -657,5 +663,18 @@ mod tests {
             vec![84.0; 3],
             "最终宽度对不上保存宽度时，宽限完要重算列宽"
         );
+    }
+
+    /// 拖动列宽的下限统一：不管哪一列、拖多狠，都停在同一个 `MIN_COLUMN_WIDTH`。
+    #[test]
+    fn drag_resize_uses_one_uniform_minimum() {
+        for (start, delta) in [(200.0, -500.0), (60.0, -10.0), (80.0, -70.0)] {
+            assert_eq!(
+                dragged_width(start, delta),
+                columns::MIN_COLUMN_WIDTH,
+                "拖动不能低于统一最小列宽"
+            );
+        }
+        assert_eq!(dragged_width(100.0, 20.0), 120.0, "拉宽不受下限影响");
     }
 }

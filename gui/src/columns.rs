@@ -129,29 +129,26 @@ pub struct Spec<C> {
     pub right: bool,
     /// 自然宽度。
     pub width: f32,
-    /// 压缩下限：窗口变窄时不低于它，再窄就靠外层横向滚动。
-    pub min: f32,
     /// `1` = 参与「多余宽度」分配。没有可长宽的列时，多余宽度全给最后一列。
     pub grow: u8,
 }
 
-const fn spec<C>(
-    column: C,
-    head: &'static str,
-    right: bool,
-    width: f32,
-    min: f32,
-    grow: u8,
-) -> Spec<C> {
+const fn spec<C>(column: C, head: &'static str, right: bool, width: f32, grow: u8) -> Spec<C> {
     Spec {
         column,
         head,
         right,
         width,
-        min,
         grow,
     }
 }
+
+/// 拖动列宽的统一下限：所有表、所有可拖列共用这一个值，不再按列各设一个最小宽度。
+///
+/// 取 56（`em(FONT_BODY, 3.2)`）：放得下 3 个表头汉字（`FONT_META` 39 点 + 左右内边距 8）
+/// 和 5 字符等宽时刻（`06:18` 42.15 点 + 8 点）。再窄就允许内容用省略号收尾；
+/// 这不影响按内容自适应出来的自然宽度，只约束拖动分隔线的下限。
+pub const MIN_COLUMN_WIDTH: f32 = em(FONT_BODY, 3.2);
 
 /// 以字号为单位的宽度：`k` em + 单元格左右内边距（度量见模块文档）。
 ///
@@ -188,186 +185,39 @@ impl OdColumn {
     pub fn spec(self) -> Spec<Self> {
         match self {
             // 「状态」两个汉字（表头 `FONT_META`）= 2 em，再小表头就被截成「…」。
-            Self::Status => spec(
-                self,
-                "状态",
-                false,
-                em(FONT_META, 2.0),
-                em(FONT_META, 2.0),
-                0,
-            ),
+            Self::Status => spec(self, "状态", false, em(FONT_META, 2.0), 0),
             // 最长见「Z322/Z323」9 个字宽（81.4 点），84 留 2.6 点余量。
-            Self::Code => spec(
-                self,
-                "车次",
-                false,
-                em(FONT_BODY, 5.07),
-                em(FONT_BODY, 4.67),
-                0,
-            ),
+            Self::Code => spec(self, "车次", false, em(FONT_BODY, 5.07), 0),
             // 五个汉字的站名（「乌鲁木齐南」）= 5 em + 内边距 83 点。
-            Self::From => spec(
-                self,
-                "出发站",
-                false,
-                em(FONT_BODY, 5.07),
-                em(FONT_BODY, 4.41),
-                1,
-            ),
+            Self::From => spec(self, "出发站", false, em(FONT_BODY, 5.07), 1),
             // 「06:18」3.01 em（42.2 点）+ 间隔 2 点 + 跨天「+1」（13 点 1.13 em）= 58.8 点。
-            Self::Depart => spec(
-                self,
-                "出发时间",
-                false,
-                em(FONT_MONO, 4.29),
-                em(FONT_MONO, 4.0),
-                0,
-            ),
-            Self::To => spec(
-                self,
-                "到达站",
-                false,
-                em(FONT_BODY, 5.07),
-                em(FONT_BODY, 4.41),
-                1,
-            ),
-            Self::Arrive => spec(
-                self,
-                "到达时间",
-                false,
-                em(FONT_MONO, 4.29),
-                em(FONT_MONO, 4.0),
-                0,
-            ),
+            Self::Depart => spec(self, "出发时间", false, em(FONT_MONO, 4.29), 0),
+            Self::To => spec(self, "到达站", false, em(FONT_BODY, 5.07), 1),
+            Self::Arrive => spec(self, "到达时间", false, em(FONT_MONO, 4.29), 0),
             // 「1天10小时05分」= 4 汉字 + 5 数字 = 6.82 em（102.3 点），加内边距 110.3。
-            Self::Duration => spec(
-                self,
-                "历时",
-                false,
-                em(FONT_BODY, 6.94),
-                em(FONT_BODY, 6.4),
-                0,
-            ),
+            Self::Duration => spec(self, "历时", false, em(FONT_BODY, 6.94), 0),
             // 「二等 ￥476.5」≈ 6.6 em（92.6 点）；四位数价格 + `(旧)` ≈ 8.2 em。
             // 自然宽 8.3 em，窄了省略号收尾（悬停里仍是完整明细）。
-            Self::Fare => spec(
-                self,
-                "票价",
-                true,
-                em(FONT_MONO, 8.3),
-                em(FONT_MONO, 6.8),
-                0,
-            ),
-            Self::FareHard => spec(
-                self,
-                "硬座",
-                true,
-                em(FONT_MONO, 5.15),
-                em(FONT_MONO, 4.58),
-                0,
-            ),
-            Self::FareSoft => spec(
-                self,
-                "软座",
-                true,
-                em(FONT_MONO, 5.15),
-                em(FONT_MONO, 4.58),
-                0,
-            ),
+            Self::Fare => spec(self, "票价", true, em(FONT_MONO, 8.3), 0),
+            Self::FareHard => spec(self, "硬座", true, em(FONT_MONO, 5.15), 0),
+            Self::FareSoft => spec(self, "软座", true, em(FONT_MONO, 5.15), 0),
             // 「304.5/315.5/325.5」= 10.2 em（143.3 点），加内边距 151.3；窄了省略号收尾。
-            Self::FareHardSleeper => spec(
-                self,
-                "硬卧",
-                true,
-                em(FONT_MONO, 11.43),
-                em(FONT_MONO, 10.0),
-                0,
-            ),
+            Self::FareHardSleeper => spec(self, "硬卧", true, em(FONT_MONO, 11.43), 0),
             // 「476.5/497.5」= 6.6 em（92.7 点），加内边距 100.7。
-            Self::FareSoftSleeper => spec(
-                self,
-                "软卧",
-                true,
-                em(FONT_MONO, 8.0),
-                em(FONT_MONO, 6.86),
-                0,
-            ),
+            Self::FareSoftSleeper => spec(self, "软卧", true, em(FONT_MONO, 8.0), 0),
             // 「高软 12」= 2 汉字 + 空格 + 2 数字 ≈ 4.2 em，留一点余量。
-            Self::Tickets => spec(
-                self,
-                "余票",
-                true,
-                em(FONT_BODY, 5.2),
-                em(FONT_BODY, 4.4),
-                0,
-            ),
-            Self::TicketHard => spec(
-                self,
-                "硬座余票",
-                true,
-                em(FONT_BODY, 4.0),
-                em(FONT_BODY, 3.4),
-                0,
-            ),
-            Self::TicketSoft => spec(
-                self,
-                "软座余票",
-                true,
-                em(FONT_BODY, 4.0),
-                em(FONT_BODY, 3.4),
-                0,
-            ),
-            Self::TicketHardSleeper => spec(
-                self,
-                "硬卧余票",
-                true,
-                em(FONT_BODY, 4.0),
-                em(FONT_BODY, 3.4),
-                0,
-            ),
-            Self::TicketSoftSleeper => spec(
-                self,
-                "软卧余票",
-                true,
-                em(FONT_BODY, 4.0),
-                em(FONT_BODY, 3.4),
-                0,
-            ),
+            Self::Tickets => spec(self, "余票", true, em(FONT_BODY, 5.2), 0),
+            Self::TicketHard => spec(self, "硬座余票", true, em(FONT_BODY, 4.0), 0),
+            Self::TicketSoft => spec(self, "软座余票", true, em(FONT_BODY, 4.0), 0),
+            Self::TicketHardSleeper => spec(self, "硬卧余票", true, em(FONT_BODY, 4.0), 0),
+            Self::TicketSoftSleeper => spec(self, "软卧余票", true, em(FONT_BODY, 4.0), 0),
             // 「1142 km」= 4 数字 + 空格 + 2 字母 ≈ 54 点（正文族）。
-            Self::Km => spec(
-                self,
-                "里程",
-                true,
-                em(FONT_BODY, 4.94),
-                em(FONT_BODY, 4.41),
-                0,
-            ),
-            Self::Kind => spec(
-                self,
-                "类型",
-                false,
-                em(FONT_BODY, 5.34),
-                em(FONT_BODY, 4.8),
-                0,
-            ),
+            Self::Km => spec(self, "里程", true, em(FONT_BODY, 4.94), 0),
+            Self::Kind => spec(self, "类型", false, em(FONT_BODY, 5.34), 0),
             // 「北京南 → 上海虹桥」= 8 汉字 + `→` + 空格 ≈ 9.3 em。
-            Self::Segment => spec(
-                self,
-                "区段",
-                false,
-                em(FONT_BODY, 9.47),
-                em(FONT_BODY, 6.14),
-                1,
-            ),
+            Self::Segment => spec(self, "区段", false, em(FONT_BODY, 9.47), 1),
             // 「2025-01-01 ~ 2025-03-31」21 字 × 13 点 ≈ 144 点（辅助字号）。
-            Self::Date => spec(
-                self,
-                "开行日期",
-                false,
-                em(FONT_META, 12.31),
-                em(FONT_META, 10.93),
-                0,
-            ),
+            Self::Date => spec(self, "开行日期", false, em(FONT_META, 12.31), 0),
         }
     }
 
@@ -497,63 +347,14 @@ impl TrainColumn {
 
     pub fn spec(self) -> Spec<Self> {
         match self {
-            Self::Status => spec(
-                self,
-                "状态",
-                false,
-                em(FONT_META, 2.0),
-                em(FONT_META, 2.0),
-                0,
-            ),
-            Self::Code => spec(
-                self,
-                "车次",
-                false,
-                em(FONT_BODY, 5.74),
-                em(FONT_BODY, 4.67),
-                0,
-            ),
-            Self::Kind => spec(
-                self,
-                "类型",
-                false,
-                em(FONT_BODY, 5.6),
-                em(FONT_BODY, 4.8),
-                0,
-            ),
-            Self::Route => spec(
-                self,
-                "始发 → 终到",
-                false,
-                em(FONT_BODY, 9.47),
-                em(FONT_BODY, 7.47),
-                1,
-            ),
-            Self::Km => spec(
-                self,
-                "里程",
-                true,
-                em(FONT_BODY, 5.07),
-                em(FONT_BODY, 4.54),
-                0,
-            ),
+            Self::Status => spec(self, "状态", false, em(FONT_META, 2.0), 0),
+            Self::Code => spec(self, "车次", false, em(FONT_BODY, 5.74), 0),
+            Self::Kind => spec(self, "类型", false, em(FONT_BODY, 5.6), 0),
+            Self::Route => spec(self, "始发 → 终到", false, em(FONT_BODY, 9.47), 1),
+            Self::Km => spec(self, "里程", true, em(FONT_BODY, 5.07), 0),
             // 「123 天」= 3 数字 + 空格 + 1 汉字 = 2.98 em（44.6 点），加内边距 52.6。
-            Self::Days => spec(
-                self,
-                "天数",
-                true,
-                em(FONT_BODY, 3.34),
-                em(FONT_BODY, 2.94),
-                0,
-            ),
-            Self::Date => spec(
-                self,
-                "开行日期",
-                false,
-                em(FONT_META, 12.31),
-                em(FONT_META, 10.93),
-                0,
-            ),
+            Self::Days => spec(self, "天数", true, em(FONT_BODY, 3.34), 0),
+            Self::Date => spec(self, "开行日期", false, em(FONT_META, 12.31), 0),
         }
     }
 
@@ -607,89 +408,19 @@ impl StationColumn {
 
     pub fn spec(self) -> Spec<Self> {
         match self {
-            Self::Status => spec(
-                self,
-                "状态",
-                false,
-                em(FONT_META, 2.0),
-                em(FONT_META, 2.0),
-                0,
-            ),
-            Self::Code => spec(
-                self,
-                "车次",
-                false,
-                em(FONT_BODY, 5.87),
-                em(FONT_BODY, 4.8),
-                0,
-            ),
-            Self::Station => spec(
-                self,
-                "车站",
-                false,
-                em(FONT_BODY, 5.2),
-                em(FONT_BODY, 4.27),
-                1,
-            ),
-            Self::Arrive => spec(
-                self,
-                "到达",
-                false,
-                em(FONT_MONO, 4.86),
-                em(FONT_MONO, 4.58),
-                0,
-            ),
-            Self::Depart => spec(
-                self,
-                "发车",
-                false,
-                em(FONT_MONO, 4.86),
-                em(FONT_MONO, 4.58),
-                0,
-            ),
+            Self::Status => spec(self, "状态", false, em(FONT_META, 2.0), 0),
+            Self::Code => spec(self, "车次", false, em(FONT_BODY, 5.87), 0),
+            Self::Station => spec(self, "车站", false, em(FONT_BODY, 5.2), 1),
+            Self::Arrive => spec(self, "到达", false, em(FONT_MONO, 4.86), 0),
+            Self::Depart => spec(self, "发车", false, em(FONT_MONO, 4.86), 0),
             // 「12 分」= 2 数字 + 空格 + 1 汉字 = 2.4 em（35.8 点）。
-            Self::Dwell => spec(
-                self,
-                "停留",
-                true,
-                em(FONT_BODY, 3.74),
-                em(FONT_BODY, 3.2),
-                0,
-            ),
+            Self::Dwell => spec(self, "停留", true, em(FONT_BODY, 3.74), 0),
             // 「第 12 天」= 3 汉字 + 2 数字 + 空格 = 4.13 em（62 点）。
-            Self::Day => spec(
-                self,
-                "第几天",
-                true,
-                em(FONT_BODY, 3.6),
-                em(FONT_BODY, 2.94),
-                0,
-            ),
+            Self::Day => spec(self, "第几天", true, em(FONT_BODY, 3.6), 0),
             // 「1142 km」≈ 54 点。
-            Self::Km => spec(
-                self,
-                "本站里程",
-                true,
-                em(FONT_BODY, 4.94),
-                em(FONT_BODY, 4.41),
-                0,
-            ),
-            Self::Kind => spec(
-                self,
-                "类型",
-                false,
-                em(FONT_BODY, 5.6),
-                em(FONT_BODY, 4.8),
-                0,
-            ),
-            Self::Route => spec(
-                self,
-                "始发 → 终到",
-                false,
-                em(FONT_BODY, 6.8),
-                em(FONT_BODY, 6.14),
-                1,
-            ),
+            Self::Km => spec(self, "本站里程", true, em(FONT_BODY, 4.94), 0),
+            Self::Kind => spec(self, "类型", false, em(FONT_BODY, 5.6), 0),
+            Self::Route => spec(self, "始发 → 终到", false, em(FONT_BODY, 6.8), 1),
         }
     }
 
@@ -756,68 +487,19 @@ impl StopColumn {
 
     pub fn spec(self) -> Spec<Self> {
         match self {
-            Self::Station => spec(
-                self,
-                "车站",
-                false,
-                em(FONT_BODY, 5.34),
-                em(FONT_BODY, 4.54),
-                1,
-            ),
-            Self::Arrive => spec(
-                self,
-                "到达",
-                false,
-                em(FONT_MONO, 4.15),
-                em(FONT_MONO, 3.72),
-                0,
-            ),
-            Self::Depart => spec(
-                self,
-                "发车",
-                false,
-                em(FONT_MONO, 4.15),
-                em(FONT_MONO, 3.72),
-                0,
-            ),
+            Self::Station => spec(self, "车站", false, em(FONT_BODY, 5.34), 1),
+            Self::Arrive => spec(self, "到达", false, em(FONT_MONO, 4.15), 0),
+            Self::Depart => spec(self, "发车", false, em(FONT_MONO, 4.15), 0),
             // 「12 分」= 2.4 em（35.8 点）。
-            Self::Dwell => spec(
-                self,
-                "停留",
-                true,
-                em(FONT_BODY, 3.34),
-                em(FONT_BODY, 2.94),
-                0,
-            ),
+            Self::Dwell => spec(self, "停留", true, em(FONT_BODY, 3.34), 0),
             // 「1142 km」= 4.0 em（54 点）。
-            Self::Km => spec(
-                self,
-                "里程",
-                true,
-                em(FONT_BODY, 4.0),
-                em(FONT_BODY, 3.47),
-                0,
-            ),
+            Self::Km => spec(self, "里程", true, em(FONT_BODY, 4.0), 0),
             // 「第 12 天」= 4.13 em（62 点）；右对齐、不省略。
-            Self::Day => spec(self, "天", true, em(FONT_BODY, 3.6), em(FONT_BODY, 2.94), 0),
+            Self::Day => spec(self, "天", true, em(FONT_BODY, 3.6), 0),
             // 「298 km/h」= 4.41 em（58.9 点），加内边距 66.9；表头四个汉字
             // 在 FONT_META 下约 52 点，也不超过这个宽度。
-            Self::Speed => spec(
-                self,
-                "累计均速",
-                true,
-                em(FONT_BODY, 4.41),
-                em(FONT_BODY, 3.74),
-                0,
-            ),
-            Self::IntervalSpeed => spec(
-                self,
-                "区间均速",
-                true,
-                em(FONT_BODY, 4.41),
-                em(FONT_BODY, 3.74),
-                0,
-            ),
+            Self::Speed => spec(self, "累计均速", true, em(FONT_BODY, 4.41), 0),
+            Self::IntervalSpeed => spec(self, "区间均速", true, em(FONT_BODY, 4.41), 0),
         }
     }
 
@@ -1159,6 +841,21 @@ mod tests {
         assert!(
             fare + 0.5 >= total,
             "票价列宽 {fare:.1} 点，四位数旧价要 {total:.1} 点"
+        );
+    }
+
+    /// 拖动下限只有一个统一常量：至少放得下 3 个表头汉字与「06:18」这类 5 字符时刻。
+    #[test]
+    fn shared_minimum_column_width_fits_short_headers_and_times() {
+        let ctx = measure_ctx();
+        let header = text_width(&ctx, "出发站", FONT_META, egui::FontFamily::Proportional)
+            + 2.0 * CELL_PAD_X;
+        let time =
+            text_width(&ctx, "06:18", FONT_MONO, egui::FontFamily::Monospace) + 2.0 * CELL_PAD_X;
+        let need = header.max(time);
+        assert!(
+            MIN_COLUMN_WIDTH + 0.5 >= need,
+            "统一最小列宽 {MIN_COLUMN_WIDTH:.1} 点应至少放得下 {need:.1} 点（3 个表头汉字 / 5 字符时刻 + 内边距）"
         );
     }
 }

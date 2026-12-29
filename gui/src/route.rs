@@ -55,9 +55,9 @@ use lltdb::transfer::{TransferLeg, TransferPlan};
 use lltdb::{Db, OdResult, Stop};
 
 use crate::app::{
-    SeatDetail, SortKey, SortState, bold, empty_state, fmt_duration, leg_ticket_summary, link_cell,
-    local_seat_details, meta, now_minute, od_display_code, online_lowest_price,
-    online_seat_details, sort_chips, ticket_badge,
+    SeatDetail, SortKey, SortState, bold, empty_state, fmt_duration, form_row_with_width,
+    leg_ticket_summary, link_cell, local_seat_details, meta, now_minute, od_display_code,
+    online_lowest_price, online_seat_details, sort_chips, sort_chips_labeled, ticket_badge,
 };
 use crate::fares;
 use crate::online::{Key as OnlineKey, OnlineQueries};
@@ -1326,22 +1326,32 @@ pub(crate) fn controls_ui(ui: &mut Ui, state: &mut RouteState, sort_here: bool, 
     if !fold && ui.available_width() >= theme::CONTROLS_COLUMNS_MIN_WIDTH {
         let columns = if sort_here { 3 } else { 2 };
         ui.columns(columns, |columns| {
-            window_ui(&mut columns[0], state);
-            wait_ui(&mut columns[1], state, false);
+            window_ui(&mut columns[0], state, false);
+            wait_ui(&mut columns[1], state, false, false);
             if sort_here {
                 sort_ui(&mut columns[2], state);
             }
         });
         return;
     }
+    // 桌面左栏 / 窄列：标签列与查询区的「日期 / 匹配」对齐，三行控件从同一条竖线开始；
+    // 触摸端折叠态仍是原来的紧凑横排（`summary_ui` / 展开两行）。
+    let indented = !fold;
     if fold && !state.params_open {
         summary_ui(ui, state);
+    } else if indented {
+        window_ui(ui, state, true);
+        wait_ui(ui, state, false, true);
     } else {
-        window_ui(ui, state);
-        wait_ui(ui, state, fold);
+        window_ui(ui, state, false);
+        wait_ui(ui, state, fold, false);
     }
     if sort_here {
-        sort_ui(ui, state);
+        if indented {
+            sort_ui_indented(ui, state);
+        } else {
+            sort_ui(ui, state);
+        }
     }
 }
 
@@ -1368,49 +1378,69 @@ fn summary_ui(ui: &mut Ui, state: &mut RouteState) {
 }
 
 /// 「出发晚于」那一行：时 / 分两格 + 查今天时的「现在」。
-fn window_ui(ui: &mut Ui, state: &mut RouteState) {
-    ui.horizontal_wrapped(|ui| {
-        ui.label(meta("出发晚于").weak());
-        time_ui(ui, &mut state.after);
-        if state.today {
-            // 和日期行的「今天」同一手感：一键回到现在。
-            if ui
-                .add(egui::Button::new(meta("现在")))
-                .on_hover_text("把「出发晚于」调回当前时刻")
-                .clicked()
-            {
-                state.after = next_minute(now_minute());
-            }
-        }
-    });
+fn window_ui(ui: &mut Ui, state: &mut RouteState, indented: bool) {
+    if indented {
+        form_row_with_width(ui, "出发晚于", theme::ROUTE_LABEL_WIDTH, |ui| {
+            window_fields_ui(ui, state)
+        });
+    } else {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(meta("出发晚于").weak());
+            window_fields_ui(ui, state);
+        });
+    }
 }
 
-/// 「换乘等待上限」那一行；折叠着的时候末尾跟一颗「收起」（不多占一行）。
-fn wait_ui(ui: &mut Ui, state: &mut RouteState, fold: bool) {
-    ui.horizontal_wrapped(|ui| {
-        ui.label(meta("换乘等待上限").weak());
-        let mut hours = state.max_wait_hours;
+fn window_fields_ui(ui: &mut Ui, state: &mut RouteState) {
+    time_ui(ui, &mut state.after);
+    if state.today {
+        // 和日期行的「今天」同一手感：一键回到现在。
         if ui
-            .add(
-                egui::DragValue::new(&mut hours)
-                    .range(1..=24)
-                    .speed(0.25)
-                    .suffix(" 小时"),
-            )
-            .on_hover_text("换乘时最多等多久；超过的方案不列。默认 24 小时（允许过夜）")
-            .changed()
+            .add(egui::Button::new(meta("现在")))
+            .on_hover_text("把「出发晚于」调回当前时刻")
+            .clicked()
         {
-            state.max_wait_hours = hours.clamp(1, 24);
-            // 这是查询参数：调用方要重跑一次中转搜索，不能只当显示筛选。
-            state.params_dirty = true;
+            state.after = next_minute(now_minute());
         }
-        if fold {
-            ui.add_space(theme::GAP_S);
-            if ui.add(egui::Button::new(meta("收起"))).clicked() {
-                state.params_open = false;
-            }
+    }
+}
+
+/// 「换乘等待」那一行（上限值带「小时」后缀）；折叠着的时候末尾跟一颗「收起」（不多占一行）。
+fn wait_ui(ui: &mut Ui, state: &mut RouteState, fold: bool, indented: bool) {
+    if indented {
+        form_row_with_width(ui, "换乘等待", theme::ROUTE_LABEL_WIDTH, |ui| {
+            wait_fields_ui(ui, state, fold)
+        });
+    } else {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(meta("换乘等待").weak());
+            wait_fields_ui(ui, state, fold);
+        });
+    }
+}
+
+fn wait_fields_ui(ui: &mut Ui, state: &mut RouteState, fold: bool) {
+    let mut hours = state.max_wait_hours;
+    if ui
+        .add(
+            egui::DragValue::new(&mut hours)
+                .range(1..=24)
+                .speed(0.25)
+                .suffix(" 小时"),
+        )
+        .on_hover_text("换乘时最多等多久；超过的方案不列。默认 24 小时（允许过夜）")
+        .changed()
+    {
+        state.max_wait_hours = hours.clamp(1, 24);
+        // 这是查询参数：调用方要重跑一次中转搜索，不能只当显示筛选。
+        state.params_dirty = true;
+    }
+    if fold {
+        ui.add_space(theme::GAP_S);
+        if ui.add(egui::Button::new(meta("收起"))).clicked() {
+            state.params_open = false;
         }
-    });
+    }
 }
 
 /// 「出发晚于」的摘要文案：窗口没开（查的不是今天）写「不限」，别让人以为筛着东西。
@@ -1437,6 +1467,17 @@ pub(crate) fn sort_ui(ui: &mut Ui, state: &mut RouteState) {
         &mut state.sort,
         ROUTE_SORT_OPTIONS,
         &[(SortKey::Fare, FARE_SORT_TIP)],
+    );
+}
+
+/// 桌面左栏的排序行：把「排序」放进固定宽标签格，与日期 / 出发晚于等行对齐。
+fn sort_ui_indented(ui: &mut Ui, state: &mut RouteState) {
+    sort_chips_labeled(
+        ui,
+        &mut state.sort,
+        ROUTE_SORT_OPTIONS,
+        &[(SortKey::Fare, FARE_SORT_TIP)],
+        Some(theme::ROUTE_LABEL_WIDTH),
     );
 }
 
@@ -2434,11 +2475,11 @@ mod tests {
             controls_ui(ui, state, true, false)
         });
         let window = harness.get_by_label("出发晚于").rect();
-        let wait = harness.get_by_label("换乘等待上限").rect();
+        let wait = harness.get_by_label("换乘等待").rect();
         let sort = harness.get_by_label("排序").rect();
         assert!(
             (window.top() - wait.top()).abs() < 1.5 && (wait.top() - sort.top()).abs() < 1.5,
-            "三组条件应在同一行：出发晚于 {window:?}、换乘等待上限 {wait:?}、排序 {sort:?}"
+            "三组条件应在同一行：出发晚于 {window:?}、换乘等待 {wait:?}、排序 {sort:?}"
         );
         assert!(
             window.right() < wait.left() && wait.right() < sort.left(),
@@ -2466,7 +2507,7 @@ mod tests {
         harness.run();
         assert!(harness.state().params_open, "点摘要应展开参数");
         assert!(harness.query_by_label("出发晚于").is_some());
-        assert!(harness.query_by_label("换乘等待上限").is_some());
+        assert!(harness.query_by_label("换乘等待").is_some());
 
         harness.get_by_label("收起").click();
         harness.run();

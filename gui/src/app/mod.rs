@@ -12,6 +12,7 @@ use jiff::civil::Date;
 use crate::clock;
 use crate::columns::ColumnGroup;
 use crate::config::Tab;
+use crate::history::{History, OdQuery};
 use crate::online::{OnlineFare, OnlineQueries, OnlineRow};
 use crate::route;
 use crate::train_online::{State as OnlineTrainState, TrainLookup, is_valid_code};
@@ -19,9 +20,7 @@ use crate::{columns, config, fonts, theme};
 use lltdb::date::{date_window, date_ymd, from_ymd, weekday_cn, ymd};
 use lltdb::extras::{DiningCar, Duty, DutySegment, StationSelection, ViaPoint};
 use lltdb::fare::{Fare, FareQuery, yuan};
-use lltdb::filter::{
-    TrainClass, TrainClassFilter, TrainCodeFilter, TrainCodeRow, TrainLetterFilter, train_letter,
-};
+use lltdb::filter::{TrainClass, TrainCodeFilter, TrainCodeRow, train_letter};
 use lltdb::transfer::{TransferPlan, TransferQuery};
 use lltdb::{Db, OdResult, StationStop, Stop, TrainDetail, TrainRule, TrainSummary};
 use lltnet::{FareSlot, OnlineTicket, SeatClass, TicketAvailability, TrainTimetable};
@@ -54,7 +53,9 @@ pub(crate) use self::fare::{
     SeatDetail, leg_ticket_summary, local_seat_details, online_lowest_price, online_seat_details,
     ticket_badge,
 };
-pub(crate) use self::sort::{SortKey, SortState, now_minute, od_display_code, sort_chips};
+pub(crate) use self::sort::{
+    SortKey, SortState, now_minute, od_display_code, sort_chips, sort_chips_labeled,
+};
 
 const OD_RESULT_LIMIT: usize = 500;
 /// 路线视图里接几次中转：一次（与 12306 同口径）；核心支持更多，见 `lltdb::transfer`。
@@ -63,6 +64,9 @@ const OD_TRANSFER_STOPS: usize = 1;
 const OD_TRANSFER_LIMIT: usize = 500;
 /// 输入/点击停止多久之后才落盘：逐键写盘既浪费，也会把半截输入写进配置。
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
+/// 查询停顿多久才记作一条搜索历史：避免把逐键输入的半截前缀（`G` / `G1` / `G12`）
+/// 塞进历史；按 Enter、挑候选站或点历史项时立即记录，不等这段去抖。
+const HISTORY_SETTLE: Duration = Duration::from_millis(1200);
 /// 触摸屏上按住列分隔线多久才开始调整列宽（秒）。
 ///
 /// 手指从行上开始拖动通常是滚动，不能因为擦到列边就把列宽改了；按住这一小会儿
@@ -328,107 +332,133 @@ fn filter_header_ui(ui: &mut Ui, active: bool) -> bool {
     clear
 }
 
-/// 车次等级 chips（可多选；未选任何等级 = 全部）。
-fn filter_class_chips_ui(
-    ui: &mut Ui,
-    filter: &mut TrainClassFilter,
-    classes: &[TrainClass],
-) -> bool {
-    let mut changed = false;
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = theme::GAP_XS;
-        ui.spacing_mut().item_spacing.y = 3.0;
-        ui.label(meta("类型").weak());
-        if ui
-            .selectable_label(
-                !filter.is_active(),
-                RichText::new("全部").size(theme::FONT_META),
-            )
-            .on_hover_text("不限车次类型")
-            .clicked()
-        {
-            filter.clear();
-            changed = true;
-        }
-        for class in classes {
-            let active = filter.contains(*class);
-            let prefixes = class
-                .prefixes()
-                .iter()
-                .map(char::to_string)
-                .collect::<Vec<_>>()
-                .join(" / ");
-            let response = ui
-                .add(egui::Button::selectable(
-                    active,
-                    RichText::new(class.label()).size(theme::FONT_META),
-                ))
-                .on_hover_text(format!("只看{}车次（{prefixes}）", class.label()));
-            if response.clicked() {
-                // 从「全部」点某个等级时直接只选它；已经选了等级再点是多选切换。
-                if !filter.is_active() {
-                    filter.select(*class, true);
-                } else {
-                    filter.toggle(*class);
-                }
-                changed = true;
-            }
-        }
-    });
-    changed
+/// 「X / G / T / K / C」这种字头提示文案。
+fn letters_text(letters: &[char]) -> String {
+    letters
+        .iter()
+        .map(char::to_string)
+        .collect::<Vec<_>>()
+        .join(" / ")
 }
 
-/// 单字头 chips（单选；点已选中的字头退回「全部」）。
-fn filter_letter_chips_ui(ui: &mut Ui, filter: &mut TrainLetterFilter, letters: &[char]) -> bool {
-    let mut changed = false;
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = theme::GAP_XS;
-        ui.spacing_mut().item_spacing.y = 3.0;
-        ui.label(meta("字头").weak());
-        if ui
-            .selectable_label(
-                !filter.is_active(),
-                RichText::new("全部").size(theme::FONT_META),
-            )
-            .on_hover_text("不限车次字头")
-            .clicked()
-        {
-            filter.clear();
-            changed = true;
-        }
-        for letter in letters {
-            let active = filter.letter() == Some(*letter);
-            if ui
-                .selectable_label(
-                    active,
-                    RichText::new(letter.to_string()).size(theme::FONT_META),
-                )
-                .on_hover_text(format!("只看 {letter} 字头车次"))
-                .clicked()
-            {
-                if active {
-                    filter.clear();
-                } else {
-                    filter.select(Some(*letter));
-                }
-                changed = true;
-            }
-        }
-    });
-    changed
+/// 单个字头 chip（可多选）：默认选中；点一下取消 / 补选这个字头。
+fn letter_filter_chip_ui(ui: &mut Ui, filter: &mut TrainCodeFilter, letter: char) -> bool {
+    let active = filter.contains_letter(letter);
+    let tip = if active {
+        format!("取消 {letter} 字头")
+    } else {
+        format!("选中 {letter} 字头（可多选）")
+    };
+    if ui
+        .selectable_label(
+            active,
+            RichText::new(letter.to_string()).size(theme::FONT_META),
+        )
+        .on_hover_text(tip)
+        .clicked()
+    {
+        filter.toggle_letter(letter);
+        true
+    } else {
+        false
+    }
 }
 
-/// 画车次筛选行（只在某一维至少有两种选择时出现）。
+/// 车次类型 / 字头筛选：每个类型单独一行，该类型的字头前缀跟在后面。
+///
+/// ```text
+/// 高速   G  C          ← 默认全选；点「高速」= 取消这一行全部字头，再点恢复
+/// 普速   D  Z
+/// 市郊   S
+/// ```
+///
+/// 没有「全部」按钮：进入查询时所有类型 / 字头默认选中（等于不筛选）；取消的类型与
+/// 字头可多选，取并集排除。类型按钮只是这一行字头的分组开关，类内仍可单独取消 / 补选。
+/// 只有结果里实际出现过的类型与字头才会列出来；不属于三大类的其它首字母收进「其他」行。
 fn code_filter_rows_ui(ui: &mut Ui, filter: &mut TrainCodeFilter, choices: &FilterChoices) -> bool {
     let mut changed = false;
-    if choices.classes.len() > 1 {
-        changed |= filter_class_chips_ui(ui, &mut filter.classes, &choices.classes);
-    }
-    if choices.letters.len() > 1 {
-        if choices.classes.len() > 1 {
-            ui.add_space(theme::GAP_XS);
+    for class in &choices.classes {
+        // 只列结果里出现过的字头，按该类型的前缀顺序（高速：X/G/T/K/C）排。
+        let letters: Vec<char> = class
+            .prefixes()
+            .iter()
+            .copied()
+            .filter(|prefix| choices.letters.contains(prefix))
+            .collect();
+        if letters.is_empty() {
+            continue;
         }
-        changed |= filter_letter_chips_ui(ui, &mut filter.letter, &choices.letters);
+        let row_changed = ui
+            .scope(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+                ui.spacing_mut().item_spacing.y = 3.0;
+                ui.horizontal_wrapped(|ui| {
+                    let all_selected = letters.iter().all(|letter| filter.contains_letter(*letter));
+                    let tip = if all_selected {
+                        format!(
+                            "取消{}（同时取消 {}）",
+                            class.label(),
+                            letters_text(&letters)
+                        )
+                    } else {
+                        format!(
+                            "选中{}：同时选上 {}（可再单独取消某个字头）",
+                            class.label(),
+                            letters_text(&letters)
+                        )
+                    };
+                    // 类型按钮占住标签列，后面的字头 chip 才能和「出发 / 到达」等行对齐。
+                    let toggle = ui
+                        .allocate_ui_with_layout(
+                            egui::vec2(theme::RAIL_LABEL_WIDTH, ui.spacing().interact_size.y),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                ui.selectable_label(
+                                    all_selected,
+                                    RichText::new(class.label()).size(theme::FONT_META),
+                                )
+                                .on_hover_text(tip)
+                            },
+                        )
+                        .inner;
+                    let mut changed = false;
+                    if toggle.clicked() {
+                        filter.select_letters(&letters, !all_selected);
+                        changed = true;
+                    }
+                    for letter in letters {
+                        changed |= letter_filter_chip_ui(ui, filter, letter);
+                    }
+                    changed
+                })
+                .inner
+            })
+            .inner;
+        changed |= row_changed;
+    }
+    let others: Vec<char> = choices
+        .letters
+        .iter()
+        .copied()
+        .filter(|letter| TrainClass::from_prefix(*letter).is_none())
+        .collect();
+    if !others.is_empty() {
+        let row_changed = ui
+            .scope(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+                ui.spacing_mut().item_spacing.y = 3.0;
+                ui.horizontal_wrapped(|ui| {
+                    form_label_cell(ui, "其他", theme::RAIL_LABEL_WIDTH);
+                    let mut changed = false;
+                    for letter in others {
+                        changed |= letter_filter_chip_ui(ui, filter, letter);
+                    }
+                    changed
+                })
+                .inner
+            })
+            .inner;
+        changed |= row_changed;
     }
     changed
 }
@@ -696,6 +726,13 @@ pub struct LltApp {
     dirty_since: Option<Instant>,
     /// 已经提示过保存失败：同一条错误只打扰一次，写成功后再复位。
     save_failed: bool,
+
+    /// 三个查询页的最近查询（落盘在 `history` 段）。
+    history: History,
+    /// 等用户停手后再记历史的那一页；`None` = 没有待记录的有效查询。
+    history_pending: Option<Tab>,
+    /// 最近一次有效查询改动的时间，配合 [`HISTORY_SETTLE`]。
+    history_pending_at: Option<Instant>,
 }
 
 impl LltApp {
@@ -729,6 +766,7 @@ impl LltApp {
         let row_percent = settings.appearance.row_percent();
         theme::set_row_percent(row_percent);
         let data_page = crate::data::DataPage::new(platform.dirs.clone(), platform.files.clone());
+        let history = settings.history.clone();
         let mut app = Self {
             db: None,
             db_suspended: false,
@@ -853,6 +891,9 @@ impl LltApp {
             persisted: settings,
             dirty_since: None,
             save_failed: false,
+            history,
+            history_pending: None,
+            history_pending_at: None,
             ime_focus: None,
             ime_action: None,
             last_screen: egui::Vec2::ZERO,
@@ -1120,6 +1161,7 @@ impl LltApp {
             },
             // 后端只在启动时用一次，界面上没有入口：原样带回去，不要让一次落盘把它抹成 `auto`。
             render: self.persisted.render.clone(),
+            history: self.history.clone(),
         }
     }
 
@@ -1188,6 +1230,209 @@ impl LltApp {
         }
         // 无论成功与否都记作「已处理」，否则失败时会每 500 ms 重试一次。
         self.persisted = snapshot.clone();
+    }
+
+    // ------------------------------------------------------------ 搜索历史
+
+    /// 当前页可记入历史的那一条有效查询；无效或还没解析出来时返回 `None`。
+    fn history_entry(&self, tab: Tab) -> Option<HistoryEntry> {
+        match tab {
+            Tab::Train => {
+                let code = normalize_code(&self.train_query);
+                (!code.is_empty()).then_some(HistoryEntry::Train(code))
+            }
+            // 车站页只记真正解析到车站 / 同城组的输入，错字不污染历史。
+            Tab::Station => self
+                .station_board_for
+                .as_ref()
+                .map(|_| HistoryEntry::Station(normalize_station(&self.station_query))),
+            // 站站页只记两站都已解析且不是同一同城组的站对。
+            Tab::Od => self.od_plan_query.as_ref().map(|_| {
+                HistoryEntry::Od(OdQuery {
+                    from: normalize_station(&self.od_from),
+                    to: normalize_station(&self.od_to),
+                })
+            }),
+            Tab::Data => None,
+        }
+    }
+
+    fn history_entries(&self, tab: Tab) -> Vec<HistoryEntry> {
+        match tab {
+            Tab::Train => self
+                .history
+                .train
+                .iter()
+                .cloned()
+                .map(HistoryEntry::Train)
+                .collect(),
+            Tab::Station => self
+                .history
+                .station
+                .iter()
+                .cloned()
+                .map(HistoryEntry::Station)
+                .collect(),
+            Tab::Od => self
+                .history
+                .od
+                .iter()
+                .cloned()
+                .map(HistoryEntry::Od)
+                .collect(),
+            Tab::Data => Vec::new(),
+        }
+    }
+
+    /// 一次有效查询改动后重置记历史的去抖：停手 [`HISTORY_SETTLE`] 再记。
+    fn schedule_history(&mut self, ctx: &egui::Context, tab: Tab) {
+        if self.history_entry(tab).is_none() {
+            self.history_pending = None;
+            self.history_pending_at = None;
+            return;
+        }
+        self.history_pending = Some(tab);
+        self.history_pending_at = Some(Instant::now());
+        // 停手后没有输入事件就不会再画下一帧，这里补一次唤醒（`settle_history` 到点记下）。
+        ctx.request_repaint_after(HISTORY_SETTLE);
+    }
+
+    /// 立刻记下当前页的有效查询（Enter、挑候选、点历史项时走这条）。
+    fn commit_history(&mut self, tab: Tab) {
+        if let Some(entry) = self.history_entry(tab) {
+            entry.push_into(&mut self.history);
+        }
+        if self.history_pending == Some(tab) {
+            self.history_pending = None;
+            self.history_pending_at = None;
+        }
+    }
+
+    /// 帧首检查去抖是否到点；没到就补一次重绘，保证停手后一定会记下。
+    fn settle_history(&mut self, ctx: &egui::Context) {
+        let Some(tab) = self.history_pending else {
+            return;
+        };
+        let Some(since) = self.history_pending_at else {
+            return;
+        };
+        let elapsed = since.elapsed();
+        if elapsed >= HISTORY_SETTLE {
+            self.commit_history(tab);
+        } else {
+            ctx.request_repaint_after(HISTORY_SETTLE - elapsed);
+        }
+    }
+
+    /// 关窗前把还没到点的那一条补记上，交给 `on_exit` 的快照写盘。
+    fn flush_pending_history(&mut self) {
+        if let Some(tab) = self.history_pending.take() {
+            self.history_pending_at = None;
+            if let Some(entry) = self.history_entry(tab) {
+                entry.push_into(&mut self.history);
+            }
+        }
+    }
+
+    /// 点历史项：填回输入框、立即查询，并把这一条提到最前。
+    fn apply_history(&mut self, entry: &HistoryEntry) {
+        match entry {
+            HistoryEntry::Train(code) => {
+                self.train_query = code.clone();
+                self.refresh_train_search();
+            }
+            HistoryEntry::Station(name) => {
+                self.station_query = name.clone();
+                self.refresh_station();
+            }
+            HistoryEntry::Od(query) => {
+                self.od_from = query.from.clone();
+                self.od_to = query.to.clone();
+                self.refresh_od();
+            }
+        }
+        entry.push_into(&mut self.history);
+        self.history_pending = None;
+        self.history_pending_at = None;
+    }
+
+    /// 处理「历史」下拉里点中的那一条或「清空」。
+    fn apply_history_popup_action(
+        &mut self,
+        ctx: &egui::Context,
+        tab: Tab,
+        action: HistoryPopupAction,
+    ) {
+        match action {
+            HistoryPopupAction::Clear => self.history.clear(),
+            HistoryPopupAction::Pick(index) => {
+                if let Some(entry) = self.history_entries(tab).get(index).cloned() {
+                    self.apply_history(&entry);
+                }
+            }
+        }
+        if theme::pointer() == theme::Pointer::Touch {
+            // 点完历史就收起软键盘，把屏幕还给结果表。
+            ctx.memory_mut(|memory| memory.stop_text_input());
+        }
+        self.focus_request = Some(self.focus_field(tab));
+    }
+
+    /// 历史下拉开着的这一帧：↑/↓ 移动高亮、Enter 选中、Esc 收起。
+    ///
+    /// 与 `suggestion_keys` 同样要在画输入框**之前**消费按键，否则方向键会先被
+    /// 结果表 / 焦点导航吃掉。
+    fn poll_history_keys(&mut self, ctx: &egui::Context) {
+        let tab = self.tab;
+        let popup_id = history_popup_id(tab);
+        if !egui::Popup::is_id_open(ctx, popup_id) {
+            return;
+        }
+        let items = self.history_entries(tab);
+        if items.is_empty() {
+            return;
+        }
+        let highlight_id = popup_id.with("highlight");
+        let mut highlight = ctx
+            .data(|data| data.get_temp::<usize>(highlight_id))
+            .unwrap_or(0)
+            .min(items.len() - 1);
+        let mut moved = false;
+        let mut picked = None;
+        let mut escape = false;
+        ctx.input_mut(|input| {
+            if input.consume_key(Modifiers::NONE, Key::ArrowDown) {
+                highlight = (highlight + 1) % items.len();
+                moved = true;
+            }
+            if input.consume_key(Modifiers::NONE, Key::ArrowUp) {
+                highlight = (highlight + items.len() - 1) % items.len();
+                moved = true;
+            }
+            if input.consume_key(Modifiers::NONE, Key::Enter) {
+                picked = Some(items[highlight].clone());
+            }
+            if input.consume_key(Modifiers::NONE, Key::Escape) {
+                escape = true;
+            }
+        });
+        ctx.data_mut(|data| {
+            data.insert_temp(highlight_id, highlight);
+            if moved {
+                data.insert_temp(popup_id.with("moved"), true);
+            }
+        });
+        if escape {
+            egui::Popup::close_id(ctx, popup_id);
+        }
+        if let Some(entry) = picked {
+            egui::Popup::close_id(ctx, popup_id);
+            ctx.memory_mut(|memory| memory.stop_text_input());
+            self.apply_history(&entry);
+        }
+        if moved || escape {
+            ctx.request_repaint();
+        }
     }
 
     // ------------------------------------------------------------ 查询
@@ -1788,6 +2033,10 @@ impl LltApp {
     /// `focus_input = false` 给键盘切页用：不把焦点吸到搜索框，
     /// 这样连续按 ←/→ 能一路翻页，接着按 ↑/↓ 也是表格在响应。
     fn switch_tab(&mut self, tab: Tab, focus_input: bool) {
+        if self.tab != tab {
+            // 离开某页前把这一页还有效的查询立即记进历史，不用等去抖。
+            self.commit_history(self.tab);
+        }
         self.tab = tab;
         self.filter_sheet_open = false;
         self.table_cursor = TableCursor::at(self.row_count_of(tab));
@@ -2308,8 +2557,14 @@ impl LltApp {
     fn train_ui(&mut self, ui: &mut Ui, part: TabPart) {
         let bar = self.bottom_bar();
         let screen = self.safe_screen(ui.ctx());
+        let rail_controls = part == TabPart::Controls && self.rail_on;
         let width = ui.available_width();
-        let field_width = (width * 0.34).clamp(140.0, theme::QUERY_INPUT_MAX_WIDTH);
+        let field_width = if rail_controls {
+            // 桌面左栏：输入框独占一整行，利用侧栏宽度。
+            ui.available_width()
+        } else {
+            (width * 0.34).clamp(140.0, theme::QUERY_INPUT_MAX_WIDTH)
+        };
         let mut clear = false;
         if part == TabPart::Results {
             self.train_results_ui(ui, bar);
@@ -2317,6 +2572,7 @@ impl LltApp {
         }
         // 三个查询页的输入行同一个格式：输入 → 日期（星期 + 今天）→ 模糊 → 清空 → 摘要。
         // 占位符代替了原来的「车次」标签，省下的宽度给输入。
+        // 桌面左栏只画输入框，选项统一放进下面的 `rail_query_options_ui` 表单。
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = theme::GAP_S;
             let response = query_field(
@@ -2330,42 +2586,81 @@ impl LltApp {
             self.take_focus(ui, FocusField::Train, &response);
             if response.changed() {
                 self.refresh_train_search();
+                self.schedule_history(ui.ctx(), Tab::Train);
             }
             if response.has_focus() && enter_pressed(ui) {
+                self.commit_history(Tab::Train);
                 self.enter_or_open(ui.ctx(), Tab::Train);
             }
-            // 触摸屏上「清空 + 计数」在底栏（`train_bar`），这里不重复画。
-            let tail = query_row_tail(
+            if response.lost_focus() {
+                self.commit_history(Tab::Train);
+            }
+            if !rail_controls {
+                // 触摸屏上「清空 + 计数」在底栏（`train_bar`），这里不重复画。
+                let tail = query_row_tail(
+                    ui,
+                    Tab::Train,
+                    &self.history_entries(Tab::Train),
+                    &mut self.dates.train,
+                    "train_date",
+                    None,
+                    !bar && !self.train_query.trim().is_empty(),
+                    None,
+                );
+                if let Some(action) = tail.history {
+                    self.apply_history_popup_action(ui.ctx(), Tab::Train, action);
+                }
+                clear = tail.cleared;
+                // 桌面：按钮跟在查询行末尾；触屏在底栏（`train_bar`），那里和清空、
+                // 计数并排，永远在屏幕最下面。
+                if !bar {
+                    column_picker(
+                        ui,
+                        ColumnTable {
+                            salt: "train_results",
+                            title: "车次",
+                            picked: &mut self.train_columns,
+                            auto: columns::TrainColumn::auto(ui.available_width()),
+                        },
+                        columns::TrainColumn::ALL,
+                        columns::TrainColumn::spec,
+                        screen,
+                    );
+                }
+            }
+        });
+        if rail_controls {
+            let auto = columns::TrainColumn::auto(ui.available_width());
+            let opts = rail_query_options_ui(
                 ui,
+                Tab::Train,
+                &self.history_entries(Tab::Train),
                 &mut self.dates.train,
                 "train_date",
                 None,
-                !bar && !self.train_query.trim().is_empty(),
+                ColumnTable {
+                    salt: "train_results",
+                    title: "车次",
+                    picked: &mut self.train_columns,
+                    auto,
+                },
+                columns::TrainColumn::ALL,
+                columns::TrainColumn::spec,
+                screen,
+                !self.train_query.trim().is_empty(),
                 None,
             );
-            clear = tail.cleared;
-            // 桌面：按钮跟在查询行末尾；触屏在底栏（`train_bar`），那里和清空、
-            // 计数并排，永远在屏幕最下面。
-            if !bar {
-                column_picker(
-                    ui,
-                    ColumnTable {
-                        salt: "train_results",
-                        title: "车次",
-                        picked: &mut self.train_columns,
-                        auto: columns::TrainColumn::auto(ui.available_width()),
-                    },
-                    columns::TrainColumn::ALL,
-                    columns::TrainColumn::spec,
-                    screen,
-                );
+            if let Some(action) = opts.history {
+                self.apply_history_popup_action(ui.ctx(), Tab::Train, action);
             }
-        });
+            clear = opts.cleared;
+        }
         if clear {
             self.train_query.clear();
             self.clear_train_results();
             self.train_filter_code.clear();
             self.filter_sheet_open = false;
+            self.schedule_history(ui.ctx(), Tab::Train);
             // 清空是为了立刻重输，焦点留在（还给）输入框。
             self.focus_request = Some(FocusField::Train);
         }
@@ -2634,7 +2929,7 @@ impl LltApp {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = theme::GAP_XS;
             ui.spacing_mut().item_spacing.y = 3.0;
-            ui.label(meta("车站").weak());
+            form_label_cell(ui, "车站", theme::RAIL_LABEL_WIDTH);
             for option in &self.station_options {
                 let selected = self.station_selected.contains(&option.index);
                 if ui
@@ -2736,19 +3031,37 @@ impl LltApp {
     fn station_ui(&mut self, ui: &mut Ui, part: TabPart) {
         let bar = self.bottom_bar();
         let screen = self.safe_screen(ui.ctx());
+        let rail_controls = part == TabPart::Controls && self.rail_on;
         if part == TabPart::Results {
             self.station_results_ui(ui);
             return;
         }
         let mut clear = false;
         let mut changed = false;
+        let mut direct_commit = false;
         let mut input_response = None;
-        // 和另两页同格式：输入 → 日期（星期 + 今天）→ 模糊 → 清空 → 摘要。
+        // 只报「查的是哪一站、选了几个站」：经停条数在下面那行 `● N ○ M` 里已有。
+        let summary = self
+            .station_board_for
+            .as_ref()
+            .filter(|_| !bar)
+            .map(|title| {
+                if self.station_options.len() > 1 {
+                    format!("{} · {} 站", title, self.station_selected.len())
+                } else {
+                    title.clone()
+                }
+            });
+        // 和另两页同格式：输入 → 历史 → 日期（星期 + 今天）→ 模糊 → 清空 → 摘要。
         // 占位符代替了原来的「车站」标签；放不下时自动换行，不再靠预留宽度算。
+        // 桌面左栏只画输入框（占满整栏），选项统一放进下面的 `rail_query_options_ui` 表单。
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = theme::GAP_S;
-            let field_width =
-                (ui.available_width() * 0.4).clamp(96.0, theme::QUERY_INPUT_MAX_WIDTH);
+            let field_width = if rail_controls {
+                ui.available_width()
+            } else {
+                (ui.available_width() * 0.4).clamp(96.0, theme::QUERY_INPUT_MAX_WIDTH)
+            };
             let picked = suggestion_keys(ui, "station_candidates", &self.station_suggestions);
             if let Some(station) = &picked {
                 self.station_query = station.clone();
@@ -2764,24 +3077,60 @@ impl LltApp {
             self.take_focus(ui, FocusField::Station, &response);
             if response.changed() || picked.is_some() {
                 changed = true;
+                direct_commit |= picked.is_some();
+            }
+            if response.lost_focus() {
+                self.commit_history(Tab::Station);
             }
             input_response = Some(response);
-            // 只报「查的是哪一站、选了几个站」：经停条数在下面那行 `● N ○ M` 里已有。
-            let summary = self
-                .station_board_for
-                .as_ref()
-                .filter(|_| !bar)
-                .map(|title| {
-                    if self.station_options.len() > 1 {
-                        format!("{} · {} 站", title, self.station_selected.len())
-                    } else {
-                        title.clone()
-                    }
-                });
-            // 「模糊」是「怎么匹配这个输入」的开关，紧跟着输入框；触摸屏也放这儿
-            // （底栏只剩清空与计数）。清空在触摸端归底栏。
-            let tail = query_row_tail(
+            if !rail_controls {
+                // 「模糊」是「怎么匹配这个输入」的开关，紧跟着输入框；触摸屏也放这儿
+                // （底栏只剩清空与计数）。清空在触摸端归底栏。
+                let tail = query_row_tail(
+                    ui,
+                    Tab::Station,
+                    &self.history_entries(Tab::Station),
+                    &mut self.dates.station,
+                    "station_date",
+                    Some(FuzzyToggle {
+                        value: &mut self.station_fuzzy,
+                        label: "模糊站名",
+                        tip: "模糊搜索：按城市/同城组匹配，包含同城所有车站",
+                    }),
+                    !bar && !self.station_query.trim().is_empty(),
+                    summary.clone(),
+                );
+                if let Some(action) = tail.history {
+                    self.apply_history_popup_action(ui.ctx(), Tab::Station, action);
+                }
+                changed |= tail.fuzzy_changed || tail.date_changed;
+                clear = tail.cleared;
+                if !bar {
+                    column_picker(
+                        ui,
+                        ColumnTable {
+                            salt: "station_board",
+                            title: "车站",
+                            picked: &mut self.station_columns,
+                            auto: columns::StationColumn::auto(
+                                ui.available_width(),
+                                self.station_selected.len() > 1,
+                            ),
+                        },
+                        columns::StationColumn::ALL,
+                        columns::StationColumn::spec,
+                        screen,
+                    );
+                }
+            }
+        });
+        if rail_controls {
+            let auto =
+                columns::StationColumn::auto(ui.available_width(), self.station_selected.len() > 1);
+            let opts = rail_query_options_ui(
                 ui,
+                Tab::Station,
+                &self.history_entries(Tab::Station),
                 &mut self.dates.station,
                 "station_date",
                 Some(FuzzyToggle {
@@ -2789,29 +3138,24 @@ impl LltApp {
                     label: "模糊站名",
                     tip: "模糊搜索：按城市/同城组匹配，包含同城所有车站",
                 }),
-                !bar && !self.station_query.trim().is_empty(),
+                ColumnTable {
+                    salt: "station_board",
+                    title: "车站",
+                    picked: &mut self.station_columns,
+                    auto,
+                },
+                columns::StationColumn::ALL,
+                columns::StationColumn::spec,
+                screen,
+                !self.station_query.trim().is_empty(),
                 summary,
             );
-            changed |= tail.fuzzy_changed || tail.date_changed;
-            clear = tail.cleared;
-            if !bar {
-                column_picker(
-                    ui,
-                    ColumnTable {
-                        salt: "station_board",
-                        title: "车站",
-                        picked: &mut self.station_columns,
-                        auto: columns::StationColumn::auto(
-                            ui.available_width(),
-                            self.station_selected.len() > 1,
-                        ),
-                    },
-                    columns::StationColumn::ALL,
-                    columns::StationColumn::spec,
-                    screen,
-                );
+            if let Some(action) = opts.history {
+                self.apply_history_popup_action(ui.ctx(), Tab::Station, action);
             }
-        });
+            changed |= opts.fuzzy_changed || opts.date_changed;
+            clear = opts.cleared;
+        }
         if clear {
             self.station_query.clear();
             self.station_suggestions.clear();
@@ -2821,9 +3165,15 @@ impl LltApp {
             self.station_board_for = None;
             self.clear_station_board();
             self.filter_sheet_open = false;
+            self.schedule_history(ui.ctx(), Tab::Station);
             self.focus_request = Some(FocusField::Station);
         } else if changed {
             self.refresh_station();
+            if direct_commit {
+                self.commit_history(Tab::Station);
+            } else {
+                self.schedule_history(ui.ctx(), Tab::Station);
+            }
         }
 
         if let Some(input) = input_response {
@@ -2837,10 +3187,12 @@ impl LltApp {
             if let Some(station) = picked {
                 self.station_query = station;
                 self.refresh_station();
+                self.commit_history(Tab::Station);
             } else if input.has_focus()
                 && !popup_open(ui, "station_candidates")
                 && enter_pressed(ui)
             {
+                self.commit_history(Tab::Station);
                 self.enter_or_open(ui.ctx(), Tab::Station);
             }
         }
@@ -3273,10 +3625,17 @@ impl LltApp {
         // 左栏收起后结果区变宽：站站两个输入框不必再撑到 460 点，否则尾部的日期 /
         // 模糊 / 清空 / 列设置会被挤到第二行（只剩一颗按钮单占一行，白费高度）。
         let wide_controls = part == TabPart::Stacked && self.results_controls_in_columns(ui);
+        let rail_controls = part == TabPart::Controls && self.rail_on;
         // 输入行只放「出发框 ⇌ 到达框」（模糊挪到日期那一行，见下）。站名最长 5 个
         // 汉字（5 × 15 点 = 75），所以输入框下限取 96 点。
         let swap_width = theme::control_height();
         let mut changed = false;
+        let mut direct_commit = false;
+        // 清空：两个站名与两侧筛选一起还原，触摸端在底栏（`od_bar`）。
+        let can_clear = !self.od_from.trim().is_empty()
+            || !self.od_to.trim().is_empty()
+            || self.od_filter_from.is_some()
+            || self.od_filter_to.is_some();
         // 候选站下拉要贴在被编辑 / 没解析出来的那个输入框下面，所以留着两个 Response。
         let mut from_response = None;
         let mut to_response = None;
@@ -3321,6 +3680,7 @@ impl LltApp {
                 if from.changed() || picked.is_some() {
                     self.od_last = OdField::From;
                     changed = true;
+                    direct_commit |= picked.is_some();
                 }
                 from_response = Some(from.clone());
                 // 在出发框按 Enter / 软键盘「下一项」：焦点直接落到到达框。
@@ -3364,16 +3724,58 @@ impl LltApp {
                 if to.changed() || picked.is_some() {
                     self.od_last = OdField::To;
                     changed = true;
+                    direct_commit |= picked.is_some();
                 }
                 to_response = Some(to.clone());
+                if from.lost_focus() || to.lost_focus() {
+                    self.commit_history(Tab::Od);
+                }
             });
-            // 清空：两个站名与两侧筛选一起还原，触摸端在底栏（`od_bar`）。
-            let can_clear = !self.od_from.trim().is_empty()
-                || !self.od_to.trim().is_empty()
-                || self.od_filter_from.is_some()
-                || self.od_filter_to.is_some();
-            let tail = query_row_tail(
+            if !rail_controls {
+                let tail = query_row_tail(
+                    ui,
+                    Tab::Od,
+                    &self.history_entries(Tab::Od),
+                    &mut self.dates.od,
+                    "od_date",
+                    Some(FuzzyToggle {
+                        value: &mut self.od_fuzzy,
+                        label: "模糊站名",
+                        tip: "模糊搜索：出发/到达按城市或同城组匹配所有车站",
+                    }),
+                    !bar && can_clear,
+                    None,
+                );
+                if let Some(action) = tail.history {
+                    self.apply_history_popup_action(ui.ctx(), Tab::Od, action);
+                }
+                changed |= tail.fuzzy_changed || tail.date_changed;
+                if tail.cleared {
+                    self.clear_od(ui.ctx());
+                }
+                if !bar {
+                    let auto = self.od_auto_columns(ui.available_width());
+                    column_picker(
+                        ui,
+                        ColumnTable {
+                            salt: "od_results",
+                            title: "站站",
+                            picked: &mut self.od_columns,
+                            auto,
+                        },
+                        columns::OdColumn::ALL,
+                        columns::OdColumn::spec,
+                        screen,
+                    );
+                }
+            }
+        });
+        if rail_controls {
+            let auto = self.od_auto_columns(ui.available_width());
+            let opts = rail_query_options_ui(
                 ui,
+                Tab::Od,
+                &self.history_entries(Tab::Od),
                 &mut self.dates.od,
                 "od_date",
                 Some(FuzzyToggle {
@@ -3381,34 +3783,36 @@ impl LltApp {
                     label: "模糊站名",
                     tip: "模糊搜索：出发/到达按城市或同城组匹配所有车站",
                 }),
-                !bar && can_clear,
+                ColumnTable {
+                    salt: "od_results",
+                    title: "站站",
+                    picked: &mut self.od_columns,
+                    auto,
+                },
+                columns::OdColumn::ALL,
+                columns::OdColumn::spec,
+                screen,
+                can_clear,
                 None,
             );
-            changed |= tail.fuzzy_changed || tail.date_changed;
-            if tail.cleared {
-                self.clear_od();
+            if let Some(action) = opts.history {
+                self.apply_history_popup_action(ui.ctx(), Tab::Od, action);
             }
-            if !bar {
-                let auto = self.od_auto_columns(ui.available_width());
-                column_picker(
-                    ui,
-                    ColumnTable {
-                        salt: "od_results",
-                        title: "站站",
-                        picked: &mut self.od_columns,
-                        auto,
-                    },
-                    columns::OdColumn::ALL,
-                    columns::OdColumn::spec,
-                    screen,
-                );
+            changed |= opts.fuzzy_changed || opts.date_changed;
+            if opts.cleared {
+                self.clear_od(ui.ctx());
             }
-        });
+        }
         if focus_to {
             focus_query_field(ui.ctx(), egui::Id::unique("od-to"), &self.od_to);
         }
         if changed {
             self.refresh_od();
+            if direct_commit {
+                self.commit_history(Tab::Od);
+            } else {
+                self.schedule_history(ui.ctx(), Tab::Od);
+            }
         }
 
         if let Some(message) = &self.od_message {
@@ -3432,6 +3836,7 @@ impl LltApp {
                     }
                     self.od_last = field;
                     self.refresh_od();
+                    self.commit_history(Tab::Od);
                     // 出发站从候选里挑定、到达框还空着：顺手把焦点交给到达框，
                     // 键盘保持弹出（选完就收会让用户还得再点一下）。
                     if field == OdField::From && self.od_to.trim().is_empty() {
@@ -3451,6 +3856,7 @@ impl LltApp {
             && !popup_open(ui, "od_candidates_to")
             && enter_pressed(ui)
         {
+            self.commit_history(Tab::Od);
             self.enter_or_open(ui.ctx(), Tab::Od);
         }
 
@@ -3613,18 +4019,22 @@ impl LltApp {
     /// 桌面左栏的分区：视图切换、当前视图的筛选、在线查询。
     ///
     /// 竖着排是为了「一件配置一个位置」：左栏高度富余，平铺成一行反而要横向找。
-    /// 灰标题不单独占一行——跟它管的控件并在一行里，省下的高度留给结果表。
+    /// 标签列与查询区对齐（同一条竖线），视图切换做成一等分的两段按钮，
+    /// 和查询区的三等分操作条同一套节奏。
     fn od_rail_sections(&mut self, ui: &mut Ui) {
-        ui.add_space(theme::GAP_S);
-        ui.separator();
-        ui.add_space(theme::GAP_XS);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = theme::GAP_XS;
-            ui.label(meta("视图").weak());
-            ui.add_space(theme::GAP_XS);
+        rail_divider(ui);
+        form_row(ui, "视图", |ui| {
+            let gap = theme::GAP_S;
+            let width = ((ui.available_width() - gap) / 2.0).floor().max(48.0);
+            let size = egui::vec2(width, theme::control_height());
             for (view, label) in [(OdView::Table, "表格"), (OdView::Route, "路线")] {
                 if ui
-                    .selectable_label(self.od_view == view, meta(label))
+                    .add(
+                        egui::Button::new(meta(label))
+                            .selected(self.od_view == view)
+                            .frame_when_inactive(true)
+                            .min_size(size),
+                    )
                     .on_hover_text(match view {
                         OdView::Table => "表格视图：显示直达车次",
                         OdView::Route => "路线视图（含中转路线）",
@@ -3654,12 +4064,16 @@ impl LltApp {
     /// 一个开关；现在只有分隔线 + 一行。
     fn od_rail_online(&mut self, ui: &mut Ui) {
         rail_divider(ui);
-        ui.horizontal_wrapped(|ui| {
-            online_toggle(ui, &mut self.online_enabled, &mut self.online);
-            if self.online_enabled {
-                ui.add_space(theme::GAP_S);
-                online_status(ui, &mut self.online);
-            }
+        form_row(ui, "票务", |ui| {
+            let online = &mut self.online;
+            let enabled = &mut self.online_enabled;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::GAP_S;
+                online_toggle(ui, enabled, online);
+                if *enabled {
+                    online_status(ui, online);
+                }
+            });
         });
     }
 
@@ -4158,7 +4572,7 @@ impl LltApp {
         selected: &mut Option<String>,
     ) -> bool {
         let mut changed = false;
-        ui.label(meta(label).weak());
+        form_label_cell(ui, label, theme::RAIL_LABEL_WIDTH);
         if ui
             .selectable_label(
                 selected.is_none(),
@@ -4904,6 +5318,9 @@ impl eframe::App for LltApp {
         self.ime_action = None;
         self.pump_ime(ui.ctx());
         self.handle_back(ui.ctx());
+        self.settle_history(ui.ctx());
+        // 历史下拉开着时先消费 ↑/↓/Enter/Esc，别让焦点导航或结果表抢走。
+        self.poll_history_keys(ui.ctx());
         self.handle_shortcuts(ui.ctx());
         self.handle_tab_keys(ui.ctx());
         self.handle_escape(ui.ctx());
@@ -4952,6 +5369,7 @@ impl eframe::App for LltApp {
     /// 签名随 eframe 的 `glow` feature 变化：本仓库只启用 wgpu 默认 feature，
     /// 所以是无参版本；哪天 feature 统一把 `glow` 打开，这里会编译失败提醒改签名。
     fn on_exit(&mut self) {
+        self.flush_pending_history();
         let snapshot = self.settings();
         if snapshot != self.persisted {
             self.store(&snapshot);
@@ -5434,7 +5852,7 @@ impl LltApp {
 
     /// 筛选条件数（用于底栏按钮的激活计数）。
     fn code_filter_active_count(filter: TrainCodeFilter) -> usize {
-        usize::from(filter.classes.is_active()) + usize::from(filter.letter.is_active())
+        usize::from(filter.is_active())
     }
 
     /// 当前页的筛选条件数。
@@ -5684,12 +6102,13 @@ impl LltApp {
     }
 
     /// 站站页的清空：两个站名都清掉、结果跟着空，焦点还给出发框。
-    fn clear_od(&mut self) {
+    fn clear_od(&mut self, ctx: &egui::Context) {
         self.od_from.clear();
         self.od_to.clear();
         self.od_last = OdField::From;
         self.focus_request = Some(FocusField::OdFrom);
         self.refresh_od();
+        self.schedule_history(ctx, Tab::Od);
     }
 
     /// 按车次的动作行：筛选 + 计数。
@@ -5999,6 +6418,8 @@ impl LltApp {
                 settings_section_divider(ui);
                 self.startup_settings_ui(ui);
                 settings_section_divider(ui);
+                self.history_settings_ui(ui);
+                settings_section_divider(ui);
                 // 数据是设置的一个子章节：复用它的内容，但滚动容器由本页统一提供。
                 self.data.contents(ui, &self.db_path, &mut outcome);
                 settings_section_divider(ui);
@@ -6137,6 +6558,41 @@ impl LltApp {
         );
     }
 
+    /// 「搜索历史」小节：显示各页条数，并提供带确认的一键清空。
+    fn history_settings_ui(&mut self, ui: &mut Ui) {
+        setting_heading(ui, "搜索历史");
+        let label_width = theme::SETTING_LABEL_WIDTH_WIDE;
+        ui.horizontal(|ui| {
+            setting_label_cell(ui, "已记录", label_width);
+            ui.label(meta(format!(
+                "车次 {} · 车站 {} · 站站 {}",
+                self.history.train.len(),
+                self.history.station.len(),
+                self.history.od.len()
+            )));
+        });
+        if self.history.is_empty() {
+            ui.label(meta("还没有搜索历史；完成一次查询后会自动记住。").weak());
+            return;
+        }
+        ui.add_space(theme::GAP_XS);
+        let confirmed = confirm_action(
+            ui,
+            egui::Id::unique("settings_clear_history"),
+            "清空搜索历史",
+            "确认清空三个查询页的全部搜索历史？当前查询词与结果不受影响。",
+            "确认清空",
+        );
+        if confirmed {
+            self.history.clear();
+            self.history_pending = None;
+            self.history_pending_at = None;
+        }
+        ui.label(
+            meta("每页最多保留 10 条，重复查询会提到最前；点查询行旁的「历史」可直接重查。").weak(),
+        );
+    }
+
     /// 「配置与关于」小节：应用版本、渲染后端、配置文件路径与恢复默认外观/表格。
     fn config_about_ui(&mut self, ui: &mut Ui) {
         setting_heading(ui, "配置与关于");
@@ -6271,6 +6727,50 @@ struct FuzzyToggle<'a> {
     tip: &'a str,
 }
 
+/// 历史列表里的一条，按所属查询页区分。
+#[derive(Clone)]
+enum HistoryEntry {
+    Train(String),
+    Station(String),
+    Od(OdQuery),
+}
+
+impl HistoryEntry {
+    fn label(&self) -> String {
+        match self {
+            Self::Train(code) => code.clone(),
+            Self::Station(name) => name.clone(),
+            Self::Od(query) => query.label(),
+        }
+    }
+
+    fn push_into(&self, history: &mut History) {
+        match self {
+            Self::Train(code) => {
+                history.push_train(code);
+            }
+            Self::Station(name) => {
+                history.push_station(name);
+            }
+            Self::Od(query) => {
+                history.push_od(&query.from, &query.to);
+            }
+        }
+    }
+}
+
+/// 历史下拉的稳定 id：不管控件画在左栏、顶行还是底栏，都认同一份开合与高亮状态。
+fn history_popup_id(tab: Tab) -> egui::Id {
+    egui::Id::unique(("llt_search_history", tab))
+}
+
+/// 收起三个查询页的历史下拉（点输入框、切页时用）。
+fn close_history_popups(ctx: &egui::Context) {
+    for tab in [Tab::Od, Tab::Train, Tab::Station] {
+        egui::Popup::close_id(ctx, history_popup_id(tab));
+    }
+}
+
 /// 查询行末尾那一截的处理结果。
 #[derive(Default)]
 struct TailResponse {
@@ -6278,15 +6778,21 @@ struct TailResponse {
     date_changed: bool,
     fuzzy_changed: bool,
     cleared: bool,
+    history: Option<HistoryPopupAction>,
 }
 
-/// 查询行的公共尾巴：日期（星期 + 「今天」）、模糊开关、清空、摘要。
+/// 查询行的公共尾巴：历史、日期（星期 + 「今天」）、模糊开关、清空、摘要。
 ///
-/// 三个查询页的输入行都是「输入 → 日期 → 模糊 → 清空 → 摘要」，差别只在有没有
+/// 三个查询页的输入行都是「输入 → 历史 → 日期 → 模糊 → 清空 → 摘要」，差别只在有没有
 /// 模糊开关、要不要摘要。以前三处各抄一份，日期带不带星期、清空在不在都靠自觉，
 /// 于是同一件事三个样；现在尾巴统一走这里，输入框与刷新仍由各页自己管。
+// 参数多是因为「历史 + 日期 + 模糊 + 清空 + 摘要」本来就是同一行的几件独立控件；
+// 打成结构体反而让三个调用点都要多写一遍字段名。
+#[allow(clippy::too_many_arguments)]
 fn query_row_tail(
     ui: &mut Ui,
+    tab: Tab,
+    history: &[HistoryEntry],
     date: &mut Date,
     date_salt: &'static str,
     fuzzy: Option<FuzzyToggle<'_>>,
@@ -6294,6 +6800,7 @@ fn query_row_tail(
     summary: Option<String>,
 ) -> TailResponse {
     let mut out = TailResponse {
+        history: history_button_ui(ui, tab, history, None),
         date_changed: date_picker(ui, date, date_salt),
         ..TailResponse::default()
     };
@@ -6307,6 +6814,89 @@ fn query_row_tail(
         ui.label(meta(summary).weak());
     }
     out
+}
+
+/// 桌面左栏查询选项区的回执（字段含义同 [`TailResponse`]）。
+#[derive(Default)]
+struct RailOptionsResponse {
+    date_changed: bool,
+    fuzzy_changed: bool,
+    cleared: bool,
+    history: Option<HistoryPopupAction>,
+}
+
+/// 桌面左栏的查询选项区：把输入框下那堆控件从「平铺换行」改成三行整齐的表单。
+///
+/// ```text
+/// 日期   [2026-11-08 周日] [今天]
+/// 匹配   [ ] 模糊站名              （车次页没有这一行）
+/// [ 历史 ] [ 列设置 ] [ 清空 ]      （三等分整行按钮条）
+/// 当前   北京 · 11 站               （车站页有摘要时才有）
+/// ```
+///
+/// 左栏高度富余而宽度固定（300–360，内宽约 276–336），标签列和按钮条用同一份宽度：
+/// 右侧控件都从 `RAIL_LABEL_WIDTH` 那条竖线开始；操作按钮三等分铺满整栏，不再随字数
+/// 和可用宽度随机换行。「清空」没有可清的内容时置灰常驻，行高和按钮位置保持稳定。
+/// 窄窗 / 触摸屏不走这里，仍用 `query_row_tail` 的紧凑横排。
+#[allow(clippy::too_many_arguments)]
+fn rail_query_options_ui<C: Copy + PartialEq + Send + Sync + 'static + ColumnGroup>(
+    ui: &mut Ui,
+    tab: Tab,
+    history: &[HistoryEntry],
+    date: &mut Date,
+    date_salt: &'static str,
+    fuzzy: Option<FuzzyToggle<'_>>,
+    table: ColumnTable<'_, C>,
+    all: &[C],
+    spec: fn(C) -> columns::Spec<C>,
+    screen: egui::Vec2,
+    can_clear: bool,
+    summary: Option<String>,
+) -> RailOptionsResponse {
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = theme::GAP_S;
+        let date_changed = form_row(ui, "日期", |ui| {
+            // 栏宽压到最小（300）又遇到非今天的日期时，「今天」按钮放不下也不会被裁掉。
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::GAP_S;
+                date_picker(ui, date, date_salt)
+            })
+            .inner
+        });
+        let fuzzy_changed = fuzzy.is_some_and(|FuzzyToggle { value, label, tip }| {
+            form_row(ui, "匹配", |ui| {
+                ui.checkbox(value, meta(label)).on_hover_text(tip).changed()
+            })
+        });
+        let gap = theme::GAP_S;
+        let button_width = ((ui.available_width() - gap * 2.0) / 3.0).floor().max(48.0);
+        let size = egui::vec2(button_width, theme::control_height());
+        let mut history_action = None;
+        let mut cleared = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            history_action = history_button_ui(ui, tab, history, Some(size));
+            column_picker_sized(ui, table, all, spec, screen, size);
+            if ui
+                .add_enabled(can_clear, egui::Button::new(meta("清空")).min_size(size))
+                .clicked()
+            {
+                cleared = true;
+            }
+        });
+        if let Some(summary) = summary {
+            form_row(ui, "当前", |ui| {
+                ui.label(meta(summary).weak());
+            });
+        }
+        RailOptionsResponse {
+            date_changed,
+            fuzzy_changed,
+            cleared,
+            history: history_action,
+        }
+    })
+    .inner
 }
 
 /// 交换按钮里「⇌」的字号：按「字形行高 + 按钮内边距 ≤ 控件高度」反推。
@@ -6326,7 +6916,7 @@ fn swap_glyph_size(ui: &Ui, button_size: f32) -> f32 {
     glyph
 }
 
-/// 查询输入框。触摸屏上文字居中（水平和垂直），鼠标端保持默认的左对齐。
+/// 查询输入框：文字与占位符水平、垂直都居中（桌面与触摸屏一致）。
 /// 查询输入框。
 ///
 /// `salt` 必须给一个固定值：这几个输入框所在的布局会随结果有无、底栏位置变化
@@ -6353,6 +6943,9 @@ fn query_field(
     let response = ui.add(query_input(salt, popup_open, text, hint, width));
     if response.gained_focus() && !text.is_empty() {
         select_all_text(ui.ctx(), id, text);
+    }
+    if response.clicked() || response.changed() {
+        close_history_popups(ui.ctx());
     }
     response
 }
@@ -6411,7 +7004,7 @@ fn query_input<'a>(
     hint: &str,
     width: f32,
 ) -> egui::TextEdit<'a> {
-    let edit = egui::TextEdit::singleline(text)
+    egui::TextEdit::singleline(text)
         .id(egui::Id::unique(salt))
         .hint_text(hint)
         .desired_width(width)
@@ -6423,13 +7016,9 @@ fn query_input<'a>(
             horizontal_arrows: true,
             vertical_arrows: popup_open,
             ..Default::default()
-        });
-    if theme::pointer() == theme::Pointer::Touch {
-        // 44 点的框里文字贴左上角很难看，居中更像系统输入框。
-        edit.align(egui::Align2::CENTER_CENTER)
-    } else {
-        edit
-    }
+        })
+        // 桌面与触摸屏统一：文字与占位符在框内水平、垂直居中，更像查询框而不是表单输入。
+        .align(egui::Align2::CENTER_CENTER)
 }
 
 /// 就地转大写，且保证字符数不变。
@@ -6578,6 +7167,42 @@ fn normalize_width(input: &str) -> String {
 /// `offset_days` 是相对该行基准日的天数，为 0 时不画后缀。基准日各表不同：
 /// 车站表是查询日期（即“本站第几天 - 1”），站站查询的到达是**上车日期**——
 /// 出发日期本来就等于查询日期，所以出发列不需要后缀，到达列才用“当天 / 次日到”。
+/// 固定宽度的灰色表单标签格：桌面左栏与筛选 / 路线参数行共用。
+///
+/// 与设置页的 [`setting_label_cell`] 同一个做法（先占位再画，光标按固定宽度推进），
+/// 尺寸跟当前作用域的控件高度走（左栏普通行是 `control_height`，筛选 chips 行是
+/// `chip_height`），所有右侧控件就从同一条竖线开始，换行也回到这一列。
+pub(crate) fn form_label_cell(ui: &mut Ui, text: &str, width: f32) {
+    let height = ui.spacing().interact_size.y;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
+    let mut label_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    label_ui.add(egui::Label::new(meta(text).weak()).truncate());
+}
+
+/// 用指定标签列宽度画一行表单（路线参数用 [`theme::ROUTE_LABEL_WIDTH`]，其余用短标签）。
+pub(crate) fn form_row_with_width<R>(
+    ui: &mut Ui,
+    label: &str,
+    width: f32,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = theme::GAP_S;
+        form_label_cell(ui, label, width);
+        add(ui)
+    })
+    .inner
+}
+
+/// 桌面左栏的一行表单：左侧固定宽短标签，右侧控件（整行从同一条竖线开始）。
+pub(crate) fn form_row<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    form_row_with_width(ui, label, theme::RAIL_LABEL_WIDTH, add)
+}
+
 /// 左栏里的一小节之间那条细线（标题不再单独占一行，跟控件并在同一行）。
 fn rail_divider(ui: &mut Ui) {
     ui.add_space(theme::GAP_S);
@@ -6981,6 +7606,140 @@ fn candidates_popup(
     picked
 }
 
+/// 查询行里的「历史」入口和它的最近查询下拉。
+///
+/// 排版上不放常驻的历史 chip 行：那样每次查询都会把结果表往下压一截，窄窗和横屏更吃紧。
+/// 改成一颗小按钮 + 按需弹出的下拉（点按钮、或键盘 ↑/↓/Enter 选一条直接重查），
+/// 平时零额外高度，和候选站下拉同一套交互口径。返回点中的历史下标或「清空」指令。
+fn history_button_ui(
+    ui: &mut Ui,
+    tab: Tab,
+    items: &[HistoryEntry],
+    min_size: Option<egui::Vec2>,
+) -> Option<HistoryPopupAction> {
+    let popup_id = history_popup_id(tab);
+    let was_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+    let enabled = !items.is_empty();
+    let size = min_size
+        .unwrap_or_else(|| egui::vec2(theme::chip_height() * 1.6, ui.spacing().interact_size.y));
+    let button = ui
+        .add_enabled(enabled, egui::Button::new(meta("历史")).min_size(size))
+        .on_hover_text(if enabled {
+            "最近查询（点一条直接查）"
+        } else {
+            "暂无搜索历史"
+        });
+    // 再点一次「历史」收起（与点别处关闭一致），不是重新打开。
+    let toggled = button.clicked().then_some(!was_open);
+    let open_command = toggled.map(egui::SetOpenCommand::Bool);
+    if toggled == Some(true) {
+        // 历史与候选站下拉不同时开：否则两层弹层会叠在一起抢按键。
+        for salt in [
+            "station_candidates",
+            "od_candidates_from",
+            "od_candidates_to",
+        ] {
+            egui::Popup::close_id(ui.ctx(), candidate_popup_id(salt));
+        }
+    }
+    if !enabled && !was_open {
+        return None;
+    }
+
+    let highlight_id = popup_id.with("highlight");
+    let mut highlight = ui
+        .data(|data| data.get_temp::<usize>(highlight_id))
+        .unwrap_or(0)
+        .min(items.len().saturating_sub(1));
+    if toggled == Some(true) {
+        // 每次重新打开都从最新一条开始，不沿用上一次停留的高亮。
+        highlight = 0;
+    }
+    let moved = ui.data_mut(|data| {
+        data.remove_temp::<bool>(popup_id.with("moved"))
+            .unwrap_or(false)
+    });
+    let max_width =
+        (ui.ctx().content_rect().width() - theme::PANEL_MARGIN_X as f32 * 2.0).max(180.0);
+    let width = 260.0_f32.min(max_width);
+    let row_height = theme::list_row_height();
+    let max_height =
+        (ui.ctx().content_rect().height() * 0.35).clamp(row_height * 4.0, row_height * 8.0);
+    let clear_id = popup_id.with("clear_armed");
+    let mut action = None;
+
+    egui::Popup::from_response(&button)
+        .id(popup_id)
+        .open_memory(open_command)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .gap(theme::GAP_XS)
+        .frame(egui::Frame::popup(ui.style()))
+        .show(|ui| {
+            // 固定宽度：`min_width` 会让整行按钮按「可用宽度」把弹层撑到窗口那么宽。
+            ui.set_width(width);
+            ui.horizontal(|ui| {
+                ui.label(meta("最近查询").weak());
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let armed = ui.data(|data| data.get_temp::<bool>(clear_id).unwrap_or(false));
+                    if !armed {
+                        if ui.add(egui::Button::new(meta("清空"))).clicked() {
+                            ui.data_mut(|data| data.insert_temp(clear_id, true));
+                        }
+                    } else {
+                        if ui.add(egui::Button::new(meta("确认"))).clicked() {
+                            action = Some(HistoryPopupAction::Clear);
+                            ui.data_mut(|data| data.remove_temp::<bool>(clear_id));
+                        }
+                        if ui.add(egui::Button::new(meta("取消"))).clicked() {
+                            ui.data_mut(|data| data.remove_temp::<bool>(clear_id));
+                        }
+                    }
+                });
+            });
+            ui.separator();
+            if items.is_empty() {
+                ui.label(meta("还没有查询历史").weak());
+                return;
+            }
+            egui::ScrollArea::vertical()
+                .max_height(max_height)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    for (index, entry) in items.iter().enumerate() {
+                        let selected = index == highlight;
+                        let row =
+                            egui::Button::new(RichText::new(entry.label()).size(theme::FONT_BODY))
+                                .selected(selected)
+                                .frame_when_inactive(selected)
+                                .min_size(egui::vec2(ui.available_width(), row_height));
+                        let response = ui.add(row);
+                        if response.hovered() {
+                            highlight = index;
+                        }
+                        if moved && index == highlight {
+                            ui.scroll_to_rect(response.rect, None);
+                        }
+                        if response.clicked() {
+                            action = Some(HistoryPopupAction::Pick(index));
+                        }
+                    }
+                });
+        });
+    ui.data_mut(|data| data.insert_temp(highlight_id, highlight));
+    if action.is_some() || button.lost_focus() {
+        egui::Popup::close_id(ui.ctx(), popup_id);
+    }
+    action
+}
+
+/// 历史下拉里的操作。
+#[derive(Debug)]
+enum HistoryPopupAction {
+    Pick(usize),
+    Clear,
+}
+
 #[cfg(test)]
 mod swap_glyph_tests {
     use super::*;
@@ -7143,6 +7902,129 @@ mod tests {
         let only_g = [od_row("G5", "08:00", 480, "09:00", 540)];
         let choices = filter_choices(only_g.iter());
         assert!(!choices.has_choices());
+    }
+
+    /// 车次筛选：每个类型单独一行，字头前缀跟在类名后面；点类型自动选上它的全部字头，
+    /// 字头可多选、可在类内单独取消。
+    #[test]
+    fn class_toggle_selects_its_prefixes_and_letters_are_multiselect() {
+        struct State {
+            filter: TrainCodeFilter,
+            choices: FilterChoices,
+        }
+        let rows = [
+            od_row("G1", "08:00", 480, "09:00", 540),
+            od_row("C2", "08:10", 490, "09:10", 550),
+            od_row("D3", "08:20", 500, "09:20", 560),
+            od_row("Z4", "08:30", 510, "09:30", 570),
+            od_row("S5", "08:40", 520, "09:40", 580),
+        ];
+        let choices = filter_choices(rows.iter());
+        assert_eq!(
+            choices.classes,
+            vec![
+                TrainClass::HighSpeed,
+                TrainClass::Regular,
+                TrainClass::Suburban
+            ]
+        );
+        assert_eq!(choices.letters, vec!['C', 'D', 'G', 'S', 'Z']);
+        let mut harness = crate::test_ui::ui_harness(
+            egui::Vec2::new(420.0, 220.0),
+            State {
+                filter: TrainCodeFilter::new(),
+                choices,
+            },
+            |ui, state| {
+                ui.add_space(8.0);
+                ui.scope(|ui| {
+                    ui.spacing_mut().interact_size.y = theme::chip_height();
+                    ui.spacing_mut().button_padding = theme::chip_padding();
+                    code_filter_rows_ui(ui, &mut state.filter, &state.choices);
+                });
+            },
+        );
+        harness.run();
+
+        // 每个类型单独一行；属于它的字头紧跟在后面、与类名同一行。
+        let fast = harness.get_by_label("高速").rect();
+        let regular = harness.get_by_label("普速").rect();
+        let suburban = harness.get_by_label("市郊").rect();
+        assert!(
+            fast.bottom() <= regular.top() && regular.bottom() <= suburban.top(),
+            "高速 / 普速 / 市郊应各占一行：{fast:?} / {regular:?} / {suburban:?}"
+        );
+        let g = harness.get_by_label("G").rect();
+        let c = harness.get_by_label("C").rect();
+        let d = harness.get_by_label("D").rect();
+        assert!(
+            (g.center().y - fast.center().y).abs() <= 3.0
+                && (c.center().y - fast.center().y).abs() <= 3.0,
+            "G / C 应与「高速」同一行：{fast:?} / {g:?} / {c:?}"
+        );
+        assert!(g.left() > fast.right() && c.left() > g.right());
+        assert!(
+            (d.center().y - regular.center().y).abs() <= 3.0,
+            "D 应跟在「普速」同一行：{regular:?} / {d:?}"
+        );
+
+        // 没有「全部」按钮；默认所有类型与字头全部选中（不筛选）。
+        assert!(harness.query_by_label("全部").is_none());
+        assert!(!harness.state().filter.is_active());
+        for letter in ['C', 'D', 'G', 'S', 'Z'] {
+            assert!(
+                harness.state().filter.contains_letter(letter),
+                "{letter} 默认应选中"
+            );
+        }
+
+        // 点「高速」：一次取消这一行全部字头 G / C，其它类型保持选中。
+        harness.get_by_label("高速").click();
+        harness.run();
+        assert!(harness.state().filter.is_active());
+        assert!(
+            !harness.state().filter.contains_letter('G')
+                && !harness.state().filter.contains_letter('C'),
+            "点高速应取消 G / C"
+        );
+        for letter in ['D', 'S', 'Z'] {
+            assert!(
+                harness.state().filter.contains_letter(letter),
+                "{letter} 不应受高速影响"
+            );
+        }
+
+        // 再点「普速」：取消 D / Z；取消可多选，与高速的取消一起生效。
+        harness.get_by_label("普速").click();
+        harness.run();
+        let filter = harness.state().filter;
+        for letter in ['C', 'D', 'G', 'Z'] {
+            assert!(!filter.contains_letter(letter), "{letter} 应已取消");
+        }
+        assert!(filter.contains_letter('S'));
+
+        // 再点「高速」：恢复 G / C，普速的字头仍保持取消。
+        harness.get_by_label("高速").click();
+        harness.run();
+        let filter = harness.state().filter;
+        assert!(filter.contains_letter('G') && filter.contains_letter('C'));
+        assert!(!filter.contains_letter('D') && !filter.contains_letter('Z'));
+
+        // 单独点 G：只取消 G，同类的 C 与另一类状态不受影响（多选 + 类内增删）。
+        harness.get_by_label("G").click();
+        harness.run();
+        let filter = harness.state().filter;
+        assert!(!filter.contains_letter('G'));
+        assert!(filter.contains_letter('C'));
+        assert!(!filter.contains_letter('D'));
+        assert!(filter.contains_letter('S'));
+
+        // 再点「高速」（此时部分取消）：把该类剩余字头一起恢复。
+        harness.get_by_label("高速").click();
+        harness.run();
+        let filter = harness.state().filter;
+        assert!(filter.contains_letter('G') && filter.contains_letter('C'));
+        assert!(!filter.contains_letter('D'));
     }
 
     /// 日期后的星期「周五」必须整块不折行。
@@ -7321,7 +8203,8 @@ mod tests {
         let from_group = ["北京南".to_owned()];
         let to_group = ["上海虹桥".to_owned()];
         let mut filter = TrainCodeFilter::new();
-        filter.classes.select(TrainClass::HighSpeed, true);
+        filter.select_class(TrainClass::Regular, false);
+        filter.select_class(TrainClass::Suburban, false);
         let rows = LltApp::od_online_rows(
             &online,
             date,
@@ -7337,7 +8220,8 @@ mod tests {
         assert_eq!(rows[0].code, "G101");
 
         let mut filter = TrainCodeFilter::new();
-        filter.letter.select(Some('d'));
+        filter.select_class(TrainClass::HighSpeed, false);
+        filter.select_class(TrainClass::Suburban, false);
         let rows = LltApp::od_online_rows(
             &online,
             date,
@@ -7351,5 +8235,159 @@ mod tests {
         );
         assert_eq!(rows.len(), 1, "选 D 字头只保留 D 字头在线车次");
         assert_eq!(rows[0].code, "D102");
+    }
+
+    /// 历史下拉：点「历史」弹出最近查询，点其中一条把下标交回页面；「清空」要两步确认。
+    #[test]
+    fn history_popup_lists_entries_and_reports_pick_and_clear() {
+        use egui_kittest::kittest::Queryable;
+
+        struct PopupState {
+            history: History,
+            action: Option<HistoryPopupAction>,
+        }
+        let mut history = History::default();
+        history.push_od("北京南", "上海虹桥");
+        history.push_od("北京", "天津");
+        history.push_train("G1");
+        let mut harness = crate::test_ui::ui_harness(
+            egui::Vec2::new(420.0, 360.0),
+            PopupState {
+                history,
+                action: None,
+            },
+            |ui, state| {
+                let items: Vec<HistoryEntry> = state
+                    .history
+                    .od
+                    .iter()
+                    .cloned()
+                    .map(HistoryEntry::Od)
+                    .collect();
+                if let Some(action) = history_button_ui(ui, Tab::Od, &items, None) {
+                    state.action = Some(action);
+                }
+            },
+        );
+        harness.run();
+        // 没点开时不占内容区：只有一行入口按钮，没有「最近查询」。
+        assert!(harness.query_by_label("最近查询").is_none());
+        harness.get_by_label("历史").click();
+        harness.run();
+        assert!(harness.query_by_label("最近查询").is_some());
+        assert!(harness.query_by_label("北京南 → 上海虹桥").is_some());
+        assert!(harness.query_by_label("北京 → 天津").is_some());
+
+        // 最新一条在最前：点第二条（较旧的「北京南 → 上海虹桥」）交回 Pick(1)。
+        harness.get_by_label("北京南 → 上海虹桥").click();
+        harness.run();
+        assert!(
+            matches!(harness.state().action, Some(HistoryPopupAction::Pick(1))),
+            "点中第二条应回报 Pick(1)，实际 {:?}",
+            harness.state().action
+        );
+
+        // 重新打开并点「清空」：要点「确认」才真的清，不会误触。
+        harness.state_mut().action = None;
+        harness.get_by_label("历史").click();
+        harness.run();
+        harness.get_by_label("清空").click();
+        harness.run();
+        assert!(
+            harness.state().action.is_none(),
+            "第一次点「清空」只是进入确认态"
+        );
+        harness.get_by_label("确认").click();
+        harness.run();
+        assert!(matches!(
+            harness.state().action,
+            Some(HistoryPopupAction::Clear)
+        ));
+    }
+
+    /// 桌面左栏的查询选项区：日期 / 匹配两行标签左对齐，历史·列设置·清空三等分同一行。
+    #[test]
+    fn rail_query_options_align_labels_and_split_action_buttons_evenly() {
+        use egui_kittest::kittest::Queryable;
+
+        struct RailState {
+            date: Date,
+            fuzzy: bool,
+            columns: Option<Vec<columns::OdColumn>>,
+        }
+        let mut harness = crate::test_ui::ui_harness(
+            egui::Vec2::new(360.0, 240.0),
+            RailState {
+                date: Date::new(2026, 11, 8).unwrap(),
+                fuzzy: false,
+                columns: None,
+            },
+            |ui, state| {
+                ui.add_space(8.0);
+                let _ = rail_query_options_ui(
+                    ui,
+                    Tab::Od,
+                    &[],
+                    &mut state.date,
+                    "test_od_date",
+                    Some(FuzzyToggle {
+                        value: &mut state.fuzzy,
+                        label: "模糊站名",
+                        tip: "测试",
+                    }),
+                    ColumnTable {
+                        salt: "test_rail_od",
+                        title: "站站",
+                        picked: &mut state.columns,
+                        auto: vec![columns::OdColumn::Code],
+                    },
+                    columns::OdColumn::ALL,
+                    columns::OdColumn::spec,
+                    egui::Vec2::new(1280.0, 800.0),
+                    false,
+                    None,
+                );
+            },
+        );
+        harness.run();
+
+        let date_label = harness.get_by_label("日期").rect();
+        let fuzzy_label = harness.get_by_label("匹配").rect();
+        assert!(
+            (date_label.min.x - fuzzy_label.min.x).abs() < 0.5,
+            "日期 / 匹配两行的标签应左对齐"
+        );
+        if let Some(date_button) = harness.query_by_label("2026-11-08") {
+            assert!(
+                date_label.max.x < date_button.rect().min.x,
+                "日期控件应排在标签列之后"
+            );
+        }
+
+        let history = harness.get_by_label("历史").rect();
+        let columns = harness.get_by_label("列设置").rect();
+        let clear = harness.get_by_label("清空").rect();
+        assert!(
+            (history.min.y - columns.min.y).abs() < 0.5
+                && (columns.min.y - clear.min.y).abs() < 0.5,
+            "历史 / 列设置 / 清空应在同一行"
+        );
+        assert!(history.max.x < columns.min.x && columns.max.x < clear.min.x);
+        for (name, width) in [
+            ("历史", history.width()),
+            ("列设置", columns.width()),
+            ("清空", clear.width()),
+        ] {
+            assert!(
+                (width - history.width()).abs() <= 1.0,
+                "{name} 应与其余两颗按钮等宽，实际 {width} vs {}",
+                history.width()
+            );
+        }
+        assert!(
+            clear.max.x <= 360.0 - 8.0,
+            "按钮条不应超出侧栏宽度：右沿 {}",
+            clear.max.x
+        );
     }
 }

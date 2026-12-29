@@ -271,13 +271,29 @@ pub(crate) fn sort_chips(
     options: &[(SortKey, &str)],
     tips: &[(SortKey, &str)],
 ) -> bool {
+    sort_chips_labeled(ui, state, options, tips, None)
+}
+
+/// 同 [`sort_chips`]，但可把「排序」标签放进固定宽度的标签格（桌面左栏与其它表单行对齐）。
+pub(crate) fn sort_chips_labeled(
+    ui: &mut Ui,
+    state: &mut SortState,
+    options: &[(SortKey, &str)],
+    tips: &[(SortKey, &str)],
+    label_width: Option<f32>,
+) -> bool {
     let mut changed = false;
     ui.scope(|ui| {
         ui.spacing_mut().interact_size.y = theme::chip_height();
         ui.spacing_mut().button_padding = theme::chip_padding();
         ui.spacing_mut().item_spacing.x = theme::GAP_XS;
         ui.horizontal_wrapped(|ui| {
-            ui.label(meta("排序").weak());
+            match label_width {
+                Some(width) => super::form_label_cell(ui, "排序", width),
+                None => {
+                    ui.label(meta("排序").weak());
+                }
+            }
             for (key, label) in options {
                 let active = state.key == *key;
                 let text = if active {

@@ -11,7 +11,10 @@
 //! | 普速 | `D` `Z` `N` `V` `Y` |
 //! | 市郊 | `S` |
 //!
-//! 其它 / 未知字头不属于以上任何等级；未选任何等级时不做限制，选了等级后这类车次不匹配。
+//! 筛选按**字头集合**匹配：默认所有字头都选中（不限制）；取消某个字头 = 排除它，
+//! 取消多个取并集。车次等级只是字头的分组快捷方式：取消某个等级 = 一次取消它下面的
+//! 全部前缀字头，之后再单独取消 / 补选某个字头即可。不属于三大类的其它字母字头
+//! 默认同样选中（界面收在「其他」行）；纯数字车次没有字母字头，不受字头筛选影响。
 
 use std::collections::BTreeSet;
 
@@ -175,174 +178,106 @@ pub fn train_letter(code: &str) -> Option<char> {
         .then(|| first.to_ascii_uppercase())
 }
 
-/// 单车次（单字头）筛选：只看车次号首个字母，`None` 表示不限。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct TrainLetterFilter {
-    letter: Option<char>,
-}
-
-impl TrainLetterFilter {
-    /// 不限制（默认）。
-    pub const fn new() -> Self {
-        Self { letter: None }
-    }
-
-    /// 当前选中的字头。
-    pub const fn letter(self) -> Option<char> {
-        self.letter
-    }
-
-    /// 选中一个字头（大小写不敏感）；`None` 取消限制。
-    pub fn select(&mut self, letter: Option<char>) {
-        self.letter = letter.map(|letter| letter.to_ascii_uppercase());
-    }
-
-    /// 取消字头限制。
-    pub fn clear(&mut self) {
-        self.letter = None;
-    }
-
-    /// 是否有字头限制。
-    pub const fn is_active(self) -> bool {
-        self.letter.is_some()
-    }
-
-    /// 车次号是否通过字头筛选；未选字头时恒通过。
-    pub fn matches_code(self, code: &str) -> bool {
-        self.letter
-            .is_none_or(|letter| train_letter(code) == Some(letter))
-    }
-
-    /// 结果行是否通过字头筛选。
-    pub fn matches_row<R: TrainCodeRow + ?Sized>(self, row: &R) -> bool {
-        self.matches_code(row.display_code())
-    }
-}
-
-impl<R: TrainCodeRow + ?Sized> Condition<R> for TrainLetterFilter {
-    fn matches(&self, row: &R) -> bool {
-        self.matches_code(row.display_code())
-    }
-}
-
-/// 车次等级筛选状态：可多选；未选中任何等级表示不限制。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct TrainClassFilter {
-    mask: u8,
-}
-
-impl TrainClassFilter {
-    /// 不限制（默认）。
-    pub const fn new() -> Self {
-        Self { mask: 0 }
-    }
-
-    /// 选中全部三个等级；未知前缀仍然不匹配。
-    pub const fn all() -> Self {
-        Self { mask: 0b111 }
-    }
-
-    /// 某个等级在未选中状态下的位。
-    const fn bit(class: TrainClass) -> u8 {
-        match class {
-            TrainClass::HighSpeed => 1 << 0,
-            TrainClass::Regular => 1 << 1,
-            TrainClass::Suburban => 1 << 2,
-        }
-    }
-
-    /// 选中 / 取消一个等级。
-    pub fn select(&mut self, class: TrainClass, selected: bool) {
-        let bit = Self::bit(class);
-        if selected {
-            self.mask |= bit;
-        } else {
-            self.mask &= !bit;
-        }
-    }
-
-    /// 切换一个等级。
-    pub fn toggle(&mut self, class: TrainClass) {
-        self.select(class, !self.contains(class));
-    }
-
-    /// 某个等级是否被选中。
-    pub fn contains(self, class: TrainClass) -> bool {
-        self.mask & Self::bit(class) != 0
-    }
-
-    /// 是否启用了等级限制。
-    pub fn is_active(self) -> bool {
-        self.mask != 0
-    }
-
-    /// 清空等级限制（回到「不限制」）。
-    pub fn clear(&mut self) {
-        self.mask = 0;
-    }
-
-    /// 已选中的等级，按 [`TrainClass::ALL`] 的顺序。
-    pub fn classes(self) -> impl Iterator<Item = TrainClass> {
-        TrainClass::ALL
-            .into_iter()
-            .filter(move |class| self.contains(*class))
-    }
-
-    /// 车次号是否通过等级筛选。
-    ///
-    /// 未选任何等级时恒通过；选了等级后，只保留对应等级的车次，
-    /// 未知前缀不匹配。
-    pub fn matches_code(self, code: &str) -> bool {
-        !self.is_active() || TrainClass::from_code(code).is_some_and(|class| self.contains(class))
-    }
-
-    /// 结果行是否通过等级筛选。
-    pub fn matches_row<R: TrainCodeRow + ?Sized>(self, row: &R) -> bool {
-        self.matches_code(row.display_code())
-    }
-}
-
-impl<R: TrainCodeRow + ?Sized> Condition<R> for TrainClassFilter {
-    fn matches(&self, row: &R) -> bool {
-        self.matches_code(row.display_code())
-    }
-}
-
-/// 车次条件组合：等级（可多选）+ 单字头。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+/// 车次字头筛选：默认可选字头全部选中（不限制），取消某个字头即排除它。
+///
+/// 车次等级（高速 / 普速 / 市郊）只是字头的分组快捷方式：取消 / 选中某个等级 =
+/// 一次取消 / 选中它下面的全部前缀（[`TrainClass::prefixes`]），之后还可以单独
+/// 补选或取消某个字头；最终匹配的是「仍处于选中状态」的字头集合。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TrainCodeFilter {
-    /// 车次等级条件。
-    pub classes: TrainClassFilter,
-    /// 单字头条件。
-    pub letter: TrainLetterFilter,
+    /// 选中字头的位图：`A` = bit 0 … `Z` = bit 25；默认 26 个字母全选中。
+    selected: u32,
+}
+
+impl Default for TrainCodeFilter {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl TrainCodeFilter {
-    /// 不限制（默认）。
+    /// `A`–`Z` 全选中的位图（默认状态）。
+    const ALL_LETTERS: u32 = (1 << 26) - 1;
+
+    /// 默认不限制：所有字头都选中。
     pub const fn new() -> Self {
         Self {
-            classes: TrainClassFilter::new(),
-            letter: TrainLetterFilter::new(),
+            selected: Self::ALL_LETTERS,
         }
     }
 
-    /// 是否启用了任一车次条件。
+    /// 字母对应的位；非 ASCII 字母返回 `None`。
+    fn bit(letter: char) -> Option<u32> {
+        letter
+            .is_ascii_alphabetic()
+            .then(|| 1u32 << (letter.to_ascii_uppercase() as u8 - b'A'))
+    }
+
+    /// 某个字头是否处于选中状态（大小写不敏感；默认全部选中）。
+    pub fn contains_letter(self, letter: char) -> bool {
+        Self::bit(letter).is_some_and(|bit| self.selected & bit != 0)
+    }
+
+    /// 选中 / 取消一个字头（忽略非 ASCII 字母）。
+    pub fn select_letter(&mut self, letter: char, selected: bool) {
+        if let Some(bit) = Self::bit(letter) {
+            if selected {
+                self.selected |= bit;
+            } else {
+                self.selected &= !bit;
+            }
+        }
+    }
+
+    /// 切换一个字头（多选取消 / 补选）。
+    pub fn toggle_letter(&mut self, letter: char) {
+        let selected = self.contains_letter(letter);
+        self.select_letter(letter, !selected);
+    }
+
+    /// 批量选中 / 取消一组字头（类型开关用）。
+    pub fn select_letters(&mut self, letters: &[char], selected: bool) {
+        for &letter in letters {
+            self.select_letter(letter, selected);
+        }
+    }
+
+    /// 选中 / 取消一个车次等级下的全部前缀字头。
+    pub fn select_class(&mut self, class: TrainClass, selected: bool) {
+        self.select_letters(class.prefixes(), selected);
+    }
+
+    /// 某个车次等级的全部前缀是否都还选中（类型芯片的选中态）。
+    pub fn contains_class(self, class: TrainClass) -> bool {
+        class
+            .prefixes()
+            .iter()
+            .all(|&letter| self.contains_letter(letter))
+    }
+
+    /// 已选中的字头，按 A–Z 顺序。
+    pub fn letters(self) -> impl Iterator<Item = char> {
+        (b'A'..=b'Z')
+            .map(char::from)
+            .filter(move |letter| self.contains_letter(*letter))
+    }
+
+    /// 是否有字头被取消（筛选是否生效）。
     pub fn is_active(self) -> bool {
-        self.classes.is_active() || self.letter.is_active()
+        self.selected != Self::ALL_LETTERS
     }
 
-    /// 清掉全部车次条件。
+    /// 恢复默认：所有字头全部选中（不限制）。
     pub fn clear(&mut self) {
-        self.classes.clear();
-        self.letter.clear();
+        self.selected = Self::ALL_LETTERS;
     }
 
-    /// 车次号是否通过全部车次条件。
+    /// 车次号是否通过字头筛选：选中的字头保留；纯数字车次没有字母字头，始终保留。
     pub fn matches_code(self, code: &str) -> bool {
-        self.classes.matches_code(code) && self.letter.matches_code(code)
+        train_letter(code).is_none_or(|letter| self.contains_letter(letter))
     }
 
-    /// 结果行是否通过全部车次条件。
+    /// 结果行是否通过字头筛选。
     pub fn matches_row<R: TrainCodeRow + ?Sized>(self, row: &R) -> bool {
         self.matches_code(row.display_code())
     }
@@ -634,90 +569,111 @@ mod tests {
     }
 
     #[test]
-    fn class_filter_selects_exact_categories() {
-        // 默认不限制：连未知前缀也保留。
-        let filter = TrainClassFilter::default();
+    fn class_selection_checks_all_prefixes_and_combines_as_union() {
+        // 默认全选：所有字头都在选中状态，不限制。
+        let mut filter = TrainCodeFilter::default();
         assert!(!filter.is_active());
-        assert!(filter.matches_code("G1"));
-        assert!(filter.matches_code("D1"));
+        for class in TrainClass::ALL {
+            assert!(filter.contains_class(class), "{class:?} 默认应全选");
+        }
+        for code in ["G1", "D1", "S1", "Q1", "1461"] {
+            assert!(filter.matches_code(code), "{code}");
+        }
+
+        // 取消一个类型 = 取消它下面的全部前缀字头。
+        filter.select_class(TrainClass::HighSpeed, false);
+        assert!(filter.is_active());
+        assert!(!filter.contains_class(TrainClass::HighSpeed));
+        assert_eq!(filter.letters().count(), 26 - 5);
+        for code in ["X1", "G1", "T1", "K1", "C1"] {
+            assert!(!filter.matches_code(code), "{code}");
+        }
+        for code in ["D1", "Z1", "S1", "Q1", "1461"] {
+            assert!(filter.matches_code(code), "{code}");
+        }
+
+        // 再取消普速：两类的字头都排除（多选取消取并集）。
+        filter.select_class(TrainClass::Regular, false);
+        assert!(!filter.matches_code("G1"));
+        assert!(!filter.matches_code("D1"));
+        assert!(filter.matches_code("S1"));
         assert!(filter.matches_code("Q1"));
 
-        let mut high = TrainClassFilter::new();
-        high.select(TrainClass::HighSpeed, true);
-        for code in ["X1", "G1", "T1", "K1", "C1"] {
-            assert!(high.matches_code(code), "{code}");
-        }
-        for code in ["D1", "Z1", "N1", "V1", "Y1", "S1", "Q1"] {
-            assert!(!high.matches_code(code), "{code}");
-        }
+        // 重新选中高速：只恢复高速的前缀，普速仍然排除。
+        filter.select_class(TrainClass::HighSpeed, true);
+        assert!(filter.contains_class(TrainClass::HighSpeed));
+        assert!(filter.matches_code("G1"));
+        assert!(!filter.matches_code("D1"));
+        assert!(filter.matches_code("S1"));
 
-        let mut regular = TrainClassFilter::new();
-        regular.select(TrainClass::Regular, true);
-        for code in ["D1", "Z1", "N1", "V1", "Y1"] {
-            assert!(regular.matches_code(code), "{code}");
+        // clear 恢复默认全选（不限制）。
+        filter.clear();
+        assert!(!filter.is_active());
+        assert!(filter.contains_class(TrainClass::HighSpeed));
+        for code in ["G1", "D1", "S1", "Q1"] {
+            assert!(filter.matches_code(code), "{code}");
         }
-        for code in ["X1", "G1", "T1", "K1", "C1", "S1", "Q1"] {
-            assert!(!regular.matches_code(code), "{code}");
-        }
-
-        let mut suburban = TrainClassFilter::new();
-        suburban.select(TrainClass::Suburban, true);
-        assert!(suburban.matches_code("S1"));
-        assert!(suburban.matches_code("s5225"));
-        assert!(!suburban.matches_code("C1"));
-        assert!(!suburban.matches_code("G1"));
-        assert!(!suburban.matches_code("D1"));
-
-        // 多选取并集；未知前缀仍不匹配；清空回到不限制。
-        high.select(TrainClass::Regular, true);
-        assert!(high.matches_code("G1"));
-        assert!(high.matches_code("D1"));
-        assert!(!high.matches_code("S1"));
-        assert!(!high.matches_code("Q1"));
-        high.toggle(TrainClass::HighSpeed);
-        assert!(!high.contains(TrainClass::HighSpeed));
-        assert!(high.contains(TrainClass::Regular));
-        high.clear();
-        assert!(high.matches_code("S1"));
-        assert!(high.matches_code("Q1"));
-        assert_eq!(
-            TrainClassFilter::all().classes().collect::<Vec<_>>(),
-            TrainClass::ALL
-        );
     }
 
     #[test]
-    fn letter_filter_selects_single_prefix() {
+    fn letter_filter_supports_multiselect() {
         assert_eq!(train_letter("Z322/Z323"), Some('Z'));
         assert_eq!(train_letter(" g532b"), Some('G'));
         assert_eq!(train_letter("1461"), None);
         assert_eq!(train_letter(""), None);
 
-        let mut filter = TrainLetterFilter::default();
+        let mut filter = TrainCodeFilter::new();
         assert!(!filter.is_active());
+        assert!(filter.contains_letter('G') && filter.contains_letter('D'));
+
+        // 取消一个字头：只排除它自己（大小写不敏感）。
+        filter.toggle_letter('g');
+        assert!(filter.is_active());
+        assert!(!filter.contains_letter('G'));
+        assert!(!filter.matches_code("G1"));
+        assert!(filter.matches_code("D1"));
+        assert!(filter.matches_code("C1"));
+        assert!(filter.matches_code("Q1"));
+        // 纯数字车次没有字母字头，不受影响。
+        assert!(filter.matches_code("1461"));
+
+        // 再取消 D：多选取消取并集，G 和 D 都不匹配。
+        filter.toggle_letter('d');
+        assert!(!filter.matches_code("D307"));
+        assert!(!filter.matches_code("G1"));
+        assert!(filter.matches_code("C1"));
+
+        // 补选 G：只恢复 G，D 仍然排除。
+        filter.toggle_letter('G');
+        assert!(filter.contains_letter('G'));
         assert!(filter.matches_code("G1"));
+        assert!(!filter.matches_code("D307"));
+
+        // 类内补选：先取消整个高速，再只补回 T。
+        filter.clear();
+        filter.select_class(TrainClass::HighSpeed, false);
+        filter.select_letter('T', true);
+        assert!(filter.matches_code("T1"));
+        assert!(!filter.matches_code("G1"));
+        assert!(!filter.matches_code("C1"));
+        assert!(!filter.contains_class(TrainClass::HighSpeed));
+
+        // 批量取消字头。
+        filter.clear();
+        filter.select_letters(&['g', 'c'], false);
+        assert!(!filter.matches_code("G1"));
+        assert!(!filter.matches_code("C521"));
+        assert!(filter.matches_code("D1"));
         assert!(filter.matches_code("Q1"));
 
-        // 小写输入归一化；选中后只看对应字头。
-        filter.select(Some('d'));
-        assert_eq!(filter.letter(), Some('D'));
-        assert!(filter.matches_code("D307"));
+        // 全部字母都取消：字母字头都不匹配（含未知 Q），纯数字仍保留。
+        filter.clear();
+        let all_letters: Vec<char> = ('A'..='Z').collect();
+        filter.select_letters(&all_letters, false);
+        assert!(filter.is_active());
         assert!(!filter.matches_code("G1"));
         assert!(!filter.matches_code("Q1"));
-        filter.clear();
-        assert!(filter.matches_code("G1"));
-
-        // TrainCodeFilter = 等级 + 字头，两者按「且」组合。
-        let mut code = TrainCodeFilter::new();
-        code.classes.select(TrainClass::HighSpeed, true);
-        code.letter.select(Some('g'));
-        assert!(code.matches_code("G1"));
-        assert!(!code.matches_code("C1"));
-        assert!(!code.matches_code("D1"));
-        code.classes.clear();
-        code.letter.clear();
-        assert!(!code.is_active());
-        assert!(code.matches_code("D1"));
+        assert!(filter.matches_code("1461"));
 
         // 三个等级的 prefixes 合起来覆盖全部字头。
         let all: Vec<char> = TrainClass::ALL
@@ -782,8 +738,9 @@ mod tests {
         assert_eq!(leg.train_class(), Some(TrainClass::Regular));
 
         let filter = {
-            let mut filter = TrainClassFilter::new();
-            filter.select(TrainClass::HighSpeed, true);
+            let mut filter = TrainCodeFilter::new();
+            filter.select_class(TrainClass::Regular, false);
+            filter.select_class(TrainClass::Suburban, false);
             filter
         };
         let rows = [hit, fallback, od("D1", "", "北京", "上海")];
@@ -852,27 +809,23 @@ mod tests {
             code: TrainCodeFilter::new(),
         };
         assert_eq!(filter.filter(&hits).len(), 2);
-        filter.code.classes.select(TrainClass::HighSpeed, true);
+        filter.code.select_class(TrainClass::Regular, false);
         let kept: Vec<&str> = filter
             .filter(&hits)
             .into_iter()
             .map(OdResult::display_code)
             .collect();
         assert_eq!(kept, ["G1"]);
+        let mut regular = TrainCodeFilter::new();
+        regular.select_class(TrainClass::HighSpeed, false);
+        regular.select_class(TrainClass::Suburban, false);
         assert!(Condition::matches(
             &OdFilter {
                 stations: OdStationFilter {
                     from: Some("北京南".to_owned()),
                     to: Some("上海虹桥".to_owned()),
                 },
-                code: TrainCodeFilter {
-                    classes: {
-                        let mut classes = TrainClassFilter::new();
-                        classes.select(TrainClass::Regular, true);
-                        classes
-                    },
-                    letter: TrainLetterFilter::new(),
-                },
+                code: regular,
             },
             &hits[1]
         ));
