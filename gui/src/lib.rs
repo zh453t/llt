@@ -79,7 +79,7 @@ const DESKTOP_GPU_CANDIDATES: &[wgpu::Backends] = &[
 ///
 /// 桌面是固定值（全 0）；Android 上窗口的 `WindowInsets` 要等第一次布局后才有值，
 /// `android_main` 刚被调用时拿到的是 null，软键盘弹出/收起与旋转屏幕也会改它，
-/// 所以给一个回调，由界面在需要时再问（见 `app.rs` 的 `safe_insets`）。
+/// 所以给一个回调，由界面在需要时再问（见 `app/mod.rs` 的 `safe_insets`）。
 #[derive(Clone)]
 pub enum Insets {
     Fixed(ScreenInsets),

@@ -440,7 +440,7 @@ adb shell screencap -p /sdcard/s.png   # 无窗口也能截屏
 - 所有表格的滚动条都是**浮动细条**（`ScrollStyle::floating()`，触摸 6 点）：平时不占位、
   几乎看不见，滚动时才浮出来——粗滚动条在手机上要吃掉十几点宽度。
 - 底栏按钮比普通控件再高 6 点（`theme::bar_height()`），拇指更好点。
-- **站站与车站的结果表用同一套滚动结构**（`app.rs` 的 `scrollable_table`）：
+- **站站与车站的结果表用同一套滚动结构**（`app/table.rs` 的 `scrollable_table`）：
   外层一个横竖都能滚的 `ScrollArea::both` 负责滚动，表格自身
   `drag_to_scroll(Never)`、列宽由 `Column::initial` 铺（可拖动分隔线调整），
   外层 `scrollable_table` 才知道内容有多宽。两个理由：

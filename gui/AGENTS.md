@@ -45,7 +45,8 @@
   `advance_ratios_match_docs`。
 - **结果表骨架只有一份**：车次/车站/站站结果都走 `result_table`（`ResultRows` + `table_specs`），
   不要另抄 `scrollable_table`；表格下面还要叠控件时用 `fixed_height`；详情停站表走
-  `stops_table_ui`，经由表走 `via_table_ui`；`TableBuilder::new` 只允许在 `gui/src/app.rs`。
+  `stops_table_ui`，经由表走 `via_table_ui`；`TableBuilder::new` 只允许在 `gui/src/app/` 的骨架文件里
+  （`table.rs` / `stops.rs` / `via.rs`）。
 - **列清单只列这张表画得出的列**（`all` / `picked`），在线没有的列隐藏但写回时保留；
   列宽记忆统一走 `WidthTable`；表头拖动按列名而非下标；触摸屏先长按。列宽拖动用指针绝对位移
   （`ResizeAnchor`），并在画表前应用。
@@ -60,7 +61,7 @@
   该滚动区 id / 表格 / 详情内滚动区要带 `detail_gen`；不要给停站表再套横向 `ScrollArea`。
   触摸第一次点输入框全选（`select_all_text`），不是清空；IME 动作键与普通回车分开（`ImeAction`）。
 - 顶栏/状态文案、按钮写「点它去哪个状态」（浅色/深色、表格/路线），单位与 `fmt_duration` 等
-  共用 `app.rs` 的口径；车次号一律大写（`uppercase_in_place` 保持字符数不变，光标不跳）。
+  共用 `app/mod.rs` 的口径；车次号一律大写（`uppercase_in_place` 保持字符数不变，光标不跳）。
 
 ## 功能区域的硬约束
 

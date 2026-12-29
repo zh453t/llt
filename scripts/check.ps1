@@ -75,7 +75,7 @@ try {
     Write-Host '==> 源码约定检查'
     Assert-SourceRule 'GUI 里 Android 平台分叉只允许 fonts.rs' 'target_os\s*=\s*"android"' @('gui/src/fonts.rs')
     Assert-SourceRule '当前时间只允许从 clock.rs 读取' '(ZonedDateTime|Timestamp)::now\(|lltdb::date::today' @('gui/src/clock.rs')
-    Assert-SourceRule '表格统一走 app.rs 的 result_table / stops / via 骨架' 'TableBuilder::new' @('gui/src/app.rs')
+    Assert-SourceRule '表格统一走 app 的 result_table / stops / via 骨架' 'TableBuilder::new' @('gui/src/app/table.rs', 'gui/src/app/stops.rs', 'gui/src/app/via.rs')
 
     Invoke-Cargo 'cargo fmt --all -- --check' @('fmt', '--all', '--', '--check')
     Invoke-Cargo 'cargo clippy --workspace --all-targets -- -D warnings' @(

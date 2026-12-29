@@ -10,7 +10,8 @@
 |---|---|---|
 | `gui/src/main.rs` | 桌面入口，壳控制台 / 调 `run_desktop` | 只改桌面启动壳时 |
 | `gui/src/lib.rs` | `Platform`、`ScreenInsets`、`ImeBridge`、`AppControl`、命令行、`run_with`、GPU 后端探测 | 新增平台能力、启动参数、窗口/GPU 选项 |
-| `gui/src/app.rs` | `LltApp` 状态机与全部页面/组件骨架（~12k 行）：顶栏、标签页、站站/车次/车站/设置页、详情、表格、列设置、快捷键、持久化去抖 | 页面布局、控件交互、结果表/停站表/经由表骨架、快捷键 |
+| `gui/src/app/mod.rs` | `LltApp` 状态机与页面接线（~8.4k 行，含测试）：顶栏、标签页、站站/车次/车站/设置页、详情、快捷键、持久化去抖 | 页面布局、控件交互、快捷键 |
+| `gui/src/app/*.rs` | 从 `app.rs` 拆出的功能域子模块：`table`（结果表骨架/键盘/滚动）、`resize`（列宽分配与拖拽）、`stops`／`via`／`detail`（停站表/经由/详情组件）、`columns_picker`（列设置）、`fare`（票价/余票）、`cells`（通用单元格与状态）、`sort`（排序筛选纯逻辑）。子模块共享父模块私有字段，跨模块调用标 `pub(super)` | 按下面「任务 → 改哪里」定位；新抽模块沿用同样写法 |
 | `gui/src/route.rs` | 路线视图：`Route` / `Leg`、筛选/排序、两栏树与单列卡片、参数折叠、在线组挑选 | 路线数据模型、树/卡片绘制、中转展示、路线排序 |
 | `gui/src/online.rs` | 站站在线票价/余票 worker、缓存、补录、同城别名归并、确定性失败 | 在线查询调度/缓存/接口适配 |
 | `gui/src/fares.rs` | `llt-fares.json` 盘上缓存（只存票价） | 缓存结构/失效/图标标记 |
@@ -36,7 +37,7 @@
 
 ## 状态在哪
 
-- **`LltApp`（`app.rs`）**：当前标签页 `tab`、`dates`、三种查询词/模糊开关、结果与选中、筛选、排序、
+- **`LltApp`（`app/mod.rs`）**：当前标签页 `tab`、`dates`、三种查询词/模糊开关、结果与选中、筛选、排序、
   光标、列工作副本、详情与附加信息、在线会话、路线会话、弹窗/折叠态、错误/提示、`persisted` 快照。
   会话态不落盘；需跨启动的字段才在 `config::Settings`。
 - **`RouteState`（`route.rs`）**：路线自己的展开段与停站 / 本地票价缓存、`after` 出发窗口、`today`、`sort`、
@@ -54,14 +55,15 @@
 | 任务 | 主文件 | 同时检查 / 配套 |
 |---|---|---|
 | 改开行/跨天/同城/经由/票价/中转查询 | `crates/lltdb/src/*` | 对应 `#[cfg(test)]`、`docs/llt-format-reverse-engineering.md`、`gui` 调用处只搬结果 |
-| 加/改站站结果列、显隐与宽度 | `gui/src/columns.rs` | `app.rs::table_specs` + `od_results_ui` 单元格、列设置测试、`cargo test ... columns` |
-| 改结果表骨架/点击/键盘/排序 | `gui/src/app.rs`（`result_table` / `TableCursor` / `sort_*`） | 三张表共用，勿单独复制；`test_ui.rs` 可加 kittest |
-| 改详情/停站表/经由表/经由页 | `gui/src/app.rs`（`detail_ui` / `stops_table_ui` / `via_*` / `entry_bar_ui`） | `docs/gui-notes.md` 详情段；行高/换行/滚动约束 |
-| 改路线视图树/卡片/筛选/参数/在线选组 | `gui/src/route.rs` | `RouteState`（`selected_primary`）、`OnlineView`、`primary_forest`、`online_keys`；`app.rs::od_route_ui` 接线 |
+| 加/改站站结果列、显隐与宽度 | `gui/src/columns.rs` | `app/table.rs::table_specs` + `app/mod.rs::od_results_ui` 单元格、列设置测试、`cargo test ... columns` |
+| 改结果表骨架/点击/键盘/排序 | `gui/src/app/table.rs`（`result_table` / `TableCursor`）、`app/resize.rs`、`app/sort.rs`（`sort_*`） | 三张表共用，勿单独复制；`test_ui.rs` 可加 kittest |
+| 改详情/停站表/经由表/经由页 | `gui/src/app/detail.rs`、`app/stops.rs`、`app/via.rs`（`detail_ui` 在 `app/mod.rs`） | `docs/gui-notes.md` 详情段；行高/换行/滚动约束 |
+| 改票价/余票单元格、列设置、通用单元格 | `gui/src/app/fare.rs`、`app/columns_picker.rs`、`app/cells.rs` | 列设置 `COLUMNS_SALTS` 与 `columns::ColumnGroup` 配套 |
+| 改路线视图树/卡片/筛选/参数/在线选组 | `gui/src/route.rs` | `RouteState`（`selected_primary`）、`OnlineView`、`primary_forest`、`online_keys`；`app/mod.rs::od_route_ui` 接线 |
 | 改站站在线查询/余票/补录/缓存 | `gui/src/online.rs`、`lltnet` | 同城 `aliases`、`fares.rs` 落盘、`online.rs` 测试、`LLT_ONLINE_BASE` |
-| 改车次页在线查询/在线详情 | `gui/src/train_online.rs`、`app.rs::open_online_train` | `detail_lookup` 独立于 `train_lookup`，核对（车次，日期） |
-| 改设置/持久化/配置字段 | `gui/src/config.rs`、`app.rs` | `docs/gui-config.md`、旧键 alias、`persisted` 去抖、备份兼容 |
-| 改主题/字号/尺寸/间距/响应式阈值 | `gui/src/theme.rs`、`app.rs` 布局分支 | `gui/AGENTS.md` 硬约束；场景脚本验宽窄/浅深 |
+| 改车次页在线查询/在线详情 | `gui/src/train_online.rs`、`app/mod.rs::open_online_train`、`app/detail.rs` | `detail_lookup` 独立于 `train_lookup`，核对（车次，日期） |
+| 改设置/持久化/配置字段 | `gui/src/config.rs`、`app/mod.rs` | `docs/gui-config.md`、旧键 alias、`persisted` 去抖、备份兼容 |
+| 改主题/字号/尺寸/间距/响应式阈值 | `gui/src/theme.rs`、`app/mod.rs` 布局分支、`app/cells.rs` | `gui/AGENTS.md` 硬约束；场景脚本验宽窄/浅深 |
 | 改字体/粗体/中文回退 | `gui/src/fonts.rs` | 唯一 `cfg(target_os)` 例外；`fonts::tests`／`columns` 度量 |
 | 改 Android 系统栏/键盘/文件选择/主题/GPU | `android/` + `gui/src/lib.rs::Platform` | `docs/android.md`；`Platform` 加能力，不散落 cfg |
 | 改数据页下载/重建/导入导出/恢复 | `gui/src/data.rs`、`crates/lltdata` | 版本判定 `lltdata::decide`、后台线程/关闭库时机 |
@@ -72,7 +74,7 @@
 
 ## 数据流（一次查询）
 
-1. 界面输入/筛选改动 → `refresh_od` / `refresh_train_search` / `refresh_station`（`app.rs`）解析车站与日期。
+1. 界面输入/筛选改动 → `refresh_od` / `refresh_train_search` / `refresh_station`（`app/mod.rs`）解析车站与日期。
 2. 通过 `lltdb` 的 `od_search*_on` / `station_board*_on` / `search_trains` / `train_detail` /
    `transfer_search` / `fare` 拿结果；开行状态与跨天口径已在行上。
 3. 站站/路线需要票价时 `ensure_od_fares` 预算进 `FareTable`（逐帧绘制只读表）；路线中转按需

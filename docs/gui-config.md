@@ -2,7 +2,7 @@
 
 目标：把界面里「下次打开还想保留」的少量状态落盘，避免每次启动重新输入。
 
-> **实现状态**：已按本方案落地（新增 `gui/src/config.rs`，改 `gui/src/main.rs`、`gui/src/app.rs`）。
+> **实现状态**：已按本方案落地（新增 `gui/src/config.rs`，改 `gui/src/main.rs`、`gui/src/app.rs`，后者现为 `gui/src/app/mod.rs`）。
 > 实际验证结果见 §7 末尾。
 
 本期范围（用户提出）：
@@ -25,7 +25,7 @@
 
 ## 1 现状梳理
 
-`gui/src/app.rs` 中相关字段与写入点：
+`gui/src/app/mod.rs` 中相关字段与写入点：
 
 | 字段 | 写入点 |
 |---|---|
@@ -281,7 +281,7 @@ fn save(path: &Path, settings: &Settings) -> io::Result<()> {
 | `gui/Cargo.toml` | 增 `serde`、`serde_json` | +2 |
 | `gui/src/config.rs`（新） | `Settings` / `Tab`（serde）、`resolve` / `resolve_path` / `load` / `save` + 15 个单测 | 719（其中测试约 316） |
 | `gui/src/main.rs` | `Args::parse_from`（`--db` / `--config` 一次解析）+ 2 个单测；`LltApp::new` 多传一个配置路径 | +92 / −29 |
-| `gui/src/app.rs` | 新增 `config_path` / `persisted` / `dirty_since` / `save_failed` 字段；`new()` 先加载再 `open_db`、恢复标签页与焦点；`open_db()` 成功分支追加 `refresh_restored_queries()`；`ui()` 帧首调用 `persist()`；`on_exit()`；`settings()` / `store()` / `focus_field()` | +130 / −20 |
+| `gui/src/app.rs`（现 `app/mod.rs`） | 新增 `config_path` / `persisted` / `dirty_since` / `save_failed` 字段；`new()` 先加载再 `open_db`、恢复标签页与焦点；`open_db()` 成功分支追加 `refresh_restored_queries()`；`ui()` 帧首调用 `persist()`；`on_exit()`；`settings()` / `store()` / `focus_field()` | +130 / −20 |
 | `README.md` | 一段「配置文件」：路径、字段、删了会怎样 | +10 |
 | `docs/gui-config.md` | 本文 | — |
 
