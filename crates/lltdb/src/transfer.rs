@@ -1,7 +1,8 @@
 //! 中转换乘：在离线时刻表上搜「起点 → 若干中转站 → 终点」的可行行程。
 //!
 //! 输入见 [`TransferQuery`]：起点 / 终点的车站集合、首段出发日期与最早出发时刻、
-//! 最大换乘次数、换乘时间窗与全程上限；输出见 [`TransferPlan`]，**按首段发车时间升序**。
+//! 最大换乘次数、换乘时间窗与全程上限；每一程还可以用 [`LegFilter`] 约束车次等级、
+//! 车次号、到发钟点与席别。输出见 [`TransferPlan`]，**按首段发车时间升序**。
 //! 换乘次数由调用方给（`0` 只查直达），不是按「一次中转」写死的。
 //!
 //! 本模块只查库、只读、不联网；同城展开仍由调用方用 [`Db::same_city_selection`]
@@ -62,6 +63,7 @@ use std::collections::HashMap;
 use jiff::civil::Date;
 use rusqlite::Connection;
 
+use crate::filter::TrainClass;
 use crate::{Db, TrainRule, date};
 
 /// 一天的分分母数。
@@ -109,6 +111,88 @@ const YMD_BACK_MIN: i64 = 8;
 /// 日期表往前最多留几天（防脏数据把表撑大）。
 const YMD_BACK_MAX: i64 = 64;
 
+/// 一天内的发车 / 到达钟点窗口（分辨率到分钟，含两端）。
+///
+/// 字段是当天分钟数（`0..=1440`，`1440` 表示 24:00）。`from <= to` 时匹配
+/// `from <= 钟点 <= to`；`from > to` 时表示跨午夜，匹配 `钟点 >= from` 或
+/// `钟点 <= to`。超出范围的字段按边界截断。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClockWindow {
+    /// 起始钟点（当天分钟，含）。
+    pub from: i64,
+    /// 结束钟点（当天分钟，含）。
+    pub to: i64,
+}
+
+impl ClockWindow {
+    /// 按起止分钟造一个窗口；两端都会截断到 `0..=1440`。
+    pub fn new(from: i64, to: i64) -> Self {
+        Self {
+            from: from.clamp(0, DAY),
+            to: to.clamp(0, DAY),
+        }
+    }
+
+    /// 某个钟点（当天分钟，自动按一天取模）是否落在窗口里。
+    pub fn contains(&self, minutes: i64) -> bool {
+        let clock = minutes.rem_euclid(DAY);
+        let from = self.from.clamp(0, DAY);
+        let to = self.to.clamp(0, DAY);
+        if from <= to {
+            clock >= from && clock <= to
+        } else {
+            clock >= from || clock <= to
+        }
+    }
+}
+
+/// 一程行程的约束条件，放在 [`TransferQuery::leg_filters`] 里按乘车顺序生效。
+///
+/// 所有字段留空表示不限。过滤在搜索剪枝之前执行：不满足条件的车次不会进入
+/// 标签队列，也不会占用 `limit`、每首程配额或按小时分档的名额。
+#[derive(Clone, Debug, Default)]
+pub struct LegFilter {
+    /// 只允许这些车次等级；空表示不限。
+    ///
+    /// 按上车站显示车次的字头判定（[`TrainClass`]）；纯数字车次没有字母字头，
+    /// 列表非空时不会命中。
+    pub classes: Vec<TrainClass>,
+    /// 只允许这些车次号；空表示不限。
+    ///
+    /// 不区分大小写，匹配上车站显示车次、车次全名（含 `/`）以及 `/` 拆开的每一段。
+    pub codes: Vec<String>,
+    /// 这一程上车站的发车钟点窗口；`None` 表示不限。
+    pub depart: Option<ClockWindow>,
+    /// 这一程下车站的到达钟点窗口；`None` 表示不限。
+    pub arrive: Option<ClockWindow>,
+    /// 至少具备其中一种席别（`seat_mask` 与它按位与非零）；`None` 表示不限。
+    pub seat_mask: Option<i64>,
+}
+
+impl LegFilter {
+    /// 车次本身的属性（等级 / 车次号 / 席别）是否满足这一程的限制。
+    fn matches_train(&self, graph: &RideGraph, train_pos: u32, board_stop: usize) -> bool {
+        let train = &graph.trains[train_pos as usize];
+        if let Some(required) = self.seat_mask
+            && train.seat_mask & required == 0
+        {
+            return false;
+        }
+        let display = graph.display_ref(train_pos, board_stop);
+        if !self.classes.is_empty() {
+            let Some(class) =
+                TrainClass::from_code(display).or_else(|| TrainClass::from_code(&train.code))
+            else {
+                return false;
+            };
+            if !self.classes.contains(&class) {
+                return false;
+            }
+        }
+        self.codes.is_empty() || code_matches(&self.codes, display, &train.code)
+    }
+}
+
 /// 中转换乘查询的输入。
 #[derive(Clone, Debug)]
 pub struct TransferQuery {
@@ -129,8 +213,12 @@ pub struct TransferQuery {
     /// 只想看「真的换乘」的方案时设为 `1`：直达已经有站站查询那一路，重复收进来
     /// 既会跟那边打架，也会把 `limit` 占掉。
     pub min_transfers: usize,
-    /// 最短换乘时间（分钟，含边界）。
+    /// 最短换乘时间（分钟，含边界）：同站换乘也按它。
     pub min_wait: i64,
+    /// 同城异站换乘的最短等待（分钟，含边界）；`None` 时与 [`min_wait`](Self::min_wait) 相同。
+    ///
+    /// 只约束上下车站不同的换乘，同站换乘仍看 `min_wait`。跨站要留出换乘路程时设它。
+    pub cross_min_wait: Option<i64>,
     /// 最长换乘时间（分钟，含边界）；`None` 用 [`DEFAULT_MAX_WAIT`]。
     pub max_wait: Option<i64>,
     /// 全程耗时上限（分钟）；`None` 用 [`DEFAULT_MAX_TOTAL`]。
@@ -157,6 +245,12 @@ pub struct TransferQuery {
     /// 默认 3：同一趟车往后能接的车往往有十几趟，不限制的话列表会被
     /// 「同一条首段 + 不同接续」占满，晚一点发车但更快的方案反而看不到。
     pub max_per_first_leg: usize,
+    /// 每一程的过滤条件，按乘车顺序（下标 `0` 是首程）；长度不足或 `None` 表示该程不限。
+    ///
+    /// 例如一次换乘只要「第二程是普速、18:00 以后发车」：
+    /// 把 `leg_filters[1]` 设为 `Some(LegFilter { classes: vec![TrainClass::Regular],
+    /// depart: Some(ClockWindow::new(18 * 60, 24 * 60)), ..LegFilter::default() })`。
+    pub leg_filters: Vec<Option<LegFilter>>,
 }
 
 impl TransferQuery {
@@ -171,6 +265,7 @@ impl TransferQuery {
             max_transfers: 1,
             min_transfers: 0,
             min_wait: DEFAULT_MIN_WAIT,
+            cross_min_wait: None,
             max_wait: None,
             max_total: None,
             mid_filter: None,
@@ -179,6 +274,7 @@ impl TransferQuery {
             limit: 20,
             max_per_first_leg: 3,
             dedupe_train_sets: true,
+            leg_filters: Vec::new(),
         }
     }
 }
@@ -592,18 +688,23 @@ impl RideGraph {
             .map_or("", |station| station.name.as_str())
     }
 
-    /// 停站的上车站显示车次。
-    fn display(&self, train: u32, stop: usize) -> String {
+    /// 停站的上车站显示车次（借用版，过滤热路径不分配字符串）。
+    fn display_ref(&self, train: u32, stop: usize) -> &str {
         let row = &self.stops[train as usize][stop];
         if row.display == u32::MAX {
             let code = &self.trains[train as usize].code;
-            code.split('/').next().unwrap_or(code).to_owned()
+            code.split('/').next().unwrap_or(code)
         } else {
             self.displays
                 .get(row.display as usize)
-                .cloned()
-                .unwrap_or_default()
+                .map(String::as_str)
+                .unwrap_or("")
         }
+    }
+
+    /// 停站的上车站显示车次。
+    fn display(&self, train: u32, stop: usize) -> String {
+        self.display_ref(train, stop).to_owned()
     }
 }
 
@@ -653,6 +754,7 @@ struct Search<'a> {
     graph: &'a RideGraph,
     query: &'a TransferQuery,
     min_wait: i64,
+    cross_min_wait: i64,
     max_wait: i64,
     max_total: i64,
     /// 最多乘几段（换乘次数 + 1）。
@@ -760,6 +862,7 @@ impl<'a> Search<'a> {
         });
 
         let min_wait = query.min_wait.max(0);
+        let cross_min_wait = query.cross_min_wait.unwrap_or(min_wait).max(0);
         let max_wait = query.max_wait.unwrap_or(DEFAULT_MAX_WAIT).max(min_wait);
         let max_total = query.max_total.unwrap_or(DEFAULT_MAX_TOTAL).max(0);
         let max_day = max_total / DAY + 3;
@@ -773,6 +876,7 @@ impl<'a> Search<'a> {
             graph,
             query,
             min_wait,
+            cross_min_wait,
             max_wait,
             max_total,
             max_legs: query.max_transfers.min(MAX_TRANSFERS) + 1,
@@ -1041,13 +1145,30 @@ impl<'a> Search<'a> {
         }
     }
 
+    /// 第 `index` 程（0 起）的过滤条件。
+    fn leg_filter(&self, index: usize) -> Option<&'a LegFilter> {
+        self.query.leg_filters.get(index).and_then(Option::as_ref)
+    }
+
     /// 首段：只在这一天、这个时刻之后。
     fn first_leg(&mut self, board_slot: u32, allowed: &[bool], next: &mut [Vec<u32>]) {
         let graph = self.graph;
         let after = self.query.depart_after.rem_euclid(DAY);
+        let filter = self.leg_filter(0);
         let boards = &graph.boards[board_slot as usize];
         for (lo, hi) in window_ranges(boards, after, DAY - 1) {
             for board in &boards[lo..hi] {
+                if let Some(filter) = filter {
+                    if !filter.matches_train(graph, board.train, board.stop as usize) {
+                        continue;
+                    }
+                    if filter
+                        .depart
+                        .is_some_and(|window| !window.contains(i64::from(board.clock)))
+                    {
+                        continue;
+                    }
+                }
                 let train = &graph.trains[board.train as usize];
                 let board_stop = &graph.stops[board.train as usize][board.stop as usize];
                 // 首段不往后顺延：查询日期就是首段出发日期。
@@ -1071,7 +1192,13 @@ impl<'a> Search<'a> {
     fn expand(&mut self, parent: u32, board_slot: u32, allowed: &[bool], next: &mut [Vec<u32>]) {
         let graph = self.graph;
         let label = self.arena[parent as usize];
-        let ready = label.arr_abs + self.min_wait;
+        // 同城异站换乘可以要求更长的路程等待；同站仍按 `min_wait`。
+        let wait = if board_slot == label.station {
+            self.min_wait
+        } else {
+            self.cross_min_wait
+        };
+        let ready = label.arr_abs + wait;
         // 等待上限算的是「到达 → 下一段发车」，不是从 `ready` 起算。
         let latest = (label.arr_abs + self.max_wait).min(label.start_abs + self.max_total);
         if latest < ready {
@@ -1082,11 +1209,24 @@ impl<'a> Search<'a> {
         } else {
             Some(label.train)
         };
+        // 当前已乘 `label.legs` 段，下一段的 0 起下标就是 `label.legs`。
+        let filter = self.leg_filter(usize::from(label.legs));
         let boards = &graph.boards[board_slot as usize];
         for (lo, hi) in window_ranges(boards, ready, latest) {
             for board in &boards[lo..hi] {
                 if Some(board.train) == prev_train {
                     continue;
+                }
+                if let Some(filter) = filter {
+                    if !filter.matches_train(graph, board.train, board.stop as usize) {
+                        continue;
+                    }
+                    if filter
+                        .depart
+                        .is_some_and(|window| !window.contains(i64::from(board.clock)))
+                    {
+                        continue;
+                    }
                 }
                 let train = &graph.trains[board.train as usize];
                 let board_stop = &graph.stops[board.train as usize][board.stop as usize];
@@ -1136,12 +1276,18 @@ impl<'a> Search<'a> {
             }
             None => (dep_abs, 1, dep_abs + self.max_total),
         };
+        let arrive_filter = self
+            .leg_filter(usize::from(legs) - 1)
+            .and_then(|filter| filter.arrive);
 
         for (position, alight) in stops.iter().enumerate().skip(board + 1) {
             let arr_abs = dep_abs + (i64::from(alight.arrive) - depart);
             if arr_abs > deadline {
                 // 同一趟车越往后到得越晚，后面的都不用看了。
                 break;
+            }
+            if arrive_filter.is_some_and(|window| !window.contains(arr_abs)) {
+                continue;
             }
             let station = alight.station;
             if station == board_stop.station
@@ -1466,6 +1612,22 @@ fn window_ranges(boards: &[Board], ready: i64, latest: i64) -> [(usize, usize); 
     ranges
 }
 
+/// 过滤用的车次号比较：显示车次、全名与 `/` 分段都算命中，不区分大小写。
+fn code_matches(wanted: &[String], display: &str, full: &str) -> bool {
+    wanted.iter().any(|wanted| {
+        let wanted = wanted.trim();
+        !wanted.is_empty()
+            && (wanted.eq_ignore_ascii_case(display.trim())
+                || wanted.eq_ignore_ascii_case(full.trim())
+                || full
+                    .split('/')
+                    .any(|part| wanted.eq_ignore_ascii_case(part.trim()))
+                || display
+                    .split('/')
+                    .any(|part| wanted.eq_ignore_ascii_case(part.trim())))
+    })
+}
+
 /// 累计分钟 → `HH:MM`（钟点）。
 fn clock_text(minutes: i64) -> String {
     let clock = minutes.rem_euclid(DAY);
@@ -1619,6 +1781,15 @@ mod tests {
 
     fn date() -> Date {
         Date::new(2027, 3, 1).unwrap()
+    }
+
+    /// 给某一程（0 起）挂上过滤条件，中间缺的程用 `None` 补满。
+    fn with_leg_filter(mut query: TransferQuery, leg: usize, filter: LegFilter) -> TransferQuery {
+        if query.leg_filters.len() <= leg {
+            query.leg_filters.resize(leg + 1, None);
+        }
+        query.leg_filters[leg] = Some(filter);
+        query
     }
 
     /// 甲 06:00 出发、乙 08:00 到；再接 10:00 乙 开、13:00 丙 到。
@@ -1984,6 +2155,208 @@ mod tests {
         let plans = fixture.search(&["甲"], &["丙"], query);
         assert_eq!(plans.len(), 1);
         assert_eq!(plans[0].legs[0].to_station, "丁");
+    }
+
+    #[test]
+    fn clock_windows_follow_normal_and_overnight_ranges() {
+        let evening = ClockWindow::new(18 * 60, 24 * 60);
+        assert!(evening.contains(18 * 60), "起点含在窗口里");
+        assert!(evening.contains(23 * 60 + 59), "23:59 在晚间窗口里");
+        assert!(!evening.contains(17 * 60 + 59), "17:59 不在晚间窗口里");
+        assert!(!evening.contains(30), "00:30 不在 18:00～24:00 里");
+
+        let overnight = ClockWindow::new(22 * 60, 2 * 60);
+        assert!(overnight.contains(23 * 60), "跨午夜窗口含 23:00");
+        assert!(overnight.contains(60), "跨午夜窗口含次日 01:00");
+        assert!(!overnight.contains(12 * 60), "中午不在跨午夜窗口里");
+    }
+
+    #[test]
+    fn leg_filters_apply_by_leg_order() {
+        let fixture = build(&[
+            spec("G1", &[("甲", 360, 360), ("乙", 480, 480)]),
+            spec("Z1", &[("甲", 370, 370), ("乙", 490, 490)]),
+            spec("G2", &[("乙", 600, 600), ("丙", 780, 780)]),
+            spec("Z2", &[("乙", 720, 720), ("丙", 900, 900)]),
+        ]);
+
+        let mut query = TransferQuery::new(&[], &[], date());
+        query.max_per_first_leg = 0;
+        query = with_leg_filter(
+            query,
+            1,
+            LegFilter {
+                classes: vec![TrainClass::Regular],
+                ..LegFilter::default()
+            },
+        );
+        let plans = fixture.search(&["甲"], &["丙"], query);
+        assert!(!plans.is_empty(), "普速第二程应当有方案");
+        assert!(
+            plans.iter().all(|plan| plan.legs[1].code == "Z2"),
+            "第二程只该留下普速 Z2"
+        );
+
+        let mut query = TransferQuery::new(&[], &[], date());
+        query.max_per_first_leg = 0;
+        query = with_leg_filter(
+            query,
+            0,
+            LegFilter {
+                classes: vec![TrainClass::Regular],
+                ..LegFilter::default()
+            },
+        );
+        let plans = fixture.search(&["甲"], &["丙"], query);
+        assert!(!plans.is_empty(), "普速首程应当有方案");
+        assert!(
+            plans.iter().all(|plan| plan.legs[0].code == "Z1"),
+            "首程只该留下普速 Z1"
+        );
+    }
+
+    /// 过滤要在搜索剪枝之前生效：非目标接续不能占掉每条首程的配额或标签名额。
+    #[test]
+    fn leg_filter_runs_before_result_pruning() {
+        let fixture = build(&[
+            spec("G1", &[("甲", 360, 360), ("乙", 480, 480)]),
+            spec("G2", &[("乙", 600, 600), ("丙", 780, 780)]),
+            spec("G3", &[("乙", 610, 610), ("丙", 790, 790)]),
+            spec("G4", &[("乙", 620, 620), ("丙", 800, 800)]),
+            spec("G5", &[("乙", 630, 630), ("丙", 810, 810)]),
+            spec("Z9", &[("乙", 1200, 1200), ("丙", 1380, 1380)]),
+        ]);
+        let mut query = TransferQuery::new(&[], &[], date());
+        query.max_per_first_leg = 1;
+        query = with_leg_filter(
+            query,
+            1,
+            LegFilter {
+                codes: vec!["Z9".to_owned()],
+                ..LegFilter::default()
+            },
+        );
+        let plans = fixture.search(&["甲"], &["丙"], query);
+        assert_eq!(plans.len(), 1, "目标车次不该被更早的接续挤掉");
+        assert_eq!(plans[0].legs[1].code, "Z9");
+    }
+
+    #[test]
+    fn leg_filter_codes_match_display_full_and_slash_parts() {
+        let fixture = build(&[
+            spec("G1", &[("甲", 360, 360), ("乙", 480, 480)]),
+            spec("Z322/Z323", &[("乙", 600, 600), ("丙", 780, 780)]),
+            spec("Z105", &[("乙", 700, 700), ("丙", 880, 880)]),
+        ]);
+        // 停站没写显示车次时，显示车次取全名 `/` 前第一段 Z322；用第二段也能查到。
+        let query = with_leg_filter(
+            TransferQuery::new(&[], &[], date()),
+            1,
+            LegFilter {
+                codes: vec!["z323".to_owned()],
+                ..LegFilter::default()
+            },
+        );
+        let plans = fixture.search(&["甲"], &["丙"], query);
+        assert_eq!(plans.len(), 1, "全名分段且忽略大小写应命中");
+        assert_eq!(plans[0].legs[1].code, "Z322/Z323");
+
+        let query = with_leg_filter(
+            TransferQuery::new(&[], &[], date()),
+            1,
+            LegFilter {
+                codes: vec!["Z105".to_owned()],
+                ..LegFilter::default()
+            },
+        );
+        let plans = fixture.search(&["甲"], &["丙"], query);
+        assert_eq!(plans.len(), 1);
+        assert_eq!(plans[0].legs[1].code, "Z105");
+    }
+
+    #[test]
+    fn leg_filter_depart_and_arrive_windows() {
+        let fixture = build(&[
+            spec("G1", &[("甲", 360, 360), ("乙", 480, 480)]),
+            spec("G2", &[("乙", 600, 600), ("丙", 780, 780)]),
+            spec("G3", &[("乙", 1140, 1140), ("丙", 1320, 1320)]),
+            spec("G4", &[("乙", 1200, 1200), ("丙", 1410, 1410)]),
+        ]);
+        let mut query = TransferQuery::new(&[], &[], date());
+        query.max_per_first_leg = 0;
+        query = with_leg_filter(
+            query,
+            1,
+            LegFilter {
+                depart: Some(ClockWindow::new(18 * 60, 24 * 60)),
+                ..LegFilter::default()
+            },
+        );
+        let plans = fixture.search(&["甲"], &["丙"], query);
+        assert_eq!(plans.len(), 2, "晚间发车的两趟都该保留");
+        assert!(plans.iter().all(|plan| plan.legs[1].depart_abs >= 18 * 60));
+
+        let mut query = TransferQuery::new(&[], &[], date());
+        query.max_per_first_leg = 0;
+        query = with_leg_filter(
+            query,
+            1,
+            LegFilter {
+                arrive: Some(ClockWindow::new(18 * 60, 23 * 60)),
+                ..LegFilter::default()
+            },
+        );
+        let plans = fixture.search(&["甲"], &["丙"], query);
+        assert_eq!(plans.len(), 1, "到达窗只留 18:00～23:00 之间到的 G3");
+        assert_eq!(plans[0].legs[1].code, "G3");
+    }
+
+    #[test]
+    fn leg_filter_seat_mask_requires_one_of_the_bits() {
+        let mut fixture = build(&[
+            spec("G1", &[("甲", 360, 360), ("乙", 480, 480)]),
+            spec("G2", &[("乙", 600, 600), ("丙", 780, 780)]),
+            spec("Z2", &[("乙", 700, 700), ("丙", 880, 880)]),
+        ]);
+        fixture.graph.trains[1].seat_mask = 48;
+        fixture.graph.trains[2].seat_mask = 1;
+        let query = with_leg_filter(
+            TransferQuery::new(&[], &[], date()),
+            1,
+            LegFilter {
+                seat_mask: Some(1 | 4),
+                ..LegFilter::default()
+            },
+        );
+        let plans = fixture.search(&["甲"], &["丙"], query);
+        assert_eq!(plans.len(), 1, "只有带硬座 / 卧铺位的那趟符合");
+        assert_eq!(plans[0].legs[1].code, "Z2");
+    }
+
+    #[test]
+    fn cross_station_min_wait_only_affects_cross_transfers() {
+        let fixture = build(&[
+            spec("G1", &[("甲", 360, 360), ("乙", 480, 480)]),
+            spec("G2", &[("乙东", 510, 510), ("丙", 690, 690)]),
+            spec("G3", &[("乙", 510, 510), ("丙", 700, 700)]),
+        ]);
+        let mut cross = vec![Vec::new(); fixture.graph.stations.len()];
+        let west = fixture.graph.slot(fixture.at("乙")).unwrap() as usize;
+        let east = fixture.graph.slot(fixture.at("乙东")).unwrap() as usize;
+        cross[west] = vec![east as u32];
+        cross[east] = vec![west as u32];
+
+        let mut query = TransferQuery::new(&[fixture.at("甲")], &[fixture.at("丙")], date());
+        query.allow_cross_station = true;
+        query.max_wait = Some(90);
+        let (plans, _) = search(&fixture.graph, &query, &cross);
+        assert_eq!(plans.len(), 2, "默认跨站与同站都按 10 分钟等待");
+
+        query.cross_min_wait = Some(60);
+        let (plans, _) = search(&fixture.graph, &query, &cross);
+        assert_eq!(plans.len(), 1, "跨站只等 30 分钟不够，同站仍可换");
+        assert_eq!(plans[0].legs[1].code, "G3");
+        assert!(plans[0].points[0].same_station);
     }
 
     #[test]
