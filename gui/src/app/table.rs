@@ -829,3 +829,29 @@ pub(super) mod coast_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keyboard_index_moves_and_clamps() {
+        // 没有光标：向下从第一行开始，向上从最后一行开始。
+        assert_eq!(keyboard_index(5, None, 1, None), Some(0));
+        assert_eq!(keyboard_index(5, None, -1, None), Some(4));
+        // 普通移动与翻页。
+        assert_eq!(keyboard_index(5, Some(2), 1, None), Some(3));
+        assert_eq!(keyboard_index(5, Some(2), -1, None), Some(1));
+        assert_eq!(keyboard_index(50, Some(10), 9, None), Some(19));
+        // 越界夹住，不绕回。
+        assert_eq!(keyboard_index(5, Some(4), 1, None), Some(4));
+        assert_eq!(keyboard_index(5, Some(0), -1, None), Some(0));
+        assert_eq!(keyboard_index(5, Some(1), 99, None), Some(4));
+        // Home / End。
+        assert_eq!(keyboard_index(5, Some(3), 0, Some(0)), Some(0));
+        assert_eq!(keyboard_index(5, Some(1), 0, Some(4)), Some(4));
+        assert_eq!(keyboard_index(5, Some(1), 0, Some(99)), Some(4));
+        // 空表。
+        assert_eq!(keyboard_index(0, None, 1, None), None);
+    }
+}

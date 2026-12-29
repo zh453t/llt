@@ -319,3 +319,244 @@ pub(crate) fn sort_chips(
     });
     changed
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_support::*;
+    use super::*;
+
+    /// 站站按出发时间排：跨天车只能比**钟点**，不能比「自始发日起的累计分钟」。
+    ///
+    /// 报告里的顺序是 G1939 22:21 → D61 00:49 → D111 13:13 → Z175 00:08：
+    /// 全天第 1 天的车（1341）后面才轮到第 2 / 3 天出发的 00:49（1489）、13:13（2233）、
+    /// 00:08（2888）。查询日是离站日，正确顺序是 00:08 → 00:49 → 13:13 → 22:21。
+    #[test]
+    fn od_sort_by_departure_uses_the_clock_not_the_journey_day() {
+        let rows = [
+            od_row("G1939", "22:21", 1341, "23:57", 1437),
+            od_row("D61", "00:49", 1489, "04:21", 1701),
+            od_row("D111", "13:13", 2233, "16:29", 2429),
+            od_row("Z175", "00:08", 2888, "04:08", 3128),
+        ];
+        let mut sorted: Vec<&OdResult> = rows.iter().collect();
+        sort_od(&mut sorted, SortState::default(), |_| None);
+        assert_eq!(
+            codes(&sorted),
+            vec!["Z175", "D61", "D111", "G1939"],
+            "跨天车要按钟点排"
+        );
+
+        // 到达同理：23:58 发、次日 00:30 到的那趟，到达要排在当晚的车之后。
+        let rows = [
+            od_row("K1", "23:58", 1438, "00:30", 1750),
+            od_row("K2", "06:00", 360, "07:00", 420),
+        ];
+        let mut sorted: Vec<&OdResult> = rows.iter().collect();
+        sort_od(
+            &mut sorted,
+            SortState {
+                key: SortKey::Arrive,
+                desc: false,
+            },
+            |_| None,
+        );
+        assert_eq!(
+            codes(&sorted),
+            vec!["K2", "K1"],
+            "次日凌晨到达不能排到当天早上前面"
+        );
+    }
+
+    /// 车站页的发车排序同理：查询日是到站日，23:57 到、00:08 发的发车其实在第二天。
+    #[test]
+    fn station_sort_counts_a_departure_past_midnight_as_next_day() {
+        let rows = [
+            station_stop("Z175", 23 * 60 + 57, 2888), // 第 2 天 23:57 到，次日 00:08 发
+            station_stop("G1939", 6 * 60, 6 * 60 + 5), // 当天 06:00 到，06:05 发
+        ];
+        let mut sorted: Vec<&StationStop> = rows.iter().collect();
+        sort_station(
+            &mut sorted,
+            SortState {
+                key: SortKey::Depart,
+                desc: false,
+            },
+        );
+        let order: Vec<&str> = sorted.iter().map(|stop| stop.code.as_str()).collect();
+        assert_eq!(
+            order,
+            vec!["G1939", "Z175"],
+            "跨零点的发车不能与当天早上比钟点"
+        );
+    }
+
+    /// 站站表里点在线补录行：认得出是哪一趟，且不会误开本地详情。
+    ///
+    /// 补录行的 `train_index` 全是 `-1`，只能靠光标行取车次号——取错行就会去查
+    /// 另一趟车的时刻表，而那个错误只有联网才看得出来。
+    #[test]
+    fn od_pick_reads_the_clicked_online_row() {
+        let local = online_test_hit();
+        let mut first = online_test_hit();
+        first.train_index = ONLINE_TRAIN_INDEX;
+        first.code = "G105".to_owned();
+        first.display_train = "G105".to_owned();
+        let mut second = first.clone();
+        second.code = "G532B".to_owned();
+        second.display_train = "G532B".to_owned();
+        let rows = [&local, &first, &second];
+
+        assert!(matches!(
+            od_pick(Some(7), Some(0), &rows),
+            Some(OdPick::Local(7))
+        ));
+        match od_pick(Some(ONLINE_TRAIN_INDEX), Some(2), &rows) {
+            Some(OdPick::Online(code)) => {
+                assert_eq!(code, "G532B", "要拿光标那一行的车次号");
+            }
+            _ => panic!("在线补录行应当开在线详情"),
+        }
+        // 光标不在补录行上 / 根本没有光标：宁可不做事，也别去查一趟不相干的车。
+        assert!(od_pick(Some(ONLINE_TRAIN_INDEX), Some(0), &rows).is_none());
+        assert!(od_pick(Some(ONLINE_TRAIN_INDEX), None, &rows).is_none());
+        assert!(od_pick(None, Some(1), &rows).is_none());
+    }
+
+    /// 拼一张 59 列的 12306 余票板：`setup` 填非空列，`map` 是站名映射。
+    fn board(setup: impl FnOnce(&mut [&str; 59]), map: &str) -> lltnet::TicketBoard {
+        let mut fields = [""; 59];
+        setup(&mut fields);
+        let row = fields.join("|");
+        let body = format!(
+            r#"{{"httpstatus":200,"status":true,"data":{{"result":["{row}"],"map":{{{map}}}}}}}"#
+        );
+        lltnet::parse_left_tickets(&body).unwrap()
+    }
+
+    #[test]
+    fn online_row_uses_online_times_without_local_index() {
+        let board = board(
+            |fields| {
+                fields[1] = "预订";
+                fields[2] = "24000000G999";
+                fields[3] = "G999";
+                fields[4] = "VNP";
+                fields[5] = "AOH";
+                fields[6] = "VNP";
+                fields[7] = "AOH";
+                fields[8] = "23:30";
+                fields[9] = "01:30";
+                fields[10] = "02:00";
+                fields[13] = "20261212";
+            },
+            r#""VNP":"北京南","AOH":"上海虹桥""#,
+        );
+        let hit = online_od_result(&board.trains[0], Date::new(2026, 12, 12).unwrap()).unwrap();
+        assert_eq!(hit.train_index, ONLINE_TRAIN_INDEX);
+        assert_eq!(hit.kind, "在线");
+        assert_eq!(hit.from_station, "北京南");
+        assert_eq!(hit.to_station, "上海虹桥");
+        assert_eq!(hit.depart_min, 23 * 60 + 30);
+        assert_eq!(hit.duration_min(), 120);
+        assert_eq!(hit.arrive_day(), 2);
+        assert_eq!(hit.date_from, 20261212);
+        assert_eq!(hit.from_station_index, -1);
+        assert_eq!(hit.km(), 0);
+    }
+
+    #[test]
+    fn online_row_keeps_ticket_stations_outside_query_pair() {
+        // 12306 按城市返回：查北京丰台→上海松江，板里也有北京南→上海虹桥的车。
+        // 这一行不能补成「北京丰台→上海松江」，否则同城查询会出现大量错误重复行。
+        let board = board(
+            |fields| {
+                fields[1] = "预订";
+                fields[2] = "24000000G531";
+                fields[3] = "G531";
+                fields[4] = "VNP";
+                fields[5] = "AOH";
+                fields[6] = "VNP";
+                fields[7] = "AOH";
+                fields[8] = "06:08";
+                fields[9] = "12:04";
+                fields[10] = "05:56";
+            },
+            r#""VNP":"北京南","AOH":"上海虹桥","FTP":"北京丰台","IMH":"上海松江""#,
+        );
+        let ticket = &board.trains[0];
+        let from_group = vec!["北京丰台".to_owned()];
+        let to_group = vec!["上海松江".to_owned()];
+        assert!(!online_row_in_groups(ticket, &from_group, &to_group));
+        let hit = online_od_result(ticket, Date::new(2026, 12, 12).unwrap()).unwrap();
+        assert_eq!(hit.from_station, "北京南");
+        assert_eq!(hit.to_station, "上海虹桥");
+    }
+
+    #[test]
+    fn online_code_matches_direction_variants() {
+        let hit = OdResult {
+            code: "Z132/Z133".to_owned(),
+            display_train: "Z133".to_owned(),
+            ..online_test_hit()
+        };
+        // 方向后缀的匹配口径在 `lltnet::code_matches`；这里只确认两个字段都被认。
+        assert!(od_matches_code(&hit, "Z133"));
+        assert!(od_matches_code(&hit, "Z132"));
+        assert!(!od_matches_code(&hit, "Z134"));
+    }
+
+    #[test]
+    fn fare_sort_keeps_missing_prices_last() {
+        let hit = OdResult {
+            train_index: 1,
+            code: "G1".to_owned(),
+            display_train: "G1".to_owned(),
+            kind: String::new(),
+            first: String::new(),
+            last: String::new(),
+            depart: "06:30".to_owned(),
+            depart_min: 390,
+            from_km: 0,
+            arrive: "11:24".to_owned(),
+            arrive_min: 684,
+            to_km: 1318,
+            from_station: "北京南".to_owned(),
+            from_station_index: 1,
+            to_station: "上海虹桥".to_owned(),
+            to_station_index: 2,
+            date_from: 0,
+            date_to: 0,
+            rule_index: None,
+            seat_mask: 0xFFFF,
+            state: lltdb::date::RunState::Running,
+        };
+        let asc = SortState {
+            key: SortKey::Fare,
+            desc: false,
+        };
+        let desc = SortState {
+            key: SortKey::Fare,
+            desc: true,
+        };
+        let priced = od_sort_key(&hit, asc, Some(5530));
+        let missing = od_sort_key(&hit, asc, None);
+        assert_eq!(priced, (false, 5530));
+        assert_eq!(missing, (true, 0));
+        // 降序只翻转价格，缺价行仍然排在最后。
+        assert_eq!(od_sort_key(&hit, desc, Some(5530)), (false, -5530));
+        assert_eq!(od_sort_key(&hit, desc, None), (true, 0));
+        assert!(missing > priced);
+        assert!(od_sort_key(&hit, desc, None) > od_sort_key(&hit, desc, Some(5530)));
+        // 「票价」只在在线查询打开时出现在 chips 里。
+        assert!(
+            !od_sort_options(false)
+                .iter()
+                .any(|(key, _)| *key == SortKey::Fare)
+        );
+        assert!(
+            od_sort_options(true)
+                .iter()
+                .any(|(key, _)| *key == SortKey::Fare)
+        );
+    }
+}

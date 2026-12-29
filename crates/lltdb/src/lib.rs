@@ -854,6 +854,27 @@ mod tests {
     }
 
     #[test]
+    fn train_summary_runs_on_is_inclusive() {
+        let train = TrainSummary {
+            index: 1,
+            code: "X1".to_owned(),
+            kind: String::new(),
+            first: String::new(),
+            last: String::new(),
+            total_km: 0,
+            days: 1,
+            date_from: 20261124,
+            date_to: 20261125,
+            rule_index: None,
+            type_id: None,
+        };
+        assert!(!train.runs_on(20261123));
+        assert!(train.runs_on(20261124));
+        assert!(train.runs_on(20261125));
+        assert!(!train.runs_on(20261126));
+    }
+
+    #[test]
     fn data_version_falls_back_to_pragma() {
         let path = std::env::temp_dir().join(format!(
             "llt-version-test-{}-{:?}.sqlite",
@@ -1317,6 +1338,12 @@ mod tests {
                 hit.arrive_day(),
                 hit.arrive_min.div_euclid(24 * 60) + 1,
                 "{} 的到达日与累计分钟对不上",
+                hit.code
+            );
+            assert_eq!(
+                hit.arrive_day_diff(),
+                hit.arrive_day() - hit.depart_day(),
+                "{} 的到达跨天差对不上",
                 hit.code
             );
             // 站站页按离站日对齐：出发取钟点，到达再加上跨了几天。

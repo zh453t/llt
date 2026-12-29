@@ -966,3 +966,242 @@ pub(super) fn ticket_slot_cell(ui: &mut Ui, online: OdOnline<'_>, slot: FareSlot
     }
     right_value_cell(ui, ticket_text(av), Some(tip));
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_support::*;
+    use super::*;
+
+    #[test]
+    fn pair_prices_hides_empty_and_keeps_half_steps() {
+        assert_eq!(pair_prices(0, 0), None);
+        assert_eq!(pair_prices(0, 385).as_deref(), Some("－ / 38.5"));
+        assert_eq!(pair_prices(615, 0).as_deref(), Some("61.5 / －"));
+        assert_eq!(pair_prices(1365, 1305).as_deref(), Some("136.5 / 130.5"));
+    }
+
+    /// 票价列与余票列必须指向同一个席别：二等无票、一等有票时不能再显示
+    /// 「二等 ￥598 / 一等 12」这种对不上的组合。
+    #[test]
+    fn online_offer_keeps_fare_and_ticket_on_the_same_seat() {
+        let mask = SeatMask::for_train("G1", 48); // 高铁：二等 / 一等
+        let row = offer_row(
+            "G1",
+            &[(SeatClass::Ze, 5980), (SeatClass::Zy, 10050)],
+            &[(SeatClass::Ze, "无"), (SeatClass::Zy, "12")],
+        );
+        let offer = online_offer(&row, mask).expect("有价有票就该选出主推席别");
+        assert_eq!(offer.seat, SeatClass::Zy, "二等无票时要推到有票的一等");
+        assert_eq!(offer.price, Some(10050));
+        assert_eq!(offer.availability, TicketAvailability::Count(12));
+        match ticket_summary(Some(&row), mask) {
+            TicketSummary::Available(seat, av) => {
+                assert_eq!(seat, SeatClass::Zy);
+                assert_eq!(av, TicketAvailability::Count(12));
+            }
+            _ => panic!("余票摘要也应该是有一等 12 张"),
+        }
+        assert_eq!(
+            online_lowest_price(&row, "G1", 48),
+            Some(10050),
+            "路线卡片的最低价也要跟着有票的席别走"
+        );
+
+        // 两档都无票：退回最便宜的二等并显示无票。
+        let row = offer_row(
+            "G1",
+            &[(SeatClass::Ze, 5980), (SeatClass::Zy, 10050)],
+            &[(SeatClass::Ze, "无"), (SeatClass::Zy, "无")],
+        );
+        let offer = online_offer(&row, mask).unwrap();
+        assert_eq!(offer.seat, SeatClass::Ze);
+        assert_eq!(offer.price, Some(5980));
+        assert_eq!(offer.availability, TicketAvailability::SoldOut);
+        assert!(matches!(
+            ticket_summary(Some(&row), mask),
+            TicketSummary::SoldOut
+        ));
+
+        // 有票但没给价：余票仍显示，票价留空。
+        let row = offer_row("G1", &[], &[(SeatClass::Ze, "有")]);
+        let offer = online_offer(&row, mask).unwrap();
+        assert_eq!(offer.seat, SeatClass::Ze);
+        assert_eq!(offer.price, None);
+        assert_eq!(offer.availability, TicketAvailability::Available);
+    }
+
+    /// 盘上旧缓存只有 `OnlineFare` 里的价、`ticket` 是空壳；卧铺车也不能只看硬座 / 软座。
+    #[test]
+    fn online_offer_reads_stale_fare_and_sleeper_slots() {
+        let row = OnlineRow {
+            fare: OnlineFare {
+                hard: Some(crate::online::SeatFare {
+                    seat: SeatClass::Ze,
+                    price: 5980,
+                    count: None,
+                }),
+                ..Default::default()
+            },
+            ticket: OnlineTicket {
+                code: "G1".to_owned(),
+                ..Default::default()
+            },
+        };
+        let offer = online_offer(&row, SeatMask::for_train("G1", 48)).unwrap();
+        assert_eq!(offer.seat, SeatClass::Ze);
+        assert_eq!(offer.price, Some(5980));
+        assert_eq!(
+            offer.availability,
+            TicketAvailability::Unknown,
+            "旧缓存不含余票，只能显示票价"
+        );
+        assert_eq!(
+            ticket_text(TicketAvailability::Unknown),
+            "—",
+            "未知余票写破折号"
+        );
+
+        // 普速车（掩码 15，Z 开头不在高速名单里）只有硬卧有票：票价与余票都要落在硬卧。
+        let mask = SeatMask::for_train("Z54", 15);
+        let row = offer_row("Z54", &[(SeatClass::Yw, 3045)], &[(SeatClass::Yw, "5")]);
+        let offer = online_offer(&row, mask).unwrap();
+        assert_eq!(offer.seat, SeatClass::Yw);
+        assert_eq!(offer.price, Some(3045));
+        assert_eq!(offer.availability, TicketAvailability::Count(5));
+    }
+
+    /// 展开明细：每个席别一行「席名 / 价 / 余票」，含商务座等附加席别，不列没数据的。
+    #[test]
+    fn online_seat_details_list_every_bookable_seat() {
+        let row = offer_row(
+            "G1",
+            &[
+                (SeatClass::Ze, 5980),
+                (SeatClass::Zy, 10050),
+                (SeatClass::Swz, 19950),
+            ],
+            &[
+                (SeatClass::Ze, "有"),
+                (SeatClass::Zy, "12"),
+                (SeatClass::Swz, "无"),
+            ],
+        );
+        assert_eq!(
+            online_seat_details(&row, "G1", 48),
+            vec![
+                SeatDetail {
+                    label: "二等座".to_owned(),
+                    price: Some("￥598".to_owned()),
+                    ticket: Some("有票".to_owned()),
+                },
+                SeatDetail {
+                    label: "一等座".to_owned(),
+                    price: Some("￥1005".to_owned()),
+                    ticket: Some("12 张".to_owned()),
+                },
+                SeatDetail {
+                    label: "商务座".to_owned(),
+                    price: Some("￥1995".to_owned()),
+                    ticket: Some("无票".to_owned()),
+                },
+            ]
+        );
+
+        // 旧缓存只有价、没有余票：仍列出价，余票写 —。
+        let row = OnlineRow {
+            fare: OnlineFare {
+                hard: Some(crate::online::SeatFare {
+                    seat: SeatClass::Ze,
+                    price: 5980,
+                    count: None,
+                }),
+                ..Default::default()
+            },
+            ticket: OnlineTicket {
+                code: "G1".to_owned(),
+                ..Default::default()
+            },
+        };
+        assert_eq!(
+            online_seat_details(&row, "G1", 48),
+            vec![SeatDetail {
+                label: "二等座".to_owned(),
+                price: Some("￥598".to_owned()),
+                ticket: Some("—".to_owned()),
+            }]
+        );
+
+        // 普速车的硬卧也要列出来（只给余票没给价时价写 —）。
+        let row = offer_row("Z54", &[], &[(SeatClass::Yw, "5")]);
+        assert_eq!(
+            online_seat_details(&row, "Z54", 15),
+            vec![SeatDetail {
+                label: "硬卧".to_owned(),
+                price: None,
+                ticket: Some("5 张".to_owned()),
+            }]
+        );
+    }
+
+    /// 离线展开明细：硬座 / 软座 / 硬卧（带位次顺序）/ 软卧，都标成本地估算。
+    #[test]
+    fn local_seat_details_list_reference_prices_by_slot() {
+        let fare = Fare {
+            source: lltdb::fare::FareSource::Normal {
+                row: 0,
+                km_from: 0,
+                km_to: 1000,
+            },
+            hard: Some(1235),
+            soft: Some(2185),
+            hard_sleepers: vec![1000, 1100, 1200],
+            soft_sleepers: vec![2500, 3000],
+            pairs: Vec::new(),
+        };
+        assert_eq!(
+            local_seat_details(&fare, "Z54", 15),
+            vec![
+                SeatDetail {
+                    label: "硬座".to_owned(),
+                    price: Some("￥123.5".to_owned()),
+                    ticket: None,
+                },
+                SeatDetail {
+                    label: "软座".to_owned(),
+                    price: Some("￥218.5".to_owned()),
+                    ticket: None,
+                },
+                SeatDetail {
+                    label: "硬卧上/中/下".to_owned(),
+                    price: Some("￥100/￥110/￥120".to_owned()),
+                    ticket: None,
+                },
+                SeatDetail {
+                    label: "软卧上/下".to_owned(),
+                    price: Some("￥250/￥300".to_owned()),
+                    ticket: None,
+                },
+            ]
+        );
+        // 动车组掩码里没有卧铺位：只列硬座 / 软座。
+        let labels: Vec<_> = local_seat_details(&fare, "G1", 48)
+            .into_iter()
+            .map(|detail| detail.label)
+            .collect();
+        assert_eq!(labels, vec!["硬座", "软座"]);
+    }
+
+    /// 2026-12-28 车次改革：K/T 晋身动车组，席别掩码要按 32/16/64/8 读。
+    #[test]
+    fn seat_mask_follows_train_code_reform() {
+        let emu = 0x0030; // 二等座 + 一等座
+        assert!(SeatMask::for_train("K1234", emu).shows(FareSlot::Hard));
+        assert!(SeatMask::for_train("T1234", emu).shows(FareSlot::Soft));
+        assert!(SeatMask::for_train("X1", emu).shows(FareSlot::Hard));
+        // 旧判定会把 K/T 当普速，拿 0x0001 去查硬座位——动车掩码里不该有这一位。
+        assert!(!SeatMask::for_train("K1234", 0x0001).shows(FareSlot::Hard));
+        // 普速新字头 V/N 仍按旧位读。
+        assert!(SeatMask::for_train("V1234", 0x0001).shows(FareSlot::Hard));
+        assert!(SeatMask::for_train("N1234", 0x0002).shows(FareSlot::Soft));
+    }
+}

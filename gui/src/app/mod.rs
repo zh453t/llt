@@ -36,6 +36,9 @@ mod stops;
 mod table;
 mod via;
 
+#[cfg(test)]
+mod test_support;
+
 use self::cells::*;
 use self::columns_picker::*;
 use self::detail::*;
@@ -7051,141 +7054,9 @@ mod system_theme_tests {
 
 #[cfg(test)]
 mod tests {
+    use super::test_support::{od_row, online_ticket};
     use super::*;
     use egui_kittest::kittest::Queryable;
-
-    fn online_test_hit() -> OdResult {
-        OdResult {
-            train_index: 1,
-            code: "G1".to_owned(),
-            display_train: "G1".to_owned(),
-            kind: String::new(),
-            first: String::new(),
-            last: String::new(),
-            depart: "06:30".to_owned(),
-            depart_min: 390,
-            from_km: 0,
-            arrive: "11:24".to_owned(),
-            arrive_min: 684,
-            to_km: 1318,
-            from_station: "北京南".to_owned(),
-            from_station_index: 1,
-            to_station: "上海虹桥".to_owned(),
-            to_station_index: 2,
-            date_from: 0,
-            date_to: 0,
-            rule_index: None,
-            seat_mask: 0xFFFF,
-            state: lltdb::date::RunState::Running,
-        }
-    }
-
-    /// 启动首帧窗口还没被 `fit_window` 收敛到上次的宽度，也不能把保存的列宽洗掉；
-    /// 就算首帧自动列集合多一列（宽度跨阀值），收敛后仍按保存宽度画。
-    #[test]
-    fn seeded_column_widths_survive_startup_fit_resize() {
-        let ctx = egui::Context::default();
-        let saved_specs: Vec<_> = [
-            columns::OdColumn::Code,
-            columns::OdColumn::From,
-            columns::OdColumn::Depart,
-        ]
-        .iter()
-        .map(|column| column.spec())
-        .collect();
-        // 首帧临时宽度比保存时宽，自动多选了一列（区段）。
-        let wider_specs: Vec<_> = [
-            columns::OdColumn::Code,
-            columns::OdColumn::From,
-            columns::OdColumn::Depart,
-            columns::OdColumn::Segment,
-        ]
-        .iter()
-        .map(|column| column.spec())
-        .collect();
-        let saved = vec![200.0, 150.0, 68.0];
-        let mut widths = config::ColumnWidths::default();
-        widths.od = Some(config::ColumnWidth {
-            viewport: 2120,
-            widths: saved.iter().map(|width| *width as u16).collect(),
-        });
-        seed_column_widths(&ctx, &widths);
-
-        let draw =
-            |ctx: &egui::Context, specs: &[columns::Spec<columns::OdColumn>], viewport: i32| {
-                let mut got = Vec::new();
-                let computed = vec![84.0; specs.len()];
-                let mut output = ctx.run_ui(Default::default(), |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        got = table_widths(
-                            ui,
-                            "od_results",
-                            specs,
-                            computed.clone(),
-                            columns::OdColumn::key,
-                            viewport,
-                        );
-                    });
-                });
-                output.textures_delta.clear();
-                got
-            };
-        assert_eq!(
-            draw(&ctx, &wider_specs, 2360),
-            vec![84.0; 4],
-            "首帧列集合对不上时先用临时自适应宽度"
-        );
-        assert_eq!(
-            draw(&ctx, &saved_specs, 2120),
-            saved,
-            "窗口收敛到保存宽度后要用保存列宽"
-        );
-        assert_eq!(
-            draw(&ctx, &saved_specs, 2120),
-            saved,
-            "收敛后继续保留，不因标记被清而重置"
-        );
-    }
-
-    /// 窗口尺寸真的变了（不是启动首帧的暂时尺寸），宽限用完还是按新宽度重排。
-    #[test]
-    fn seeded_column_widths_reset_when_window_really_changed() {
-        let ctx = egui::Context::default();
-        let specs: Vec<_> = [
-            columns::OdColumn::Code,
-            columns::OdColumn::From,
-            columns::OdColumn::Depart,
-        ]
-        .iter()
-        .map(|column| column.spec())
-        .collect();
-        let computed = vec![84.0, 84.0, 68.0];
-        let saved = [200.0, 150.0, 68.0];
-        let mut widths = config::ColumnWidths::default();
-        widths.od = Some(config::ColumnWidth {
-            viewport: 2120,
-            widths: saved.iter().map(|width| *width as u16).collect(),
-        });
-        seed_column_widths(&ctx, &widths);
-
-        let mut got = Vec::new();
-        for _ in 0..=usize::from(SEED_SETTLE_DRAWS) {
-            let mut output = ctx.run_ui(Default::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    got = table_widths(
-                        ui,
-                        "od_results",
-                        &specs,
-                        computed.clone(),
-                        columns::OdColumn::key,
-                        2600,
-                    );
-                });
-            });
-            output.textures_delta.clear();
-        }
-        assert_eq!(got, computed, "最终宽度对不上保存宽度时，宽限完要重算列宽");
-    }
 
     /// 详情栏打开时，窗口够宽就保留左栏，不再把所有控件一下挤到结果表上方；
     /// 只有窄到左右栏 + 结果区放不下才让位。
@@ -7203,137 +7074,6 @@ mod tests {
             !rail_with_detail_fits(theme::RAIL_WITH_DETAIL_MIN_WIDTH - 1.0),
             "低一档才该暂时让位"
         );
-    }
-
-    /// 站站按出发时间排：跨天车只能比**钟点**，不能比「自始发日起的累计分钟」。
-    ///
-    /// 报告里的顺序是 G1939 22:21 → D61 00:49 → D111 13:13 → Z175 00:08：
-    /// 全天第 1 天的车（1341）后面才轮到第 2 / 3 天出发的 00:49（1489）、13:13（2233）、
-    /// 00:08（2888）。查询日是离站日，正确顺序是 00:08 → 00:49 → 13:13 → 22:21。
-    #[test]
-    fn od_sort_by_departure_uses_the_clock_not_the_journey_day() {
-        let rows = [
-            od_row("G1939", "22:21", 1341, "23:57", 1437),
-            od_row("D61", "00:49", 1489, "04:21", 1701),
-            od_row("D111", "13:13", 2233, "16:29", 2429),
-            od_row("Z175", "00:08", 2888, "04:08", 3128),
-        ];
-        let mut sorted: Vec<&OdResult> = rows.iter().collect();
-        sort_od(&mut sorted, SortState::default(), |_| None);
-        assert_eq!(
-            codes(&sorted),
-            vec!["Z175", "D61", "D111", "G1939"],
-            "跨天车要按钟点排"
-        );
-
-        // 到达同理：23:58 发、次日 00:30 到的那趟，到达要排在当晚的车之后。
-        let rows = [
-            od_row("K1", "23:58", 1438, "00:30", 1750),
-            od_row("K2", "06:00", 360, "07:00", 420),
-        ];
-        let mut sorted: Vec<&OdResult> = rows.iter().collect();
-        sort_od(
-            &mut sorted,
-            SortState {
-                key: SortKey::Arrive,
-                desc: false,
-            },
-            |_| None,
-        );
-        assert_eq!(
-            codes(&sorted),
-            vec!["K2", "K1"],
-            "次日凌晨到达不能排到当天早上前面"
-        );
-    }
-
-    /// 车站页的发车排序同理：查询日是到站日，23:57 到、00:08 发的发车其实在第二天。
-    #[test]
-    fn station_sort_counts_a_departure_past_midnight_as_next_day() {
-        let rows = [
-            station_stop("Z175", 23 * 60 + 57, 2888), // 第 2 天 23:57 到，次日 00:08 发
-            station_stop("G1939", 6 * 60, 6 * 60 + 5), // 当天 06:00 到，06:05 发
-        ];
-        let mut sorted: Vec<&StationStop> = rows.iter().collect();
-        sort_station(
-            &mut sorted,
-            SortState {
-                key: SortKey::Depart,
-                desc: false,
-            },
-        );
-        let order: Vec<&str> = sorted.iter().map(|stop| stop.code.as_str()).collect();
-        assert_eq!(
-            order,
-            vec!["G1939", "Z175"],
-            "跨零点的发车不能与当天早上比钟点"
-        );
-    }
-
-    fn codes<'a>(rows: &'a [&'a OdResult]) -> Vec<&'a str> {
-        rows.iter().map(|hit| hit.code.as_str()).collect()
-    }
-
-    /// 造一行站站结果：分钟值按本地库的口径（自始发日午夜起的累计分钟）。
-    fn od_row(
-        code: &str,
-        depart: &str,
-        depart_min: i64,
-        arrive: &str,
-        arrive_min: i64,
-    ) -> OdResult {
-        OdResult {
-            code: code.to_owned(),
-            display_train: code.to_owned(),
-            depart: depart.to_owned(),
-            depart_min,
-            arrive: arrive.to_owned(),
-            arrive_min,
-            ..online_test_hit()
-        }
-    }
-
-    fn station_stop(code: &str, arrive_min: i64, depart_min: i64) -> StationStop {
-        StationStop {
-            station: "南京".to_owned(),
-            train_index: 1,
-            code: code.to_owned(),
-            display_train: code.to_owned(),
-            kind: String::new(),
-            first: String::new(),
-            last: String::new(),
-            arrive: String::new(),
-            depart: String::new(),
-            dwell_min: 0,
-            arrive_min,
-            depart_min,
-            km: 0,
-            date_from: 0,
-            date_to: 0,
-            rule_index: None,
-            state: lltdb::date::RunState::Running,
-        }
-    }
-
-    /// 站站表的「到达 +N 天」按出发日算：22:21 发、次日 00:49 到就是 +1。
-    /// 分钟是现算的（`OdResult::arrive_day_diff`），不再存一份 day。
-    #[test]
-    fn od_arrival_day_diff_counts_from_the_departure_day() {
-        let hit = od_row("G1", "22:21", 1341, "00:49", 1489);
-        assert_eq!(hit.arrive_day_diff(), 1);
-        assert_eq!(hit.arrive_day(), 2);
-        assert_eq!(hit.depart_day(), 1);
-        // 同一天到达就不标天。
-        let same_day = od_row("G2", "06:30", 390, "11:24", 684);
-        assert_eq!(same_day.arrive_day_diff(), 0);
-    }
-
-    #[test]
-    fn pair_prices_hides_empty_and_keeps_half_steps() {
-        assert_eq!(pair_prices(0, 0), None);
-        assert_eq!(pair_prices(0, 385).as_deref(), Some("－ / 38.5"));
-        assert_eq!(pair_prices(615, 0).as_deref(), Some("61.5 / －"));
-        assert_eq!(pair_prices(1365, 1305).as_deref(), Some("136.5 / 130.5"));
     }
 
     #[test]
@@ -7359,45 +7099,6 @@ mod tests {
         assert_eq!(sharp, "ß1");
     }
 
-    /// 造一条停站，只把测试关心的字段填上真值。
-    fn stop(seq: i64, station: &str, display_train: &str, is_turn: bool) -> Stop {
-        Stop {
-            seq,
-            station: station.to_owned(),
-            station_index: seq,
-            display_train: display_train.to_owned(),
-            platform: String::new(),
-            is_turn,
-            arrive: "08:00".to_owned(),
-            depart: "08:05".to_owned(),
-            dwell_min: 5,
-            km: 10 * seq,
-            day: 1,
-            arrive_min: 480,
-            depart_min: 485,
-        }
-    }
-
-    #[test]
-    fn badges_mark_train_switch_and_turn_only() {
-        let stops = vec![
-            stop(1, "北京", "Z322", false),
-            stop(2, "天津", "Z322", true),
-            stop(3, "济南", "Z323", false),
-            stop(4, "南京", "Z323", false),
-        ];
-        let badges = stop_badges(&stops);
-        // 首站不可能是「换车次」；调向是独立标记。
-        assert!(badges[0].is_none());
-        let turn = badges[1].as_ref().expect("调向站要有标记");
-        assert!(turn.turn && turn.switched.is_none());
-        // 车次变化标在新车次的第一个站，只比相邻停站。
-        let switched = badges[2].as_ref().expect("换车次的站要有标记");
-        assert_eq!(switched.switched.as_deref(), Some("Z323"));
-        assert!(!switched.turn);
-        assert!(badges[3].is_none());
-    }
-
     #[test]
     fn ime_action_follows_field() {
         use crate::ImeAction;
@@ -7412,449 +7113,6 @@ mod tests {
             );
         }
         assert_eq!(ime_action_for(egui::Id::unique("nowhere")), None);
-    }
-
-    #[test]
-    fn unknown_ticket_defaults_to_dash() {
-        assert_eq!(ticket_text(TicketAvailability::Unknown), "—");
-    }
-
-    /// 造一条在线行：`prices` / `counts` 按席别给（不传价为 `None`）。
-    fn offer_row(
-        code: &str,
-        prices: &[(SeatClass, i64)],
-        counts: &[(SeatClass, &str)],
-    ) -> OnlineRow {
-        let mut ticket = OnlineTicket {
-            code: code.to_owned(),
-            ..Default::default()
-        };
-        for (seat, price) in prices {
-            ticket.prices.insert(*seat, *price);
-        }
-        for (seat, count) in counts {
-            ticket.counts.insert(*seat, (*count).to_owned());
-        }
-        let fare = OnlineFare::from_ticket(&ticket);
-        OnlineRow { fare, ticket }
-    }
-
-    /// 票价列与余票列必须指向同一个席别：二等无票、一等有票时不能再显示
-    /// 「二等 ￥598 / 一等 12」这种对不上的组合。
-    #[test]
-    fn online_offer_keeps_fare_and_ticket_on_the_same_seat() {
-        let mask = SeatMask::for_train("G1", 48); // 高铁：二等 / 一等
-        let row = offer_row(
-            "G1",
-            &[(SeatClass::Ze, 5980), (SeatClass::Zy, 10050)],
-            &[(SeatClass::Ze, "无"), (SeatClass::Zy, "12")],
-        );
-        let offer = online_offer(&row, mask).expect("有价有票就该选出主推席别");
-        assert_eq!(offer.seat, SeatClass::Zy, "二等无票时要推到有票的一等");
-        assert_eq!(offer.price, Some(10050));
-        assert_eq!(offer.availability, TicketAvailability::Count(12));
-        match ticket_summary(Some(&row), mask) {
-            TicketSummary::Available(seat, av) => {
-                assert_eq!(seat, SeatClass::Zy);
-                assert_eq!(av, TicketAvailability::Count(12));
-            }
-            _ => panic!("余票摘要也应该是有一等 12 张"),
-        }
-        assert_eq!(
-            online_lowest_price(&row, "G1", 48),
-            Some(10050),
-            "路线卡片的最低价也要跟着有票的席别走"
-        );
-
-        // 两档都无票：退回最便宜的二等并显示无票。
-        let row = offer_row(
-            "G1",
-            &[(SeatClass::Ze, 5980), (SeatClass::Zy, 10050)],
-            &[(SeatClass::Ze, "无"), (SeatClass::Zy, "无")],
-        );
-        let offer = online_offer(&row, mask).unwrap();
-        assert_eq!(offer.seat, SeatClass::Ze);
-        assert_eq!(offer.price, Some(5980));
-        assert_eq!(offer.availability, TicketAvailability::SoldOut);
-        assert!(matches!(
-            ticket_summary(Some(&row), mask),
-            TicketSummary::SoldOut
-        ));
-
-        // 有票但没给价：余票仍显示，票价留空。
-        let row = offer_row("G1", &[], &[(SeatClass::Ze, "有")]);
-        let offer = online_offer(&row, mask).unwrap();
-        assert_eq!(offer.seat, SeatClass::Ze);
-        assert_eq!(offer.price, None);
-        assert_eq!(offer.availability, TicketAvailability::Available);
-    }
-
-    /// 盘上旧缓存只有 `OnlineFare` 里的价、`ticket` 是空壳；卧铺车也不能只看硬座 / 软座。
-    #[test]
-    fn online_offer_reads_stale_fare_and_sleeper_slots() {
-        let row = OnlineRow {
-            fare: OnlineFare {
-                hard: Some(crate::online::SeatFare {
-                    seat: SeatClass::Ze,
-                    price: 5980,
-                    count: None,
-                }),
-                ..Default::default()
-            },
-            ticket: OnlineTicket {
-                code: "G1".to_owned(),
-                ..Default::default()
-            },
-        };
-        let offer = online_offer(&row, SeatMask::for_train("G1", 48)).unwrap();
-        assert_eq!(offer.seat, SeatClass::Ze);
-        assert_eq!(offer.price, Some(5980));
-        assert_eq!(
-            offer.availability,
-            TicketAvailability::Unknown,
-            "旧缓存不含余票，只能显示票价"
-        );
-
-        // 普速车（掩码 15，Z 开头不在高速名单里）只有硬卧有票：票价与余票都要落在硬卧。
-        let mask = SeatMask::for_train("Z54", 15);
-        let row = offer_row("Z54", &[(SeatClass::Yw, 3045)], &[(SeatClass::Yw, "5")]);
-        let offer = online_offer(&row, mask).unwrap();
-        assert_eq!(offer.seat, SeatClass::Yw);
-        assert_eq!(offer.price, Some(3045));
-        assert_eq!(offer.availability, TicketAvailability::Count(5));
-    }
-
-    /// 展开明细：每个席别一行「席名 / 价 / 余票」，含商务座等附加席别，不列没数据的。
-    #[test]
-    fn online_seat_details_list_every_bookable_seat() {
-        let row = offer_row(
-            "G1",
-            &[
-                (SeatClass::Ze, 5980),
-                (SeatClass::Zy, 10050),
-                (SeatClass::Swz, 19950),
-            ],
-            &[
-                (SeatClass::Ze, "有"),
-                (SeatClass::Zy, "12"),
-                (SeatClass::Swz, "无"),
-            ],
-        );
-        assert_eq!(
-            online_seat_details(&row, "G1", 48),
-            vec![
-                SeatDetail {
-                    label: "二等座".to_owned(),
-                    price: Some("￥598".to_owned()),
-                    ticket: Some("有票".to_owned()),
-                },
-                SeatDetail {
-                    label: "一等座".to_owned(),
-                    price: Some("￥1005".to_owned()),
-                    ticket: Some("12 张".to_owned()),
-                },
-                SeatDetail {
-                    label: "商务座".to_owned(),
-                    price: Some("￥1995".to_owned()),
-                    ticket: Some("无票".to_owned()),
-                },
-            ]
-        );
-
-        // 旧缓存只有价、没有余票：仍列出价，余票写 —。
-        let row = OnlineRow {
-            fare: OnlineFare {
-                hard: Some(crate::online::SeatFare {
-                    seat: SeatClass::Ze,
-                    price: 5980,
-                    count: None,
-                }),
-                ..Default::default()
-            },
-            ticket: OnlineTicket {
-                code: "G1".to_owned(),
-                ..Default::default()
-            },
-        };
-        assert_eq!(
-            online_seat_details(&row, "G1", 48),
-            vec![SeatDetail {
-                label: "二等座".to_owned(),
-                price: Some("￥598".to_owned()),
-                ticket: Some("—".to_owned()),
-            }]
-        );
-
-        // 普速车的硬卧也要列出来（只给余票没给价时价写 —）。
-        let row = offer_row("Z54", &[], &[(SeatClass::Yw, "5")]);
-        assert_eq!(
-            online_seat_details(&row, "Z54", 15),
-            vec![SeatDetail {
-                label: "硬卧".to_owned(),
-                price: None,
-                ticket: Some("5 张".to_owned()),
-            }]
-        );
-    }
-
-    /// 离线展开明细：硬座 / 软座 / 硬卧（带位次顺序）/ 软卧，都标成本地估算。
-    #[test]
-    fn local_seat_details_list_reference_prices_by_slot() {
-        let fare = Fare {
-            source: lltdb::fare::FareSource::Normal {
-                row: 0,
-                km_from: 0,
-                km_to: 1000,
-            },
-            hard: Some(1235),
-            soft: Some(2185),
-            hard_sleepers: vec![1000, 1100, 1200],
-            soft_sleepers: vec![2500, 3000],
-            pairs: Vec::new(),
-        };
-        assert_eq!(
-            local_seat_details(&fare, "Z54", 15),
-            vec![
-                SeatDetail {
-                    label: "硬座".to_owned(),
-                    price: Some("￥123.5".to_owned()),
-                    ticket: None,
-                },
-                SeatDetail {
-                    label: "软座".to_owned(),
-                    price: Some("￥218.5".to_owned()),
-                    ticket: None,
-                },
-                SeatDetail {
-                    label: "硬卧上/中/下".to_owned(),
-                    price: Some("￥100/￥110/￥120".to_owned()),
-                    ticket: None,
-                },
-                SeatDetail {
-                    label: "软卧上/下".to_owned(),
-                    price: Some("￥250/￥300".to_owned()),
-                    ticket: None,
-                },
-            ]
-        );
-        // 动车组掩码里没有卧铺位：只列硬座 / 软座。
-        let labels: Vec<_> = local_seat_details(&fare, "G1", 48)
-            .into_iter()
-            .map(|detail| detail.label)
-            .collect();
-        assert_eq!(labels, vec!["硬座", "软座"]);
-    }
-
-    /// 在线时刻表 → 详情：首站没到达、终到站没发车要补成同一刻，跨天要用累计分钟。
-    ///
-    /// 详情列的「用时」按 `depart_min - arrive_min` 算，漏补一头就会多出负一个小时。
-    #[test]
-    fn online_detail_fills_missing_clocks_and_accumulates_days() {
-        let timetable = lltnet::TrainTimetable {
-            train_no: "24000000G10L".to_owned(),
-            class_name: "高速动车".to_owned(),
-            stops: vec![
-                lltnet::OnlineStop {
-                    station: "北京南".to_owned(),
-                    code: String::new(),
-                    arrive: None,
-                    depart: Some("20:00".to_owned()),
-                    dwell_min: None,
-                    day: 1,
-                    day_text: "当日到达".to_owned(),
-                },
-                lltnet::OnlineStop {
-                    station: "天津南".to_owned(),
-                    code: "G1".to_owned(),
-                    arrive: Some("02:30".to_owned()),
-                    depart: Some("02:40".to_owned()),
-                    dwell_min: Some(10),
-                    day: 2,
-                    day_text: "次日到达".to_owned(),
-                },
-                lltnet::OnlineStop {
-                    station: "上海虹桥".to_owned(),
-                    code: "G1".to_owned(),
-                    arrive: Some("05:10".to_owned()),
-                    depart: None,
-                    dwell_min: None,
-                    day: 2,
-                    day_text: "次日到达".to_owned(),
-                },
-            ],
-        };
-        let date = Date::new(2026, 12, 12).unwrap();
-        let detail = online_detail("G1", date, &timetable);
-
-        // 首站：到达按发车补。
-        assert_eq!(detail.stops[0].arrive, "20:00");
-        assert_eq!(detail.stops[0].arrive_min, 20 * 60);
-        assert_eq!(detail.stops[0].depart_min, 20 * 60);
-        // 次日：累计分钟 = 1440 + 钟点（排序与「用时」靠它）。
-        assert_eq!(detail.stops[1].arrive_min, 24 * 60 + 150);
-        assert_eq!(detail.stops[1].depart_min, 24 * 60 + 160);
-        assert_eq!(detail.stops[1].dwell_min, 10);
-        // 终到站：发车按到达补。
-        assert_eq!(detail.stops[2].depart, "05:10");
-        assert_eq!(detail.stops[2].depart_min, detail.stops[2].arrive_min);
-        // 在线数据没有里程与车站下标，开行区间就写查询那一天。
-        assert_eq!(detail.stops[1].km, 0);
-        assert_eq!(detail.summary.days, 2);
-        assert_eq!(detail.summary.date_from, 20261212);
-        assert_eq!(detail.summary.date_to, 20261212);
-    }
-
-    /// 站站表里点在线补录行：认得出是哪一趟，且不会误开本地详情。
-    ///
-    /// 补录行的 `train_index` 全是 `-1`，只能靠光标行取车次号——取错行就会去查
-    /// 另一趟车的时刻表，而那个错误只有联网才看得出来。
-    #[test]
-    fn od_pick_reads_the_clicked_online_row() {
-        let local = online_test_hit();
-        let mut first = online_test_hit();
-        first.train_index = ONLINE_TRAIN_INDEX;
-        first.code = "G105".to_owned();
-        first.display_train = "G105".to_owned();
-        let mut second = first.clone();
-        second.code = "G532B".to_owned();
-        second.display_train = "G532B".to_owned();
-        let rows = [&local, &first, &second];
-
-        assert!(matches!(
-            od_pick(Some(7), Some(0), &rows),
-            Some(OdPick::Local(7))
-        ));
-        match od_pick(Some(ONLINE_TRAIN_INDEX), Some(2), &rows) {
-            Some(OdPick::Online(code)) => {
-                assert_eq!(code, "G532B", "要拿光标那一行的车次号");
-            }
-            _ => panic!("在线补录行应当开在线详情"),
-        }
-        // 光标不在补录行上 / 根本没有光标：宁可不做事，也别去查一趟不相干的车。
-        assert!(od_pick(Some(ONLINE_TRAIN_INDEX), Some(0), &rows).is_none());
-        assert!(od_pick(Some(ONLINE_TRAIN_INDEX), None, &rows).is_none());
-        assert!(od_pick(None, Some(1), &rows).is_none());
-    }
-
-    #[test]
-    fn online_row_uses_online_times_without_local_index() {
-        let mut fields = vec![""; 59];
-        fields[1] = "预订";
-        fields[2] = "24000000G999";
-        fields[3] = "G999";
-        fields[4] = "VNP";
-        fields[5] = "AOH";
-        fields[6] = "VNP";
-        fields[7] = "AOH";
-        fields[8] = "23:30";
-        fields[9] = "01:30";
-        fields[10] = "02:00";
-        fields[13] = "20261212";
-        let row = fields.join("|");
-        let body = format!(
-            r#"{{"httpstatus":200,"status":true,"data":{{"result":["{row}"],"map":{{"VNP":"北京南","AOH":"上海虹桥"}}}}}}"#
-        );
-        let board = lltnet::parse_left_tickets(&body).unwrap();
-        let hit = online_od_result(&board.trains[0], Date::new(2026, 12, 12).unwrap()).unwrap();
-        assert_eq!(hit.train_index, ONLINE_TRAIN_INDEX);
-        assert_eq!(hit.kind, "在线");
-        assert_eq!(hit.from_station, "北京南");
-        assert_eq!(hit.to_station, "上海虹桥");
-        assert_eq!(hit.depart_min, 23 * 60 + 30);
-        assert_eq!(hit.duration_min(), 120);
-        assert_eq!(hit.arrive_day(), 2);
-        assert_eq!(hit.date_from, 20261212);
-        assert_eq!(hit.from_station_index, -1);
-        assert_eq!(hit.km(), 0);
-    }
-
-    #[test]
-    fn online_row_keeps_ticket_stations_outside_query_pair() {
-        // 12306 按城市返回：查北京丰台→上海松江，板里也有北京南→上海虹桥的车。
-        // 这一行不能补成「北京丰台→上海松江」，否则同城查询会出现大量错误重复行。
-        let mut fields = vec![""; 59];
-        fields[1] = "预订";
-        fields[2] = "24000000G531";
-        fields[3] = "G531";
-        fields[4] = "VNP";
-        fields[5] = "AOH";
-        fields[6] = "VNP";
-        fields[7] = "AOH";
-        fields[8] = "06:08";
-        fields[9] = "12:04";
-        fields[10] = "05:56";
-        let row = fields.join("|");
-        let body = format!(
-            r#"{{"httpstatus":200,"status":true,"data":{{"result":["{row}"],"map":{{"VNP":"北京南","AOH":"上海虹桥","FTP":"北京丰台","IMH":"上海松江"}}}}}}"#
-        );
-        let board = lltnet::parse_left_tickets(&body).unwrap();
-        let ticket = &board.trains[0];
-        let from_group = vec!["北京丰台".to_owned()];
-        let to_group = vec!["上海松江".to_owned()];
-        assert!(!online_row_in_groups(ticket, &from_group, &to_group));
-        let hit = online_od_result(ticket, Date::new(2026, 12, 12).unwrap()).unwrap();
-        assert_eq!(hit.from_station, "北京南");
-        assert_eq!(hit.to_station, "上海虹桥");
-    }
-
-    /// 站站的车站筛选也要管到在线补录行：查北京→良乡、筛选北京站时，
-    /// 北京西站始发的在线车次不能留在结果里。
-    #[test]
-    fn online_rows_follow_station_filter() {
-        let date = Date::new(2026, 12, 12).unwrap();
-        let ticket = |code: &str, from: &str| OnlineRow {
-            fare: OnlineFare::default(),
-            ticket: OnlineTicket {
-                code: code.to_owned(),
-                from_station_name: from.to_owned(),
-                to_station_name: "良乡".to_owned(),
-                start_time: "08:00".to_owned(),
-                arrive_time: "08:40".to_owned(),
-                button_text: "预订".to_owned(),
-                ..Default::default()
-            },
-        };
-        let mut online = OnlineQueries::default();
-        online.seed_for_test(
-            date,
-            "北京",
-            "良乡",
-            vec![ticket("G101", "北京站"), ticket("G102", "北京西站")],
-        );
-        let keys = [crate::online::Key {
-            from: "北京".to_owned(),
-            to: "良乡".to_owned(),
-            date,
-        }];
-        let from_group = ["北京站".to_owned(), "北京西站".to_owned()];
-        let to_group = ["良乡".to_owned()];
-        let rows = LltApp::od_online_rows(
-            &online,
-            date,
-            &[],
-            &from_group,
-            &to_group,
-            &keys,
-            Some("北京站"),
-            None,
-            TrainCodeFilter::new(),
-        );
-        assert_eq!(rows.len(), 1, "筛选北京站只该留下北京站始发的在线车次");
-        assert_eq!(rows[0].code, "G101");
-        assert_eq!(rows[0].from_station, "北京站");
-        let rows = LltApp::od_online_rows(
-            &online,
-            date,
-            &[],
-            &from_group,
-            &to_group,
-            &keys,
-            Some("北京西站"),
-            Some("良乡"),
-            TrainCodeFilter::new(),
-        );
-        assert_eq!(rows.len(), 1, "出发站 / 到达站都匹配时仍应保留在线车次");
-        assert_eq!(rows[0].code, "G102");
     }
 
     #[test]
@@ -7881,229 +7139,6 @@ mod tests {
         let only_g = [od_row("G5", "08:00", 480, "09:00", 540)];
         let choices = filter_choices(only_g.iter());
         assert!(!choices.has_choices());
-    }
-
-    #[test]
-    fn online_rows_follow_code_filter() {
-        let date = Date::new(2026, 12, 12).unwrap();
-        let ticket = |code: &str| OnlineRow {
-            fare: OnlineFare::default(),
-            ticket: OnlineTicket {
-                code: code.to_owned(),
-                from_station_name: "北京南".to_owned(),
-                to_station_name: "上海虹桥".to_owned(),
-                start_time: "08:00".to_owned(),
-                arrive_time: "12:00".to_owned(),
-                button_text: "预订".to_owned(),
-                ..Default::default()
-            },
-        };
-        let mut online = OnlineQueries::default();
-        online.seed_for_test(
-            date,
-            "北京南",
-            "上海虹桥",
-            vec![ticket("G101"), ticket("D102")],
-        );
-        let keys = [crate::online::Key {
-            from: "北京南".to_owned(),
-            to: "上海虹桥".to_owned(),
-            date,
-        }];
-        let from_group = ["北京南".to_owned()];
-        let to_group = ["上海虹桥".to_owned()];
-        let mut filter = TrainCodeFilter::new();
-        filter.classes.select(TrainClass::HighSpeed, true);
-        let rows = LltApp::od_online_rows(
-            &online,
-            date,
-            &[],
-            &from_group,
-            &to_group,
-            &keys,
-            None,
-            None,
-            filter,
-        );
-        assert_eq!(rows.len(), 1, "选高速只保留 G 字头在线车次");
-        assert_eq!(rows[0].code, "G101");
-
-        let mut filter = TrainCodeFilter::new();
-        filter.letter.select(Some('d'));
-        let rows = LltApp::od_online_rows(
-            &online,
-            date,
-            &[],
-            &from_group,
-            &to_group,
-            &keys,
-            None,
-            None,
-            filter,
-        );
-        assert_eq!(rows.len(), 1, "选 D 字头只保留 D 字头在线车次");
-        assert_eq!(rows[0].code, "D102");
-    }
-
-    #[test]
-    fn online_code_matches_direction_variants() {
-        let hit = OdResult {
-            train_index: 1,
-            code: "Z132/Z133".to_owned(),
-            display_train: "Z133".to_owned(),
-            ..online_test_hit()
-        };
-        assert!(od_matches_code(&hit, "Z133"));
-        assert!(od_matches_code(&hit, "Z132"));
-        assert!(!od_matches_code(&hit, "Z134"));
-
-        let hit = OdResult {
-            train_index: 2,
-            code: "C5225/C5228B".to_owned(),
-            display_train: "C5225".to_owned(),
-            ..online_test_hit()
-        };
-        assert!(od_matches_code(&hit, "C5228"));
-        assert!(od_matches_code(&hit, "C5225"));
-        assert!(!od_matches_code(&hit, "C5229"));
-    }
-
-    /// 2026-12-28 车次改革：K/T 晋身动车组，席别掩码要按 32/16/64/8 读。
-    #[test]
-    fn seat_mask_follows_train_code_reform() {
-        let emu = 0x0030; // 二等座 + 一等座
-        assert!(SeatMask::for_train("K1234", emu).shows(FareSlot::Hard));
-        assert!(SeatMask::for_train("T1234", emu).shows(FareSlot::Soft));
-        assert!(SeatMask::for_train("X1", emu).shows(FareSlot::Hard));
-        // 旧判定会把 K/T 当普速，拿 0x0001 去查硬座位——动车掩码里不该有这一位。
-        assert!(!SeatMask::for_train("K1234", 0x0001).shows(FareSlot::Hard));
-        // 普速新字头 V/N 仍按旧位读。
-        assert!(SeatMask::for_train("V1234", 0x0001).shows(FareSlot::Hard));
-        assert!(SeatMask::for_train("N1234", 0x0002).shows(FareSlot::Soft));
-    }
-
-    #[test]
-    fn fare_sort_keeps_missing_prices_last() {
-        let hit = OdResult {
-            train_index: 1,
-            code: "G1".to_owned(),
-            display_train: "G1".to_owned(),
-            kind: String::new(),
-            first: String::new(),
-            last: String::new(),
-            depart: "06:30".to_owned(),
-            depart_min: 390,
-            from_km: 0,
-            arrive: "11:24".to_owned(),
-            arrive_min: 684,
-            to_km: 1318,
-            from_station: "北京南".to_owned(),
-            from_station_index: 1,
-            to_station: "上海虹桥".to_owned(),
-            to_station_index: 2,
-            date_from: 0,
-            date_to: 0,
-            rule_index: None,
-            seat_mask: 0xFFFF,
-            state: lltdb::date::RunState::Running,
-        };
-        let asc = SortState {
-            key: SortKey::Fare,
-            desc: false,
-        };
-        let desc = SortState {
-            key: SortKey::Fare,
-            desc: true,
-        };
-        let priced = od_sort_key(&hit, asc, Some(5530));
-        let missing = od_sort_key(&hit, asc, None);
-        assert_eq!(priced, (false, 5530));
-        assert_eq!(missing, (true, 0));
-        // 降序只翻转价格，缺价行仍然排在最后。
-        assert_eq!(od_sort_key(&hit, desc, Some(5530)), (false, -5530));
-        assert_eq!(od_sort_key(&hit, desc, None), (true, 0));
-        assert!(missing > priced);
-        assert!(od_sort_key(&hit, desc, None) > od_sort_key(&hit, desc, Some(5530)));
-        // 「票价」只在在线查询打开时出现在 chips 里。
-        assert!(
-            !od_sort_options(false)
-                .iter()
-                .any(|(key, _)| *key == SortKey::Fare)
-        );
-        assert!(
-            od_sort_options(true)
-                .iter()
-                .any(|(key, _)| *key == SortKey::Fare)
-        );
-    }
-
-    #[test]
-    fn keyboard_index_moves_and_clamps() {
-        // 没有光标：向下从第一行开始，向上从最后一行开始。
-        assert_eq!(keyboard_index(5, None, 1, None), Some(0));
-        assert_eq!(keyboard_index(5, None, -1, None), Some(4));
-        // 普通移动与翻页。
-        assert_eq!(keyboard_index(5, Some(2), 1, None), Some(3));
-        assert_eq!(keyboard_index(5, Some(2), -1, None), Some(1));
-        assert_eq!(keyboard_index(50, Some(10), 9, None), Some(19));
-        // 越界夹住，不绕回。
-        assert_eq!(keyboard_index(5, Some(4), 1, None), Some(4));
-        assert_eq!(keyboard_index(5, Some(0), -1, None), Some(0));
-        assert_eq!(keyboard_index(5, Some(1), 99, None), Some(4));
-        // Home / End。
-        assert_eq!(keyboard_index(5, Some(3), 0, Some(0)), Some(0));
-        assert_eq!(keyboard_index(5, Some(1), 0, Some(4)), Some(4));
-        assert_eq!(keyboard_index(5, Some(1), 0, Some(99)), Some(4));
-        // 空表。
-        assert_eq!(keyboard_index(0, None, 1, None), None);
-    }
-
-    fn summary(date_from: i64, date_to: i64) -> TrainSummary {
-        TrainSummary {
-            index: 1,
-            code: "X1".to_owned(),
-            kind: String::new(),
-            first: String::new(),
-            last: String::new(),
-            total_km: 0,
-            days: 1,
-            date_from,
-            date_to,
-            rule_index: None,
-            type_id: None,
-        }
-    }
-
-    #[test]
-    fn run_state_honours_period() {
-        // 周期 7 天、掩码 0b1111：前四天开行，后三天停开。
-        let on = lltdb::date::RunState::Running;
-        let off = lltdb::date::RunState::Stopped;
-        assert_eq!(
-            lltdb::date::run_state(20261101, 20261130, 20261101, 7, 15),
-            on
-        );
-        assert_eq!(
-            lltdb::date::run_state(20261101, 20261130, 20261104, 7, 15),
-            on
-        );
-        assert_eq!(
-            lltdb::date::run_state(20261101, 20261130, 20261105, 7, 15),
-            off
-        );
-        assert_eq!(
-            lltdb::date::run_state(20261101, 20261130, 20261108, 7, 15),
-            on
-        );
-        // 查询日期跨过区间两端。
-        assert_eq!(
-            lltdb::date::run_state(20261101, 20261130, 20261031, 7, 15),
-            lltdb::date::RunState::NotYet
-        );
-        assert_eq!(
-            lltdb::date::run_state(20261101, 20261130, 20261201, 7, 15),
-            lltdb::date::RunState::Expired
-        );
     }
 
     /// 日期后的星期「周五」必须整块不折行。
@@ -8159,155 +7194,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn month_shifts_across_year() {
-        assert_eq!(shift_month(202612, 1), 202701);
-        assert_eq!(shift_month(202601, -1), 202512);
-        assert_eq!(shift_month(202611, 0), 202611);
-        assert_eq!(shift_month(202601, 12), 202701);
-    }
-
-    #[test]
-    fn plan_arrow_points_are_centered() {
-        let rect = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(30.0, 24.0));
-        for next in [true, false] {
-            let pts = plan_arrow_points(rect, next);
-            let xs = pts.map(|p| p.x);
-            let ys = pts.map(|p| p.y);
-            let min_x = xs.into_iter().fold(f32::INFINITY, f32::min);
-            let max_x = xs.into_iter().fold(f32::NEG_INFINITY, f32::max);
-            let min_y = ys.into_iter().fold(f32::INFINITY, f32::min);
-            let max_y = ys.into_iter().fold(f32::NEG_INFINITY, f32::max);
-            assert!((min_x + max_x) * 0.5 - rect.center().x < 1e-4);
-            assert!((min_y + max_y) * 0.5 - rect.center().y < 1e-4);
-            let tip_x = if next { max_x } else { min_x };
-            assert!(
-                if next {
-                    tip_x > rect.center().x
-                } else {
-                    tip_x < rect.center().x
-                },
-                "箭头尖端方向应随按钮朝向变化"
-            );
-        }
-    }
-
-    /// 桌面端与手机端一致：开行计划月历直接内嵌在杂项下方，不再只画一行入口等弹窗。
-    #[test]
-    fn desktop_extras_embeds_run_plan_calendar() {
-        fn collect_text(shape: &egui::Shape, out: &mut Vec<String>) {
-            match shape {
-                egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
-                egui::Shape::Vec(shapes) => {
-                    for shape in shapes {
-                        collect_text(shape, out);
-                    }
-                }
-                _ => {}
-            }
-        }
-        let render = |available: bool, width: f32| -> (Vec<String>, i64, f32) {
-            let ctx = egui::Context::default();
-            theme::install(&ctx, theme::Pointer::Mouse);
-            let mut train = summary(20261101, 20261130);
-            train.rule_index = Some(1);
-            let rules = std::collections::HashMap::from([(
-                1,
-                TrainRule {
-                    period: 7,
-                    mask: 15,
-                },
-            )]);
-            let mut month = 0;
-            let mut link = None;
-            let used_width = std::cell::Cell::new(0.0_f32);
-            let mut output = ctx.run_ui(Default::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(width, 520.0),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            let mut plan = RunPlan {
-                                rules: &rules,
-                                month: &mut month,
-                                available,
-                            };
-                            extras_ui(
-                                ui,
-                                &train,
-                                &TrainExtras::default(),
-                                &[],
-                                20261110,
-                                &mut link,
-                                &mut plan,
-                            );
-                            used_width.set(ui.min_rect().width());
-                        },
-                    );
-                });
-            });
-            // 字体纹理增量必须被消费掉，否则 epaint 的 TexturesDelta 在 drop 时 panic。
-            output.textures_delta.clear();
-            let mut labels = Vec::new();
-            for clipped in &output.shapes {
-                collect_text(&clipped.shape, &mut labels);
-            }
-            (labels, month, used_width.get())
-        };
-
-        let (labels, month, used_width) = render(true, 520.0);
-        assert_eq!(month, 202611, "月历应按查询日期落在 2026 年 11 月");
-        assert!(
-            used_width >= 520.0 - 0.5,
-            "月历应铺满详情栏宽度：{used_width}"
-        );
-        assert!(
-            labels.iter().any(|label| label == "开行计划"),
-            "桌面杂项下方应直接画出开行计划月历：{labels:?}"
-        );
-        assert!(
-            labels.iter().any(|label| label == "2026 年 11 月"),
-            "月历抬头应直接显示月份：{labels:?}"
-        );
-        let plan_index = labels
-            .iter()
-            .position(|label| label == "开行计划")
-            .expect("应画出开行计划标题");
-        let window_index = labels
-            .iter()
-            .position(|label| label == "开行 2026-11-01 ~ 2026-11-30")
-            .expect("开行区间应画在开行计划下方");
-        assert!(
-            window_index > plan_index,
-            "开行区间应位于开行计划下方：{labels:?}"
-        );
-        assert!(
-            !labels.iter().any(|label| label == "查看"),
-            "桌面不该再保留「开行计划 查看」入口：{labels:?}"
-        );
-
-        let (labels, _, _) = render(false, 320.0);
-        assert!(
-            !labels.iter().any(|label| label == "开行计划"),
-            "在线时刻表没有开行计划，不该画月历：{labels:?}"
-        );
-        assert!(
-            !labels
-                .iter()
-                .any(|label| label == "开行 2026-11-01 ~ 2026-11-30"),
-            "在线时刻表不画开行计划，也不画开行区间：{labels:?}"
-        );
-    }
-
-    #[test]
-    fn running_window_is_inclusive() {
-        let train = summary(20261124, 20261125);
-        assert!(!train.runs_on(20261123));
-        assert!(train.runs_on(20261124));
-        assert!(train.runs_on(20261125));
-        assert!(!train.runs_on(20261126));
-    }
-
     /// 触摸屏 / 桌面第一次点进已有文字的查询框都全选：紧接着打字是替换而不是追加。
     #[test]
     fn first_click_selects_existing_query_text_for_replacement() {
@@ -8357,5 +7243,109 @@ mod tests {
         assert_eq!(startup_date(Some(shift(-1))), today);
         assert_eq!(startup_date(Some(shift(-2))), today);
         assert_eq!(startup_date(Some(shift(-90))), today);
+    }
+
+    /// 站站的车站筛选也要管到在线补录行：查北京→良乡、筛选北京站时，
+    /// 北京西站始发的在线车次不能留在结果里。
+    #[test]
+    fn online_rows_follow_station_filter() {
+        let date = Date::new(2026, 12, 12).unwrap();
+        let mut online = OnlineQueries::default();
+        online.seed_for_test(
+            date,
+            "北京",
+            "良乡",
+            vec![
+                online_ticket("G101", "北京站", "良乡"),
+                online_ticket("G102", "北京西站", "良乡"),
+            ],
+        );
+        let keys = [crate::online::Key {
+            from: "北京".to_owned(),
+            to: "良乡".to_owned(),
+            date,
+        }];
+        let from_group = ["北京站".to_owned(), "北京西站".to_owned()];
+        let to_group = ["良乡".to_owned()];
+        let rows = LltApp::od_online_rows(
+            &online,
+            date,
+            &[],
+            &from_group,
+            &to_group,
+            &keys,
+            Some("北京站"),
+            None,
+            TrainCodeFilter::new(),
+        );
+        assert_eq!(rows.len(), 1, "筛选北京站只该留下北京站始发的在线车次");
+        assert_eq!(rows[0].code, "G101");
+        assert_eq!(rows[0].from_station, "北京站");
+        let rows = LltApp::od_online_rows(
+            &online,
+            date,
+            &[],
+            &from_group,
+            &to_group,
+            &keys,
+            Some("北京西站"),
+            Some("良乡"),
+            TrainCodeFilter::new(),
+        );
+        assert_eq!(rows.len(), 1, "出发站 / 到达站都匹配时仍应保留在线车次");
+        assert_eq!(rows[0].code, "G102");
+    }
+
+    #[test]
+    fn online_rows_follow_code_filter() {
+        let date = Date::new(2026, 12, 12).unwrap();
+        let mut online = OnlineQueries::default();
+        online.seed_for_test(
+            date,
+            "北京南",
+            "上海虹桥",
+            vec![
+                online_ticket("G101", "北京南", "上海虹桥"),
+                online_ticket("D102", "北京南", "上海虹桥"),
+            ],
+        );
+        let keys = [crate::online::Key {
+            from: "北京南".to_owned(),
+            to: "上海虹桥".to_owned(),
+            date,
+        }];
+        let from_group = ["北京南".to_owned()];
+        let to_group = ["上海虹桥".to_owned()];
+        let mut filter = TrainCodeFilter::new();
+        filter.classes.select(TrainClass::HighSpeed, true);
+        let rows = LltApp::od_online_rows(
+            &online,
+            date,
+            &[],
+            &from_group,
+            &to_group,
+            &keys,
+            None,
+            None,
+            filter,
+        );
+        assert_eq!(rows.len(), 1, "选高速只保留 G 字头在线车次");
+        assert_eq!(rows[0].code, "G101");
+
+        let mut filter = TrainCodeFilter::new();
+        filter.letter.select(Some('d'));
+        let rows = LltApp::od_online_rows(
+            &online,
+            date,
+            &[],
+            &from_group,
+            &to_group,
+            &keys,
+            None,
+            None,
+            filter,
+        );
+        assert_eq!(rows.len(), 1, "选 D 字头只保留 D 字头在线车次");
+        assert_eq!(rows[0].code, "D102");
     }
 }

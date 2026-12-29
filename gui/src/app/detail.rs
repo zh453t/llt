@@ -1029,12 +1029,27 @@ pub(super) mod online_train_tests {
         assert!(cached_online_detail(&fresh, &fresh, None, "V3472", date).is_none());
     }
 
+    /// 停站表的列选择契约：本地照用户勾的来，在线过滤掉接口没有的列。
     #[test]
     fn stop_columns_drop_what_the_api_does_not_have() {
         use columns::StopColumn as Col;
+        // 回归：本地车次必须照用户勾的画（之前把本地也传成 `None`，列设置看着像失效）。
+        assert_eq!(
+            stop_table_columns(false, Some(&[Col::Station, Col::Dwell])),
+            Some(vec![Col::Station, Col::Dwell])
+        );
+        // 没勾过 → `None`，交回 `Col::auto(宽度)` 自动挑。
+        assert_eq!(stop_table_columns(false, None), None);
+        // 在线：里程 / 均速滤掉，保留用户顺序。
+        assert_eq!(
+            stop_table_columns(
+                true,
+                Some(&[Col::Km, Col::Arrive, Col::Day, Col::IntervalSpeed])
+            ),
+            Some(vec![Col::Arrive, Col::Day])
+        );
         // 默认（用户没挑过）：在线那五列。
         assert_eq!(online_stop_columns(None), ONLINE_STOP_COLUMNS.to_vec());
-        // 挑了里程 / 两种均速：过滤掉；剩下的照用户顺序。
         assert_eq!(
             online_stop_columns(Some(&[
                 Col::Day,
@@ -1049,26 +1064,6 @@ pub(super) mod online_train_tests {
         assert_eq!(
             online_stop_columns(Some(&[Col::Km, Col::Speed, Col::IntervalSpeed])),
             ONLINE_STOP_COLUMNS.to_vec()
-        );
-    }
-
-    #[test]
-    fn local_detail_keeps_the_picked_columns() {
-        use columns::StopColumn as Col;
-        // 回归：本地车次必须照用户勾的画（之前把本地也传成 `None`，列设置看着像失效）。
-        assert_eq!(
-            stop_table_columns(false, Some(&[Col::Station, Col::Dwell])),
-            Some(vec![Col::Station, Col::Dwell])
-        );
-        // 没勾过 → `None`，交回 `Col::auto(宽度)` 自动挑。
-        assert_eq!(stop_table_columns(false, None), None);
-        // 在线：里程 / 均速滤掉。
-        assert_eq!(
-            stop_table_columns(
-                true,
-                Some(&[Col::Km, Col::Arrive, Col::Day, Col::IntervalSpeed])
-            ),
-            Some(vec![Col::Arrive, Col::Day])
         );
     }
 
@@ -1205,6 +1200,152 @@ pub(super) mod online_train_tests {
         assert_eq!(
             picked,
             Some(vec![Col::Station, Col::Arrive, Col::Day, Col::Km])
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_support::*;
+    use super::*;
+
+    #[test]
+    fn month_shifts_across_year() {
+        assert_eq!(shift_month(202612, 1), 202701);
+        assert_eq!(shift_month(202601, -1), 202512);
+        assert_eq!(shift_month(202611, 0), 202611);
+        assert_eq!(shift_month(202601, 12), 202701);
+    }
+
+    #[test]
+    fn plan_arrow_points_are_centered() {
+        let rect = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(30.0, 24.0));
+        for next in [true, false] {
+            let pts = plan_arrow_points(rect, next);
+            let xs = pts.map(|p| p.x);
+            let ys = pts.map(|p| p.y);
+            let min_x = xs.into_iter().fold(f32::INFINITY, f32::min);
+            let max_x = xs.into_iter().fold(f32::NEG_INFINITY, f32::max);
+            let min_y = ys.into_iter().fold(f32::INFINITY, f32::min);
+            let max_y = ys.into_iter().fold(f32::NEG_INFINITY, f32::max);
+            assert!((min_x + max_x) * 0.5 - rect.center().x < 1e-4);
+            assert!((min_y + max_y) * 0.5 - rect.center().y < 1e-4);
+            let tip_x = if next { max_x } else { min_x };
+            assert!(
+                if next {
+                    tip_x > rect.center().x
+                } else {
+                    tip_x < rect.center().x
+                },
+                "箭头尖端方向应随按钮朝向变化"
+            );
+        }
+    }
+
+    /// 桌面端与手机端一致：开行计划月历直接内嵌在杂项下方，不再只画一行入口等弹窗。
+    #[test]
+    fn desktop_extras_embeds_run_plan_calendar() {
+        fn collect_text(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect_text(shape, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let render = |available: bool, width: f32| -> (Vec<String>, i64, f32) {
+            let ctx = egui::Context::default();
+            theme::install(&ctx, theme::Pointer::Mouse);
+            let mut train = summary(20261101, 20261130);
+            train.rule_index = Some(1);
+            let rules = std::collections::HashMap::from([(
+                1,
+                TrainRule {
+                    period: 7,
+                    mask: 15,
+                },
+            )]);
+            let mut month = 0;
+            let mut link = None;
+            let used_width = std::cell::Cell::new(0.0_f32);
+            let mut output = ctx.run_ui(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(width, 520.0),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            let mut plan = RunPlan {
+                                rules: &rules,
+                                month: &mut month,
+                                available,
+                            };
+                            extras_ui(
+                                ui,
+                                &train,
+                                &TrainExtras::default(),
+                                &[],
+                                20261110,
+                                &mut link,
+                                &mut plan,
+                            );
+                            used_width.set(ui.min_rect().width());
+                        },
+                    );
+                });
+            });
+            // 字体纹理增量必须被消费掉，否则 epaint 的 TexturesDelta 在 drop 时 panic。
+            output.textures_delta.clear();
+            let mut labels = Vec::new();
+            for clipped in &output.shapes {
+                collect_text(&clipped.shape, &mut labels);
+            }
+            (labels, month, used_width.get())
+        };
+
+        let (labels, month, used_width) = render(true, 520.0);
+        assert_eq!(month, 202611, "月历应按查询日期落在 2026 年 11 月");
+        assert!(
+            used_width >= 520.0 - 0.5,
+            "月历应铺满详情栏宽度：{used_width}"
+        );
+        assert!(
+            labels.iter().any(|label| label == "开行计划"),
+            "桌面杂项下方应直接画出开行计划月历：{labels:?}"
+        );
+        assert!(
+            labels.iter().any(|label| label == "2026 年 11 月"),
+            "月历抬头应直接显示月份：{labels:?}"
+        );
+        let plan_index = labels
+            .iter()
+            .position(|label| label == "开行计划")
+            .expect("应画出开行计划标题");
+        let window_index = labels
+            .iter()
+            .position(|label| label == "开行 2026-11-01 ~ 2026-11-30")
+            .expect("开行区间应画在开行计划下方");
+        assert!(
+            window_index > plan_index,
+            "开行区间应位于开行计划下方：{labels:?}"
+        );
+        assert!(
+            !labels.iter().any(|label| label == "查看"),
+            "桌面不该再保留「开行计划 查看」入口：{labels:?}"
+        );
+
+        let (labels, _, _) = render(false, 320.0);
+        assert!(
+            !labels.iter().any(|label| label == "开行计划"),
+            "在线时刻表没有开行计划，不该画月历：{labels:?}"
+        );
+        assert!(
+            !labels
+                .iter()
+                .any(|label| label == "开行 2026-11-01 ~ 2026-11-30"),
+            "在线时刻表不画开行计划，也不画开行区间：{labels:?}"
         );
     }
 }

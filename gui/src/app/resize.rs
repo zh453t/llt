@@ -560,3 +560,102 @@ pub(super) fn column_head<C>(ui: &mut Ui, spec: &columns::Spec<C>, hot: bool) {
         table_head(ui, spec.head);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type OdSpec = columns::Spec<columns::OdColumn>;
+
+    fn od_specs(cols: &[columns::OdColumn]) -> Vec<OdSpec> {
+        cols.iter().map(|column| column.spec()).collect()
+    }
+
+    fn seeded_context(widths: &[f32]) -> egui::Context {
+        let ctx = egui::Context::default();
+        let saved = config::ColumnWidths {
+            od: Some(config::ColumnWidth {
+                viewport: 2120,
+                widths: widths.iter().map(|width| *width as u16).collect(),
+            }),
+            ..Default::default()
+        };
+        seed_column_widths(&ctx, &saved);
+        ctx
+    }
+
+    /// 在「od_results」表上跑一帧，返回 `table_widths` 给出的列宽。
+    fn draw(ctx: &egui::Context, specs: &[OdSpec], viewport: i32) -> Vec<f32> {
+        let computed = vec![84.0; specs.len()];
+        let mut got = Vec::new();
+        let mut output = ctx.run_ui(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                got = table_widths(
+                    ui,
+                    "od_results",
+                    specs,
+                    computed.clone(),
+                    columns::OdColumn::key,
+                    viewport,
+                );
+            });
+        });
+        output.textures_delta.clear();
+        got
+    }
+
+    /// 启动首帧窗口还没被 `fit_window` 收敛到上次的宽度，也不能把保存的列宽洗掉；
+    /// 就算首帧自动列集合多一列（宽度跨阀值），收敛后仍按保存宽度画。
+    #[test]
+    fn seeded_column_widths_survive_startup_fit_resize() {
+        let saved = vec![200.0, 150.0, 68.0];
+        let ctx = seeded_context(&saved);
+        let saved_specs = od_specs(&[
+            columns::OdColumn::Code,
+            columns::OdColumn::From,
+            columns::OdColumn::Depart,
+        ]);
+        // 首帧临时宽度比保存时宽，自动多选了一列（区段）。
+        let wider_specs = od_specs(&[
+            columns::OdColumn::Code,
+            columns::OdColumn::From,
+            columns::OdColumn::Depart,
+            columns::OdColumn::Segment,
+        ]);
+        assert_eq!(
+            draw(&ctx, &wider_specs, 2360),
+            vec![84.0; 4],
+            "首帧列集合对不上时先用临时自适应宽度"
+        );
+        assert_eq!(
+            draw(&ctx, &saved_specs, 2120),
+            saved,
+            "窗口收敛到保存宽度后要用保存列宽"
+        );
+        assert_eq!(
+            draw(&ctx, &saved_specs, 2120),
+            saved,
+            "收敛后继续保留，不因标记被清而重置"
+        );
+    }
+
+    /// 窗口尺寸真的变了（不是启动首帧的暂时尺寸），宽限用完还是按新宽度重排。
+    #[test]
+    fn seeded_column_widths_reset_when_window_really_changed() {
+        let ctx = seeded_context(&[200.0, 150.0, 68.0]);
+        let specs = od_specs(&[
+            columns::OdColumn::Code,
+            columns::OdColumn::From,
+            columns::OdColumn::Depart,
+        ]);
+        let mut got = Vec::new();
+        for _ in 0..=usize::from(SEED_SETTLE_DRAWS) {
+            got = draw(&ctx, &specs, 2600);
+        }
+        assert_eq!(
+            got,
+            vec![84.0; 3],
+            "最终宽度对不上保存宽度时，宽限完要重算列宽"
+        );
+    }
+}

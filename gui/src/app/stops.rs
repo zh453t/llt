@@ -656,11 +656,36 @@ pub(super) mod stops_table_tests {
             collect_text(&clipped.shape, &mut texts);
         }
         let has = |value: &str| texts.iter().any(|text| text.galley.text() == value);
+        // 各速度数值已在纯函数用例里验过，这里只确认两列分别接到了自己的公式。
         assert!(has("累计均速"), "应画出累计均速表头");
         assert!(has("区间均速"), "应画出区间均速表头");
         assert!(has("69 km/h"), "无锡行应显示累计均速 69 km/h");
         assert!(has("88 km/h"), "苏州行应显示区间均速 88 km/h");
-        assert!(has("90 km/h"), "无锡行应显示区间均速 90 km/h");
-        assert!(has("87 km/h"), "常州行应显示区间均速 87 km/h");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_support::*;
+    use super::*;
+
+    #[test]
+    fn badges_mark_train_switch_and_turn_only() {
+        let stops = vec![
+            stop(1, "北京", "Z322", false),
+            stop(2, "天津", "Z322", true),
+            stop(3, "济南", "Z323", false),
+            stop(4, "南京", "Z323", false),
+        ];
+        let badges = stop_badges(&stops);
+        // 首站不可能是「换车次」；调向是独立标记。
+        assert!(badges[0].is_none());
+        let turn = badges[1].as_ref().expect("调向站要有标记");
+        assert!(turn.turn && turn.switched.is_none());
+        // 车次变化标在新车次的第一个站，只比相邻停站。
+        let switched = badges[2].as_ref().expect("换车次的站要有标记");
+        assert_eq!(switched.switched.as_deref(), Some("Z323"));
+        assert!(!switched.turn);
+        assert!(badges[3].is_none());
     }
 }
