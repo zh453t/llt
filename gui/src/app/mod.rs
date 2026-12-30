@@ -103,6 +103,19 @@ use theme::WIDE_MIN_WIDTH;
 fn rail_with_detail_fits(width: f32) -> bool {
     width >= theme::RAIL_WITH_DETAIL_MIN_WIDTH
 }
+
+/// 桌面左栏开场的宽度：拖过就用配置里存的宽度（夹回可拖范围），没拖过按窗口宽度的比例算；
+/// 两者都要让出 `max_width` 的上限。
+fn resolved_rail_width(available: f32, saved: Option<u16>, max_width: f32) -> f32 {
+    let width = match saved {
+        Some(width) => f32::from(width).clamp(theme::RAIL_MIN_WIDTH, theme::RAIL_RESIZE_MAX_WIDTH),
+        None => (available * theme::RAIL_WIDTH_RATIO)
+            .clamp(theme::RAIL_MIN_WIDTH, theme::RAIL_MAX_WIDTH),
+    };
+    width
+        .min(max_width.max(theme::RAIL_MIN_WIDTH))
+        .max(theme::RAIL_MIN_WIDTH)
+}
 /// 读系统栏缩进的最小间隔：软键盘、导航栏、旋转屏幕都会改它，但不必逐帧过 JNI。
 const INSET_PROBE_INTERVAL: Duration = Duration::from_millis(150);
 
@@ -573,6 +586,8 @@ pub struct LltApp {
     online_enabled: bool,
     /// 桌面竖屏的左栏是否被用户收起（会话状态，不落盘）。
     rail_collapsed: bool,
+    /// 桌面竖屏左栏拖出来的宽度（逻辑点，落盘在 `ui.rail_width`）；`None` = 按比例自适应。
+    rail_width: Option<u16>,
     /// 本帧查询控件画在侧栏（桌面左栏 / 横屏控件列）里：结果列不再重复画。
     ///
     /// 由 [`LltApp::body`] 每帧算一次，`od_ui` / `od_route_ui` 读它决定哪些控件归自己画。
@@ -837,6 +852,7 @@ impl LltApp {
             od_fuzzy: settings.od.fuzzy,
             online_enabled: settings.od.online,
             rail_collapsed: false,
+            rail_width: settings.ui.rail_width,
             side_controls: false,
             rail_on: false,
             train_filter_code: TrainCodeFilter::new(),
@@ -1123,6 +1139,7 @@ impl LltApp {
             ui: config::UiSettings {
                 tab: self.tab,
                 theme: self.theme,
+                rail_width: self.rail_width,
             },
             train: config::TrainSettings {
                 query: self.train_query.clone(),
@@ -5897,11 +5914,14 @@ impl LltApp {
         // 桌面竖屏：左栏放查询条件 + 视图切换 + 筛选 + 在线开关，右栏是结果。
         if rail {
             let available = ui.available_width();
-            let width = (available * theme::RAIL_WIDTH_RATIO)
-                .clamp(theme::RAIL_MIN_WIDTH, theme::RAIL_MAX_WIDTH);
             let max_width = (available - theme::SPLIT_MIN_CONTENT_WIDTH)
                 .clamp(theme::RAIL_MIN_WIDTH, theme::RAIL_RESIZE_MAX_WIDTH);
-            egui::Panel::left("query_rail")
+            let width = resolved_rail_width(available, self.rail_width, max_width);
+            // 只认用户在左栏边界上的拖动：读 egui 的 resize-handle 响应（id 与
+            // `Panel::left(...).resizable(true)` 内部一致），窗口被动收窄时的 clamp
+            // 不会覆盖配置里存的宽度。
+            let resize_id = ui.scope_id().with("query_rail").with("__resize");
+            let shown = egui::Panel::left("query_rail")
                 .resizable(true)
                 .default_size(width)
                 .min_size(theme::RAIL_MIN_WIDTH)
@@ -5933,6 +5953,19 @@ impl LltApp {
                             self.tab_ui(ui, TabPart::Controls);
                         });
                 });
+            let resized = ui
+                .ctx()
+                .read_response(resize_id)
+                .is_some_and(|response| response.dragged() || response.drag_stopped());
+            if resized {
+                let actual = shown
+                    .response
+                    .rect
+                    .width()
+                    .round()
+                    .clamp(theme::RAIL_MIN_WIDTH, theme::RAIL_RESIZE_MAX_WIDTH);
+                self.rail_width = Some(actual as u16);
+            }
             egui::CentralPanel::default()
                 .frame(theme::panel_frame(ui))
                 .show(ui, |ui| self.tab_ui(ui, TabPart::Results));
@@ -8242,6 +8275,31 @@ mod tests {
         assert!(
             !rail_with_detail_fits(theme::RAIL_WITH_DETAIL_MIN_WIDTH - 1.0),
             "低一档才该暂时让位"
+        );
+    }
+
+    /// 左栏宽度：没拖过按窗口宽度比例，拖过优先用配置值并夹回可拖范围；
+    /// 超过当前窗口能给出的上限时让位给结果区。
+    #[test]
+    fn rail_width_follows_saved_value_and_viewport_cap() {
+        let ratio =
+            (1280.0 * theme::RAIL_WIDTH_RATIO).clamp(theme::RAIL_MIN_WIDTH, theme::RAIL_MAX_WIDTH);
+        assert_eq!(resolved_rail_width(1280.0, None, 920.0), ratio);
+        assert_eq!(resolved_rail_width(1280.0, Some(420), 920.0), 420.0);
+        assert_eq!(
+            resolved_rail_width(1280.0, Some(100), 920.0),
+            theme::RAIL_MIN_WIDTH,
+            "太小的配置值夹回最小宽度"
+        );
+        assert_eq!(
+            resolved_rail_width(1280.0, Some(900), 920.0),
+            theme::RAIL_RESIZE_MAX_WIDTH,
+            "太大的配置值夹回可拖上限"
+        );
+        assert_eq!(
+            resolved_rail_width(900.0, Some(560), 540.0),
+            540.0,
+            "窗口变窄时让出结果区的最小宽度"
         );
     }
 

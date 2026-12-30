@@ -24,7 +24,7 @@
 1. 没有库（或库结构过旧）时界面是恢复页，点主按钮下载 / 重建，或者导入备份。
 2. 导入本地数据库：将数据库 `llt-timetable.sqlite` 放在 exe 同目录；
    亦可用 `--db <path>` 或环境变量 `LLT_DB` 指定。
-3. 配置写在 exe 旁的 `llt-gui.json`（当前标签页、查询词、搜索历史、主题、列设置与列宽、渲染后端）。 `--config <path>` 或 `LLT_CONFIG` 制定配置文件存放位置 。默认只启用一个 `wgpu` 渲染后端（DX12 → Vulkan → GL 探测），详见 [`docs/gui-config.md`](docs/gui-config.md)。
+3. 配置写在 exe 旁的 `llt-gui.json`（当前标签页、查询词、搜索历史、主题、列设置与列宽、侧栏宽度、渲染后端）。 `--config <path>` 或 `LLT_CONFIG` 制定配置文件存放位置 。默认只启用一个 `wgpu` 渲染后端（DX12 → Vulkan → GL 探测），详见 [`docs/gui-config.md`](docs/gui-config.md)。
 
 ### 命令行
 

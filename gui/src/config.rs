@@ -74,6 +74,11 @@ pub struct UiSettings {
     pub tab: Tab,
     /// 深浅色偏好（跟随系统 / 浅色 / 深色）。
     pub theme: ThemeChoice,
+    /// 桌面左侧查询栏（`query_rail`）拖出来的宽度（逻辑点，取整）。
+    ///
+    /// `None` = 没拖过，按窗口宽度比例（[`crate::theme::RAIL_WIDTH_RATIO`]）自适应；
+    /// 有值时只在用户拖动边界时写回，窗口被动收窄的 clamp 不会覆盖它。
+    pub rail_width: Option<u16>,
 }
 
 /// 外观：一档「界面缩放」，再加一档「表格行高」。
@@ -457,6 +462,7 @@ mod tests {
             ui: UiSettings {
                 tab: Tab::Station,
                 theme: ThemeChoice::Dark,
+                rail_width: Some(420),
             },
             train: TrainSettings {
                 query: "G1".to_owned(),

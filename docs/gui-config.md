@@ -94,7 +94,7 @@
 ```json
 {
   "version": 1,
-  "ui":      { "tab": "od" },
+  "ui":      { "tab": "od", "theme": "system", "rail_width": 420 },
   "train":   { "query": "G1" },
   "station": { "query": "北京", "fuzzy": false },
   "od":      { "from": "北京", "to": "上海", "fuzzy": true, "online": false },
@@ -132,6 +132,9 @@
 
 `ui.tab` 的取值就是三个标签页的 `snake_case` 名字：`od` / `train` / `station`，
 缺省或第一次启动是 `od`（站站，界面第一页）。
+`ui.rail_width` 是桌面左侧查询栏（`query_rail`）拖出来的宽度（逻辑点，取整）；缺省 / `null` 表示没拖过，
+按窗口宽度的 24% 自适应（夹在 300–360 点）。只在用户拖动左栏边界时写回，窗口被动收窄时被压缩不会
+覆盖配置里存的宽度；超出 300–560 点的值使用时夹回可拖范围。
 
 `data.check_on_startup` 控制启动时是否静默检查线上数据版本，缺省 `true`（与原来一致）。
 关掉后设置页「更新」里的手动「检查更新」仍照常可用；测试场景的 `LLT_OFFLINE=1` 优先级最高。

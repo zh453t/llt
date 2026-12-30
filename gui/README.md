@@ -79,7 +79,7 @@ pwsh -File scripts/debug/scenario.ps1 -Scenario smoke -Theme light -Width 1280 -
 
 ### 配置文件
 
-界面状态（打开的标签页、查询词、搜索历史、模糊开关、列顺序与列宽、主题/缩放/行高、在线选项等）写在
+界面状态（打开的标签页、查询词、搜索历史、模糊开关、列顺序与列宽、桌面左栏宽度、主题/缩放/行高、在线选项等）写在
 可执行文件旁的 `llt-gui.json`；路径依次为 `--config` → `LLT_CONFIG` → 可执行文件旁。
 停止输入 0.5 秒后原子写盘，关窗时再兜底一次；缺失按默认值，损坏回退默认并把原文件改名
 `.bad`。字段见 [`../docs/gui-config.md`](../docs/gui-config.md)。
