@@ -56,6 +56,7 @@ pub(crate) use self::fare::{
 pub(crate) use self::sort::{
     SortKey, SortState, now_minute, od_display_code, sort_chips, sort_chips_labeled,
 };
+pub(crate) use self::table::table_keys;
 
 const OD_RESULT_LIMIT: usize = 500;
 /// 路线视图里接几次中转：一次（与 12306 同口径）；核心支持更多，见 `lltdb::transfer`。

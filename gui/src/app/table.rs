@@ -609,7 +609,7 @@ pub(super) fn result_table<C: Copy>(
 ///
 /// 单独拎出来便于测试：没有光标时向下从第一行开始、向上从最后一行开始；
 /// 越界一律夹到 `0..count`。
-pub(super) fn keyboard_index(
+pub(crate) fn keyboard_index(
     count: usize,
     current: Option<usize>,
     delta: isize,
@@ -627,15 +627,18 @@ pub(super) fn keyboard_index(
     Some((base + delta).clamp(0, count as isize - 1) as usize)
 }
 
-pub(super) struct TableKey {
-    pub(super) index: usize,
-    pub(super) moved: bool,
+pub(crate) struct TableKey {
+    pub(crate) index: usize,
+    pub(crate) moved: bool,
+    /// 这一下是 Enter（在光标已接管后按的），调用方据此决定是否打开详情；
+    /// 只是方向键挪到同一行（到头了）时 `moved` 为假、`enter` 也为假。
+    pub(crate) enter: bool,
 }
 
 /// 读一次键盘：返回要移动到的行与是否要打开它。
 ///
 /// 只在没有文本输入、没有弹窗 / 模态时接管，避免和搜索框、日期选择、列设置抢键。
-pub(super) fn table_keys(
+pub(crate) fn table_keys(
     ui: &Ui,
     count: usize,
     cursor: Option<usize>,
@@ -673,7 +676,11 @@ pub(super) fn table_keys(
         }
         ctx.memory_mut(|memory| memory.stop_text_input());
         let index = keyboard_index(count, current, delta, None)?;
-        return Some(TableKey { index, moved: true });
+        return Some(TableKey {
+            index,
+            moved: true,
+            enter: false,
+        });
     }
 
     let mut delta = 0;
@@ -716,6 +723,7 @@ pub(super) fn table_keys(
     Some(TableKey {
         index,
         moved: current != Some(index),
+        enter,
     })
 }
 

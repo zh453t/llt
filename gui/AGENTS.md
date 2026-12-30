@@ -77,6 +77,10 @@
   跨天标记 `(+N)` 基准是本卡首段发车日（`day_offset`），表格列同理用 `time_cell`；
   排序/筛选在 `cards_ui` 现做（只列当日开行且出发不早于窗口的，直达不删，中转 `pareto_transfers`；
   中转查询打开同城异站换乘，不同首段各自保留）。
+  路线结果的键盘操作与结果表共用 `table_keys`：桌面两栏树移动 `selected_primary`，单列卡片移动
+  `RouteState.cursor.card`（桌面选中卡片画强调色描边并自动滚到可视区；触摸端只在 `RouteCursor.keyboard`
+  为真、即真用方向键 / 翻页键导航时画框，默认触摸不显示），`Enter` 打开选中项首程车次详情
+  （`RouteCursor.armed` 接管前不抢 `Enter`；方向键只换选中不直接开详情，避免树被详情栏挤成卡片）。
   触摸屏路线参数折叠在 `RouteState.params_open`（`summary_ui` 一行，点开 `window_ui` + `wait_ui`），
   排序 chips 桌面在卡片上方、触摸在底栏；时间用小时/分钟 `DragValue`。定制中转入口只在
   `controls_ui` 每种布局里画一次（`custom_entry_buttons`），桌面条件内嵌在结果上方

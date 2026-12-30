@@ -479,6 +479,8 @@ fn run() -> Result<()> {
                 "right" => Key::ArrowRight,
                 "home" => Key::Home,
                 "end" => Key::End,
+                "pageup" => Key::PageUp,
+                "pagedown" => Key::PageDown,
                 other => bail!("不认识的键名：{other}"),
             };
             client.key(key)?;

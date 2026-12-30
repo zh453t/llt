@@ -61,7 +61,7 @@ use crate::app::{
     SeatDetail, SortKey, SortState, bold, candidates_popup, empty_state, fmt_duration,
     form_row_with_width, leg_ticket_summary, link_cell, local_seat_details, meta, now_minute,
     od_display_code, online_lowest_price, online_seat_details, query_field, sort_chips,
-    sort_chips_labeled, suggestion_keys, ticket_badge,
+    sort_chips_labeled, suggestion_keys, table_keys, ticket_badge,
 };
 use crate::fares;
 use crate::online::{Key as OnlineKey, OnlineQueries};
@@ -496,6 +496,37 @@ pub(crate) fn custom_leg_filter(custom: &CustomState) -> LegFilter {
     filter
 }
 
+/// 路线结果的键盘光标（与结果表的 `TableCursor` 同口径）。
+///
+/// 桌面宽屏树视图复用 `RouteState::selected_primary` 选一级节点，这里主要给单列
+/// 卡片记第几张；`armed` / `reveal` 两种视图共用 —— 方向键接管后 `Enter` 才打开
+/// 车次详情，排序或换查询后下一帧把光标滚进可视区。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RouteCursor {
+    /// 单列卡片在 `listed()` 里的下标；没有结果时为 `None`。
+    pub(crate) card: Option<usize>,
+    /// 是否已经用方向键 / 点击接管键盘（接管之后 `Enter` 才打开详情）。
+    pub(crate) armed: bool,
+    /// 这次选中是不是由键盘导航（方向键 / 翻页 / Home / End）驱动的。
+    ///
+    /// 触摸端默认不画选中卡片的外框——手指点卡片本来就会直接打开车次或展开明细，
+    /// 常驻一圈聚焦框只会显得多余；真接了键盘 / DPAD 导航时才把框画出来。
+    pub(crate) keyboard: bool,
+    /// 下一次渲染把选中项滚到可视区。
+    pub(crate) reveal: bool,
+}
+
+impl Default for RouteCursor {
+    fn default() -> Self {
+        Self {
+            card: Some(0),
+            armed: false,
+            keyboard: false,
+            reveal: false,
+        }
+    }
+}
+
 /// 路线视图的界面状态：哪几段展开了、展开的段要画的票务明细与经停站。
 ///
 /// 会话内有效、不落盘（和列宽、展开的筛选一样）。换查询时不清理：同一个
@@ -533,6 +564,8 @@ pub(crate) struct RouteState {
     ///
     /// 为空时自动落在排序后的第一个节点；换查询时清掉（`reset_window`）。
     selected_primary: Option<LegKey>,
+    /// 路线结果的键盘光标（单列卡片下标与是否已接管键盘）。
+    pub(crate) cursor: RouteCursor,
     /// 定制中转的表单与模式状态。
     pub(crate) custom: CustomState,
 }
@@ -552,6 +585,7 @@ impl Default for RouteState {
             params_dirty: false,
             params_open: false,
             selected_primary: None,
+            cursor: RouteCursor::default(),
             custom: CustomState::default(),
         }
     }
@@ -582,6 +616,7 @@ impl RouteState {
         // 新查询从摘要态开始：结果区是这一页的主体，参数只在要调的时候铺开。
         self.params_open = false;
         self.selected_primary = None;
+        self.cursor = RouteCursor::default();
         self.today = date_is_today;
         self.after = if date_is_today {
             next_minute(now_min)
@@ -1069,6 +1104,7 @@ fn cards_legacy_ui(
     // 这里传入在线上下文：票价排序排的必须是卡上显示的那个数。
     let listed = listed(routes, state, online);
     if listed.is_empty() {
+        state.cursor.card = None;
         empty_state(
             ui,
             "路线",
@@ -1076,6 +1112,40 @@ fn cards_legacy_ui(
         );
         return;
     }
+    // 单列卡片的键盘操作与结果表同口径：↑↓ / Home / End / PageUp / PageDown 换卡片，
+    // Enter 打开选中卡片首程的车次详情。卡片高度随段数变化，翻页按约两段卡估算。
+    const CARD_PAGE_HEIGHT: f32 = 200.0;
+    let count = listed.len();
+    if state.cursor.card.is_none_or(|row| row >= count) {
+        state.cursor.card = Some(0);
+    }
+    let page = ((ui.available_height() / CARD_PAGE_HEIGHT).floor() as isize).max(1);
+    let mut reveal = std::mem::take(&mut state.cursor.reveal);
+    if let Some(intent) = table_keys(
+        ui,
+        count,
+        state.cursor.card,
+        state.cursor.armed,
+        page,
+        false,
+    ) {
+        state.cursor.card = Some(intent.index);
+        state.cursor.armed = true;
+        state.cursor.keyboard = true;
+        if intent.moved {
+            reveal = true;
+        }
+        if intent.enter
+            && let Some(first) = listed
+                .get(intent.index)
+                .and_then(|route| route.legs.first())
+        {
+            action.open_train = Some(first.train_index);
+        }
+    }
+    let selected = state.cursor.card.unwrap_or(0);
+    // 鼠标端保留常驻选中框（和结果表行高亮同档）；触摸端只在键盘导航时画出来。
+    let show_focus = theme::pointer() == theme::Pointer::Mouse || state.cursor.keyboard;
     // 按票价排时会多要几张卡的实时价（`ONLINE_CARDS_FARE`），价格陆续到达、顺序跟着调；
     // 把「已经全是实时价」的数摆出来，那次重排才有解释。
     if let Some(view) = online
@@ -1108,7 +1178,37 @@ fn cards_legacy_ui(
                     ui.separator();
                     ui.add_space(theme::GAP_S);
                 }
+                let start = ui.cursor().min;
+                let width = ui.available_width();
                 card_ui(ui, route, state, db, online, action);
+                let rect = egui::Rect::from_min_max(
+                    start,
+                    egui::pos2(start.x + width, ui.min_rect().bottom()),
+                );
+                if index == selected {
+                    if reveal && !ui.clip_rect().contains_rect(rect) {
+                        ui.scroll_to_rect(rect, Some(egui::Align::Center));
+                    }
+                    if show_focus {
+                        // 选中框画在内容外侧留一点边，不压卡片里的字与段背景。
+                        ui.painter().rect_stroke(
+                            rect.expand2(egui::vec2(theme::GAP_XS, theme::GAP_XS)),
+                            6.0,
+                            egui::Stroke::new(1.5, theme::accent(ui)),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                }
+                // 点卡片里的任何地方（车次链接 / 展开 / 空白）都把键盘光标交给这张卡，
+                // 和结果表点行后方向键 / Enter 的作用对象一致。
+                let clicked_inside = ui.input(|input| input.pointer.any_click())
+                    && ui
+                        .input(|input| input.pointer.interact_pos())
+                        .is_some_and(|pos| rect.contains(pos));
+                if clicked_inside {
+                    state.cursor.card = Some(index);
+                    state.cursor.armed = true;
+                }
             }
         });
 }
@@ -1157,15 +1257,41 @@ fn tree_ui(
     online: Option<OnlineView<'_>>,
     action: &mut RouteAction,
 ) {
-    let selected = forest
+    let height = ui.available_height().max(theme::control_height());
+    let mut selected = forest
         .iter()
         .position(|primary| state.selected_primary.as_ref() == Some(&primary.key))
         .unwrap_or(0);
+    let mut reveal = std::mem::take(&mut state.cursor.reveal);
+    // 左栏一级节点的键盘操作与结果表同口径：↑↓ / Home / End / PageUp / PageDown
+    // 换选中节点（右栏跟着切），Enter 打开选中首程的车次详情。
+    let row_pitch = theme::route_tree_row_height() + theme::GAP_XS;
+    let page = (((height / row_pitch).floor() as isize).max(1) - 1).max(1);
+    if let Some(intent) = table_keys(
+        ui,
+        forest.len(),
+        Some(selected),
+        state.cursor.armed,
+        page,
+        false,
+    ) {
+        selected = intent.index;
+        state.selected_primary = Some(forest[selected].key.clone());
+        state.cursor.armed = true;
+        state.cursor.keyboard = true;
+        if intent.moved {
+            reveal = true;
+        }
+        if intent.enter
+            && let Some(first) = forest[selected].first_leg()
+        {
+            action.open_train = Some(first.train_index);
+        }
+    }
     let selected_key = forest[selected].key.clone();
     if state.selected_primary.as_ref() != Some(&selected_key) {
         state.selected_primary = Some(selected_key);
     }
-    let height = ui.available_height().max(theme::control_height());
     let total_width = ui.available_width();
     let left_width = (total_width * 0.36).clamp(260.0, 360.0);
     ui.horizontal_top(|ui| {
@@ -1179,7 +1305,7 @@ fn tree_ui(
                     .id_salt("route_primary_tree")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        primary_list_ui(ui, forest, selected, state);
+                        primary_list_ui(ui, forest, selected, reveal.then_some(selected), state);
                     });
             },
         );
@@ -1201,11 +1327,30 @@ fn tree_ui(
     });
 }
 
-/// 左栏：一级节点列表，点击切换右栏。
-fn primary_list_ui(ui: &mut Ui, forest: &[Primary<'_>], selected: usize, state: &mut RouteState) {
+/// 左栏：一级节点列表，点击切换右栏；`scroll_to` 指向的一行滚进可视区。
+fn primary_list_ui(
+    ui: &mut Ui,
+    forest: &[Primary<'_>],
+    selected: usize,
+    scroll_to: Option<usize>,
+    state: &mut RouteState,
+) {
     for (index, primary) in forest.iter().enumerate() {
+        let top = ui.cursor().top();
+        let left = ui.cursor().left();
+        let width = ui.available_width();
         if primary_row_ui(ui, primary, index == selected) {
             state.selected_primary = Some(primary.key.clone());
+            state.cursor.armed = true;
+        }
+        if scroll_to == Some(index) {
+            let rect = egui::Rect::from_min_size(
+                egui::pos2(left, top),
+                egui::vec2(width, theme::route_tree_row_height()),
+            );
+            if !ui.clip_rect().contains_rect(rect) {
+                ui.scroll_to_rect(rect, Some(egui::Align::Center));
+            }
         }
         ui.add_space(theme::GAP_XS);
     }
@@ -1701,23 +1846,27 @@ fn wait_summary(hours: i64) -> String {
 /// 与表格共用 `sort_chips`，所以两边手感一致；换的是路线自己的 `state.sort`，
 /// 不动表格的 `od_sort`。触摸屏上由底栏调用。
 pub(crate) fn sort_ui(ui: &mut Ui, state: &mut RouteState) {
-    sort_chips(
+    if sort_chips(
         ui,
         &mut state.sort,
         ROUTE_SORT_OPTIONS,
         &[(SortKey::Fare, FARE_SORT_TIP)],
-    );
+    ) {
+        state.cursor.reveal = true;
+    }
 }
 
 /// 桌面左栏的排序行：把「排序」放进固定宽标签格，与日期 / 出发晚于等行对齐。
 fn sort_ui_indented(ui: &mut Ui, state: &mut RouteState) {
-    sort_chips_labeled(
+    if sort_chips_labeled(
         ui,
         &mut state.sort,
         ROUTE_SORT_OPTIONS,
         &[(SortKey::Fare, FARE_SORT_TIP)],
         Some(theme::ROUTE_LABEL_WIDTH),
-    );
+    ) {
+        state.cursor.reveal = true;
+    }
 }
 
 /// 定制中转表单这一帧的变更：要不要重查候选、要不要重查方案。
@@ -3270,6 +3419,176 @@ mod tests {
             harness.state().opened,
             Some(7),
             "点卡片上的车次链接应打开对应车次"
+        );
+    }
+
+    /// 路线结果（单列卡片与桌面树）的键盘光标：方向键 / Home / End / 翻页移动选中，
+    /// Enter 打开选中首程车次详情；方向键接管前不抢 Enter。
+    #[test]
+    fn route_results_support_keyboard_navigation() {
+        struct KeysState {
+            route: RouteState,
+            opened: Option<i64>,
+        }
+        let routes = vec![
+            Route {
+                legs: vec![timed_leg(11, 10, 20, 480, 540)],
+            },
+            Route {
+                legs: vec![timed_leg(12, 10, 20, 500, 560)],
+            },
+            Route {
+                legs: vec![timed_leg(13, 10, 20, 520, 580)],
+            },
+        ];
+        let mut harness = ui_harness(
+            egui::Vec2::new(360.0, 700.0),
+            KeysState {
+                route: RouteState::default(),
+                opened: None,
+            },
+            move |ui, state| {
+                let action = cards_ui(ui, &routes, &mut state.route, None, None, CardHeader::None);
+                if let Some(id) = action.open_train {
+                    state.opened = Some(id);
+                }
+            },
+        );
+        assert_eq!(
+            harness.state().route.cursor.card,
+            Some(0),
+            "卡片结果默认光标在第一张"
+        );
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+        assert!(
+            harness.state().opened.is_none(),
+            "还没用方向键接管时 Enter 不抢键"
+        );
+
+        harness.key_press(egui::Key::ArrowDown);
+        harness.run();
+        assert_eq!(
+            harness.state().route.cursor.card,
+            Some(1),
+            "下键移到下一张卡片"
+        );
+        assert!(
+            harness.state().opened.is_none(),
+            "方向键只移动选中卡片，不直接打开详情"
+        );
+        harness.key_press(egui::Key::ArrowDown);
+        harness.run();
+        harness.key_press(egui::Key::ArrowDown);
+        harness.run();
+        assert_eq!(
+            harness.state().route.cursor.card,
+            Some(2),
+            "到底后停在最后一张"
+        );
+        harness.key_press(egui::Key::PageUp);
+        harness.run();
+        assert_eq!(
+            harness.state().route.cursor.card,
+            Some(0),
+            "PageUp 翻回开头"
+        );
+        harness.key_press(egui::Key::End);
+        harness.run();
+        assert_eq!(harness.state().route.cursor.card, Some(2), "End 跳到最后");
+        harness.key_press(egui::Key::Home);
+        harness.run();
+        assert_eq!(harness.state().route.cursor.card, Some(0), "Home 跳到开头");
+        harness.key_press(egui::Key::ArrowDown);
+        harness.run();
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+        assert_eq!(
+            harness.state().opened,
+            Some(12),
+            "Enter 打开选中卡片首程的车次详情"
+        );
+    }
+
+    /// 桌面宽屏树视图：↑↓ 换一级节点（右栏跟着切），Enter 打开选中首程车次详情。
+    #[test]
+    fn route_tree_supports_keyboard_navigation() {
+        struct KeysState {
+            route: RouteState,
+            opened: Option<i64>,
+        }
+        let routes = vec![
+            Route {
+                legs: vec![timed_leg(11, 10, 20, 480, 540)],
+            },
+            Route {
+                legs: vec![timed_leg(12, 10, 20, 500, 560)],
+            },
+            Route {
+                legs: vec![timed_leg(13, 10, 20, 520, 580)],
+            },
+        ];
+        let keys: Vec<LegKey> = routes.iter().map(|route| route.legs[0].key()).collect();
+        let mut harness = ui_harness(
+            egui::Vec2::new(900.0, 600.0),
+            KeysState {
+                route: RouteState::default(),
+                opened: None,
+            },
+            move |ui, state| {
+                let action = cards_ui(ui, &routes, &mut state.route, None, None, CardHeader::None);
+                if let Some(id) = action.open_train {
+                    state.opened = Some(id);
+                }
+            },
+        );
+        assert_eq!(
+            harness.state().route.selected_primary,
+            Some(keys[0].clone()),
+            "树视图默认选中第一个一级节点"
+        );
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+        assert!(harness.state().opened.is_none(), "未接管前 Enter 不抢键");
+
+        harness.key_press(egui::Key::ArrowDown);
+        harness.run();
+        assert_eq!(
+            harness.state().route.selected_primary,
+            Some(keys[1].clone()),
+            "下键切到下一个一级节点，右栏跟着切"
+        );
+        assert!(harness.state().opened.is_none(), "方向键不直接打开详情");
+        harness.key_press(egui::Key::ArrowDown);
+        harness.run();
+        assert_eq!(
+            harness.state().route.selected_primary,
+            Some(keys[2].clone())
+        );
+        harness.key_press(egui::Key::ArrowUp);
+        harness.run();
+        assert_eq!(
+            harness.state().route.selected_primary,
+            Some(keys[1].clone())
+        );
+        harness.key_press(egui::Key::Home);
+        harness.run();
+        assert_eq!(
+            harness.state().route.selected_primary,
+            Some(keys[0].clone())
+        );
+        harness.key_press(egui::Key::End);
+        harness.run();
+        assert_eq!(
+            harness.state().route.selected_primary,
+            Some(keys[2].clone())
+        );
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+        assert_eq!(
+            harness.state().opened,
+            Some(13),
+            "Enter 打开选中节点的首程车次详情"
         );
     }
 
