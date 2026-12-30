@@ -408,6 +408,7 @@ pub(super) fn table_specs<C: Copy>(
 
 /// Esc 一次只关最上面的一层。
 pub(super) enum EscapeTarget {
+    CustomSheet,
     FilterSheet,
     Columns,
     ViaPage,

@@ -29,9 +29,11 @@
 //! 段数跟着方案走）。
 //!
 //! 列表顶上那一行是这一页自己的条件：**「出发晚于」时间窗口**（默认取当前时刻，见
-//! [`RouteState::reset_window`]）与**换乘等待上限**，排序在桌面跟着这一行、在触摸屏落在
-//! 底栏（见 [`sort_ui`]）。触摸屏上这两项折叠成一行摘要（[`summary_ui`]），点开才铺成
-//! 两行——它们各占 45 点，铺开就是屏高的六分之一，卡片只剩一两张。
+//! [`RouteState::reset_window`]）、**换乘等待上限**与**定制中转入口**（[`custom_entry_buttons`]，
+//! 每种布局只画一次），排序在桌面跟着这一行、在触摸屏落在底栏（见 [`sort_ui`]）。触摸屏上
+//! 前两项折叠成一行摘要（[`summary_ui`]），点开才铺成两行——它们各占 45 点，铺开就是屏高的
+//! 六分之一，卡片只剩一两张；定制条件在触摸端走弹窗（`LltApp::custom_sheet_overlay`），
+//! 桌面则内嵌在结果区上方（[`custom_form_ui`]）。
 //! 只列当天真能走的：当日不开行的一律不列，出发早于窗口的也排出去——列出来却走不了的
 //! 路线比空列表更糟。**直达一条不删**（这是时刻表视图，用户按发车挑）；树视图的中转
 //! 按 [`primary_forest`] 分组保留同首程下的多趟接续（只去重 / 限趟数 / 按小时限节点数），
@@ -346,17 +348,19 @@ struct LegKey {
 
 /// 定制中转的条件表单状态（会话内有效，不落盘）。
 ///
-/// 中转站按城市名 / 站名解析：「北京」是整座城市的同城车站组，具体站名如
+/// 换乘站按城市名 / 站名解析：「北京」是整座城市的同城车站组，具体站名如
 /// 「北京南」只匹配这一站（解析与查询在 `app` 里做）。
 #[derive(Clone, Debug)]
 pub(crate) struct CustomState {
-    /// 是否处于定制模式（侧栏「定制中转 / 返回路线」按钮切换）。
+    /// 是否处于定制模式（桌面「定制中转 / 返回路线」切换；触摸打开条件弹窗即进入）。
     pub open: bool,
-    /// 条件区是否展开；收起时只留一行摘要 chip。
+    /// 触摸屏的条件弹窗是否打开；关闭弹窗不退出定制模式。
+    pub sheet_open: bool,
+    /// 桌面条件区是否展开；收起时只留一行摘要 chip。
     pub form_open: bool,
-    /// 中转站输入（城市名或站名）。
+    /// 换乘站输入（城市名或站名）。
     pub station: String,
-    /// 中转站输入候选。
+    /// 换乘站输入候选。
     pub suggestions: Vec<String>,
     /// 生成 `suggestions` 时的输入原文，用来判断要不要重查候选。
     pub suggestions_for: String,
@@ -368,13 +372,13 @@ pub(crate) struct CustomState {
     pub depart_to: i64,
     /// 指定接续车次号（空 = 不限）。
     pub train: String,
-    /// 允许同城异站换乘（中转站解析到多个车站时生效；就是表单里的「同城」勾选）。
+    /// 允许同城异站换乘（换乘站解析到多个车站时生效；就是表单里的「同城」勾选）。
     pub same_city: bool,
     /// 换乘最低时限（分钟）：同站 / 同城异站都生效；默认与路线视图一致。
     pub min_wait_min: i64,
-    /// 解析出来的中转站展示文案（如 `北京（9 站：…）`）。
+    /// 解析出来的换乘站展示文案（如 `北京（9 站：…）`）。
     pub resolved: Option<String>,
-    /// 中转站是否解析到多个车站（决定跨站开关是否生效）。
+    /// 换乘站是否解析到多个车站（决定跨站开关是否生效）。
     pub resolved_multi: bool,
     /// 表单 / 搜索提示（找不到车站、无匹配方案之外的原因）。
     pub message: Option<String>,
@@ -384,6 +388,7 @@ impl Default for CustomState {
     fn default() -> Self {
         Self {
             open: false,
+            sheet_open: false,
             form_open: true,
             station: String::new(),
             suggestions: Vec::new(),
@@ -398,6 +403,78 @@ impl Default for CustomState {
             resolved_multi: false,
             message: None,
         }
+    }
+}
+
+impl CustomState {
+    /// 有没有设过非默认条件（决定「清除条件」是否可用、结果是否区别于自动路线）。
+    pub(crate) fn has_conditions(&self) -> bool {
+        !crate::app::normalize_station(&self.station).is_empty()
+            || !self.train.trim().is_empty()
+            || !self.classes.is_empty()
+            || self.depart_from > 0
+            || self.depart_to < 24 * 60 - 1
+            || !self.same_city
+            || self.min_wait_min != DEFAULT_MIN_WAIT
+    }
+
+    /// 只恢复条件字段；`open` / `sheet_open` / 折叠态由调用方按页面语义决定。
+    pub(crate) fn reset_conditions(&mut self) {
+        let defaults = Self::default();
+        self.station = defaults.station;
+        self.suggestions = defaults.suggestions;
+        self.suggestions_for = defaults.suggestions_for;
+        self.classes = defaults.classes;
+        self.depart_from = defaults.depart_from;
+        self.depart_to = defaults.depart_to;
+        self.train = defaults.train;
+        self.same_city = defaults.same_city;
+        self.min_wait_min = defaults.min_wait_min;
+        self.resolved = defaults.resolved;
+        self.resolved_multi = defaults.resolved_multi;
+        self.message = defaults.message;
+    }
+
+    /// 触摸端入口上的一行条件摘要；没有定制条件时返回空串。
+    pub(crate) fn active_summary(&self) -> String {
+        let mut parts = Vec::new();
+        let station = crate::app::normalize_station(&self.station);
+        if !station.is_empty() {
+            parts.push(if self.resolved_multi && !self.same_city {
+                format!("{station} 同站")
+            } else {
+                station
+            });
+        }
+        if !self.classes.is_empty() {
+            parts.push(
+                self.classes
+                    .iter()
+                    .map(|class| class.label())
+                    .collect::<Vec<_>>()
+                    .join("/"),
+            );
+        }
+        let train = self.train.trim();
+        if !train.is_empty() {
+            parts.push(train.to_owned());
+        }
+        if self.depart_from > 0 || self.depart_to < 24 * 60 - 1 {
+            parts.push(format!(
+                "{:02}:{:02}–{:02}:{:02}",
+                self.depart_from / 60,
+                self.depart_from % 60,
+                self.depart_to / 60,
+                self.depart_to % 60
+            ));
+        }
+        if self.min_wait_min != DEFAULT_MIN_WAIT {
+            parts.push(format!("≥{}分", self.min_wait_min));
+        }
+        if !self.same_city {
+            parts.push("不同城".to_owned());
+        }
+        parts.join(" · ")
     }
 }
 
@@ -1396,7 +1473,7 @@ fn time_ui(ui: &mut Ui, after: &mut i64) {
     }
 }
 
-/// 列表顶上的条件：「出发晚于」时间窗口 + 换乘等待上限。
+/// 列表顶上的条件：「出发晚于」时间窗口 + 换乘等待上限 + 定制中转入口。
 ///
 /// `sort_here` 决定排序 chips 画在哪：桌面画在这些下面，触摸屏画在底栏
 /// （`LltApp::action_bar` 调 [`sort_ui`]），列表上方就只剩输入框与这两项条件。
@@ -1405,6 +1482,8 @@ fn time_ui(ui: &mut Ui, after: &mut i64) {
 /// `fold` 决定要不要折叠：触摸屏（竖屏结果列 / 横屏控件列）为真、桌面左栏为假。
 /// 手机上这两行各 45 点，铺开就是屏高的六分之一，卡片只剩一两张；折叠后是一行
 /// chip（[`summary_ui`]），点开才铺回两行，第二行末尾跟一颗「收起」。
+/// 定制中转的入口 [`custom_entry_buttons`] 在本函数每种布局里只画一次，
+/// 不再藏在各行控件里，免得同一入口在附近出现两三颗。
 pub(crate) fn controls_ui(ui: &mut Ui, state: &mut RouteState, sort_here: bool, fold: bool) {
     // 左栏收起后结果区足够宽：把「出发晚于」「换乘等待上限」「排序」并排成多栏，
     // 别再竖着叠三行占掉卡片高度（左栏内部宽度窄，不会走到这里）。
@@ -1412,14 +1491,18 @@ pub(crate) fn controls_ui(ui: &mut Ui, state: &mut RouteState, sort_here: bool, 
         let columns = if sort_here { 3 } else { 2 };
         ui.columns(columns, |columns| {
             window_ui(&mut columns[0], state, false);
-            wait_ui(&mut columns[1], state, false, false);
-            if sort_here {
-                sort_ui(&mut columns[2], state);
-                columns[2].add_space(theme::GAP_XS);
-                custom_mode_button(&mut columns[2], state);
+            wait_ui(&mut columns[1], state, false);
+            let tail = if sort_here {
+                &mut columns[2]
             } else {
-                custom_mode_button(&mut columns[1], state);
+                &mut columns[1]
+            };
+            if sort_here {
+                sort_ui(tail, state);
+                tail.add_space(theme::GAP_XS);
             }
+            // 竖排的 ui.columns 里直接放 Button 会拉成整栏宽，套一层 horizontal 保持按钮本色。
+            tail.horizontal(|ui| custom_entry_buttons(ui, state));
         });
         return;
     }
@@ -1430,13 +1513,30 @@ pub(crate) fn controls_ui(ui: &mut Ui, state: &mut RouteState, sort_here: bool, 
         summary_ui(ui, state);
     } else if indented {
         window_ui(ui, state, true);
-        wait_ui(ui, state, false, true);
+        wait_ui(ui, state, true);
         form_row_with_width(ui, "定制", theme::ROUTE_LABEL_WIDTH, |ui| {
-            custom_mode_button(ui, state);
+            custom_entry_buttons(ui, state);
+        });
+    } else if fold {
+        window_ui(ui, state, false);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(meta("换乘等待").weak());
+            wait_fields_ui(ui, state);
+            ui.add_space(theme::GAP_S);
+            if ui.add(egui::Button::new(meta("收起"))).clicked() {
+                state.params_open = false;
+            }
+            ui.add_space(theme::GAP_XS);
+            custom_entry_buttons(ui, state);
         });
     } else {
         window_ui(ui, state, false);
-        wait_ui(ui, state, fold, false);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(meta("换乘等待").weak());
+            wait_fields_ui(ui, state);
+            ui.add_space(theme::GAP_XS);
+            custom_entry_buttons(ui, state);
+        });
     }
     if sort_here {
         if indented {
@@ -1465,33 +1565,60 @@ fn summary_ui(ui: &mut Ui, state: &mut RouteState) {
                     state.params_open = true;
                 }
             }
-            custom_mode_button(ui, state);
+            custom_entry_buttons(ui, state);
         });
     });
 }
 
-/// 「定制中转 / 返回路线」开关：桌面侧栏、横屏控件列与触摸摘要行共用。
-pub(crate) fn custom_mode_button(ui: &mut Ui, state: &mut RouteState) {
+/// 定制中转的唯一入口：桌面是「定制中转 / 返回路线」开关（条件内嵌在结果上方），
+/// 触摸是「定制中转」或带条件摘要的「定制条件」弹窗入口（另跟「返回路线」退出）。
+///
+/// 触摸端只开弹窗、不直接切回自动路线：关弹窗后结果仍按定制条件显示，
+/// 想退回自动路线点旁边的「返回路线」（条件留着，下次还能再开）。
+pub(crate) fn custom_entry_buttons(ui: &mut Ui, state: &mut RouteState) {
+    let touch = theme::pointer() == theme::Pointer::Touch;
     let open = state.custom.open;
-    let label = if open { "返回路线" } else { "定制中转" };
-    let tip = if open {
-        "退出定制模式，回到自动中转路线"
+    let label = if !touch && open {
+        "返回路线".to_owned()
+    } else if touch && open {
+        let summary = state.custom.active_summary();
+        if summary.is_empty() {
+            "定制条件".to_owned()
+        } else {
+            format!("定制 · {summary}")
+        }
     } else {
-        "指定中转站、接续车次等级与发车时段"
+        "定制中转".to_owned()
+    };
+    let tip = if !touch && open {
+        "退出定制模式，回到自动中转路线"
+    } else if touch {
+        "在弹窗里设置换乘站、接续等级、发车时段与最低时限"
+    } else {
+        "指定换乘站、接续车次等级与发车时段"
     };
     if ui
         .add(
             egui::Button::new(meta(label))
-                .selected(open)
+                .selected(open && touch)
                 .frame_when_inactive(true),
         )
         .on_hover_text(tip)
         .clicked()
     {
-        state.custom.open = !open;
-        if state.custom.open {
-            state.custom.form_open = true;
+        if touch {
+            state.custom.open = true;
+            state.custom.sheet_open = true;
+        } else {
+            state.custom.open = !open;
+            if state.custom.open {
+                state.custom.form_open = true;
+            }
         }
+    }
+    if touch && open && ui.add(egui::Button::new(meta("返回路线"))).clicked() {
+        state.custom.open = false;
+        state.custom.sheet_open = false;
     }
 }
 
@@ -1523,21 +1650,21 @@ fn window_fields_ui(ui: &mut Ui, state: &mut RouteState) {
     }
 }
 
-/// 「换乘等待」那一行（上限值带「小时」后缀）；折叠着的时候末尾跟一颗「收起」（不多占一行）。
-fn wait_ui(ui: &mut Ui, state: &mut RouteState, fold: bool, indented: bool) {
+/// 「换乘等待」那一行（上限值带「小时」后缀）。
+fn wait_ui(ui: &mut Ui, state: &mut RouteState, indented: bool) {
     if indented {
         form_row_with_width(ui, "换乘等待", theme::ROUTE_LABEL_WIDTH, |ui| {
-            wait_fields_ui(ui, state, fold)
+            wait_fields_ui(ui, state)
         });
     } else {
         ui.horizontal_wrapped(|ui| {
             ui.label(meta("换乘等待").weak());
-            wait_fields_ui(ui, state, fold);
+            wait_fields_ui(ui, state);
         });
     }
 }
 
-fn wait_fields_ui(ui: &mut Ui, state: &mut RouteState, fold: bool) {
+fn wait_fields_ui(ui: &mut Ui, state: &mut RouteState) {
     let mut hours = state.max_wait_hours;
     if ui
         .add(
@@ -1552,14 +1679,6 @@ fn wait_fields_ui(ui: &mut Ui, state: &mut RouteState, fold: bool) {
         state.max_wait_hours = hours.clamp(1, 24);
         // 这是查询参数：调用方要重跑一次中转搜索，不能只当显示筛选。
         state.params_dirty = true;
-    }
-    if fold {
-        ui.add_space(theme::GAP_S);
-        if ui.add(egui::Button::new(meta("收起"))).clicked() {
-            state.params_open = false;
-        }
-        ui.add_space(theme::GAP_XS);
-        custom_mode_button(ui, state);
     }
 }
 
@@ -1606,11 +1725,13 @@ fn sort_ui_indented(ui: &mut Ui, state: &mut RouteState) {
 pub(crate) struct CustomChange {
     /// 条件有改动，需要重跑定制中转查询。
     pub changed: bool,
-    /// 中转站输入变了，需要刷新候选。
+    /// 换乘站输入变了，需要刷新候选。
     pub station_changed: bool,
+    /// 点了「清除条件」：恢复默认并退回自动路线。
+    pub cleared: bool,
 }
 
-/// 中转站候选：同城组名在前、车站名在后，按输入内容现查。
+/// 换乘站候选：同城组名在前、车站名在后，按输入内容现查。
 pub(crate) fn custom_suggestions(db: Option<&Db>, raw: &str) -> Vec<String> {
     let Some(db) = db else {
         return Vec::new();
@@ -1642,7 +1763,8 @@ const CUSTOM_FORM_TWO_COLS_MIN_WIDTH: f32 = 600.0;
 /// 接续发车这格剩余宽小于它时，小时 / 分钟格收到 [`theme::CLOCK_DRAG_WIDTH`]。
 const CUSTOM_CLOCK_COMPACT_WIDTH: f32 = 300.0;
 
-/// 定制中转的条件区：折叠时是一行摘要 chip，展开后是 5 行表单。
+/// 定制中转的条件区：桌面折叠时是一行摘要 chip，展开后是 5 行表单；
+/// 触摸弹窗里（`in_sheet`）不画自己的抬头与折叠按钮，直接铺表单。
 ///
 /// 不画「查询」按钮：条件改了就即时更新（与站站页输入即查同一手感），
 /// 搜索本身在 `lltdb` 里剪枝，改条件不用等很久。宽屏时按可用宽把字段排成
@@ -1653,46 +1775,56 @@ pub(crate) fn custom_form_ui(
     custom: &mut CustomState,
     db: Option<&Db>,
     max_wait_hours: i64,
+    in_sheet: bool,
 ) -> CustomChange {
     let mut change = CustomChange::default();
-    ui.horizontal(|ui| {
-        ui.label(bold("定制中转"));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let label = if custom.form_open {
-                "收起条件"
-            } else {
-                "展开条件"
-            };
-            if ui.add(egui::Button::new(meta(label))).clicked() {
-                custom.form_open = !custom.form_open;
-            }
-        });
-    });
-    if !custom.form_open {
-        ui.scope(|ui| {
-            ui.spacing_mut().interact_size.y = theme::chip_height();
-            ui.spacing_mut().button_padding = theme::chip_padding();
-            ui.spacing_mut().item_spacing.x = theme::GAP_XS;
-            ui.horizontal_wrapped(|ui| {
-                for chip in custom_summary_chips(custom) {
-                    if ui.add(egui::Button::new(meta(chip))).clicked() {
-                        custom.form_open = true;
-                    }
+    if !in_sheet {
+        ui.horizontal(|ui| {
+            // 标题与入口按钮区分开：按钮是「定制中转 / 返回路线」，这里是条件区。
+            ui.label(bold("定制条件"));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if custom.has_conditions() && ui.add(egui::Button::new(meta("清除条件"))).clicked()
+                {
+                    custom.reset_conditions();
+                    change.cleared = true;
+                    change.changed = true;
+                }
+                let label = if custom.form_open {
+                    "收起条件"
+                } else {
+                    "展开条件"
+                };
+                if ui.add(egui::Button::new(meta(label))).clicked() {
+                    custom.form_open = !custom.form_open;
                 }
             });
         });
-        return change;
+        if !custom.form_open {
+            ui.scope(|ui| {
+                ui.spacing_mut().interact_size.y = theme::chip_height();
+                ui.spacing_mut().button_padding = theme::chip_padding();
+                ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+                ui.horizontal_wrapped(|ui| {
+                    for chip in custom_summary_chips(custom) {
+                        if ui.add(egui::Button::new(meta(chip))).clicked() {
+                            custom.form_open = true;
+                        }
+                    }
+                });
+            });
+            return change;
+        }
     }
 
     ui.spacing_mut().item_spacing.y = theme::GAP_XS;
     let width = ui.available_width();
     if width >= CUSTOM_FORM_THREE_COLS_MIN_WIDTH {
-        // 宽屏：左列中转站（含同城勾选与解析结果下一行），中列接续等级 + 车次，
+        // 宽屏：左列换乘站（含同城勾选与解析结果下一行），中列接续等级 + 车次，
         // 右列发车窗 + 最低时限。
         ui.columns(3, |columns| {
             form_row_with_width(
                 &mut columns[0],
-                "中转站",
+                "换乘站",
                 theme::ROUTE_LABEL_WIDTH,
                 |ui| {
                     custom_station_fields_ui(ui, custom, db, &mut change, true);
@@ -1732,11 +1864,11 @@ pub(crate) fn custom_form_ui(
             );
         });
     } else if width >= CUSTOM_FORM_TWO_COLS_MIN_WIDTH {
-        // 中等宽：左列中转站 + 等级，右列发车窗 + 车次 + 最低时限。
+        // 中等宽：左列换乘站 + 等级，右列发车窗 + 车次 + 最低时限。
         ui.columns(2, |columns| {
             form_row_with_width(
                 &mut columns[0],
-                "中转站",
+                "换乘站",
                 theme::ROUTE_LABEL_WIDTH,
                 |ui| {
                     custom_station_fields_ui(ui, custom, db, &mut change, true);
@@ -1777,7 +1909,7 @@ pub(crate) fn custom_form_ui(
         });
     } else {
         // 窄屏 / 触摸竖屏：仍逐行，标签对齐。
-        form_row_with_width(ui, "中转站", theme::ROUTE_LABEL_WIDTH, |ui| {
+        form_row_with_width(ui, "换乘站", theme::ROUTE_LABEL_WIDTH, |ui| {
             custom_station_fields_ui(ui, custom, db, &mut change, false);
         });
         form_row_with_width(ui, "接续等级", theme::ROUTE_LABEL_WIDTH, |ui| {
@@ -1796,7 +1928,7 @@ pub(crate) fn custom_form_ui(
     change
 }
 
-/// 中转站输入 + 候选弹层；解析文案由外层按列宽度决定同行还是放下一行。
+/// 换乘站输入 + 候选弹层；解析文案由外层按列宽度决定同行还是放下一行。
 fn custom_station_input_ui(
     ui: &mut Ui,
     custom: &mut CustomState,
@@ -1817,12 +1949,12 @@ fn custom_station_input_ui(
         "custom-station",
         Some("custom_station_candidates"),
         &mut custom.station,
-        "可留空",
+        "换乘站可留空",
         140.0,
     );
     if ui
         .checkbox(&mut custom.same_city, meta("同城"))
-        .on_hover_text("允许同城异站换乘；中转站解析为多站城市时生效，取消后必须同站换乘")
+        .on_hover_text("允许同城异站换乘；换乘站解析为多站城市时生效，取消后必须同站换乘")
         .changed()
     {
         change.changed = true;
@@ -1903,8 +2035,18 @@ fn custom_class_fields_ui(ui: &mut Ui, custom: &mut CustomState, change: &mut Cu
                 change.changed = true;
             }
         }
-        if custom.classes.is_empty() {
-            ui.label(meta("不限").weak());
+        // 「不限」也做成可点 chip：选中过等级后点它清空，且那一行不会忽然少一项。
+        if ui
+            .selectable_label(
+                custom.classes.is_empty(),
+                RichText::new("不限").size(theme::FONT_META),
+            )
+            .on_hover_text("不限制接续车次等级")
+            .clicked()
+            && !custom.classes.is_empty()
+        {
+            custom.classes.clear();
+            change.changed = true;
         }
     });
 }
@@ -1918,7 +2060,7 @@ fn custom_depart_fields_ui(ui: &mut Ui, custom: &mut CustomState, change: &mut C
         }
         change.changed |= clock_drag_ui(ui, &mut custom.depart_from, compact);
         ui.label(meta("至").weak())
-            .on_hover_text("按中转站当地钟点；结束早于开始表示跨午夜");
+            .on_hover_text("按换乘站当地钟点；结束早于开始表示跨午夜");
         change.changed |= clock_drag_ui(ui, &mut custom.depart_to, compact);
         if custom.depart_from > custom.depart_to {
             ui.label(meta("跨午夜").weak());
@@ -1933,7 +2075,7 @@ fn custom_train_fields_ui(ui: &mut Ui, custom: &mut CustomState, change: &mut Cu
             "custom-train",
             None,
             &mut custom.train,
-            "可留空",
+            "车次可留空",
             120.0,
         );
         if response.changed() {
@@ -1975,13 +2117,13 @@ fn custom_summary_chips(custom: &CustomState) -> Vec<String> {
     let mut chips = Vec::new();
     let station = custom.station.trim();
     if station.is_empty() {
-        chips.push("中转：不限".to_owned());
+        chips.push("换乘：不限".to_owned());
     } else if custom.resolved_multi && custom.same_city {
-        chips.push(format!("中转 {station}（同城多站）"));
+        chips.push(format!("换乘 {station}（同城多站）"));
     } else if custom.resolved_multi {
-        chips.push(format!("中转 {station}（仅同站）"));
+        chips.push(format!("换乘 {station}（仅同站）"));
     } else {
-        chips.push(format!("中转 {station}"));
+        chips.push(format!("换乘 {station}"));
     }
     if !custom.classes.is_empty() {
         let labels = custom
@@ -2030,7 +2172,7 @@ fn clock_drag_ui(ui: &mut Ui, minutes: &mut i64, compact: bool) -> bool {
         ui.add(hour_value)
     };
     changed |= hour_response
-        .on_hover_text("接续发车的小时（按中转站当地钟点）")
+        .on_hover_text("接续发车的小时（按换乘站当地钟点）")
         .changed();
     ui.label(meta(":").weak());
     let minute_value = egui::DragValue::new(&mut minute)
@@ -4036,12 +4178,32 @@ mod tests {
     }
 
     #[test]
+    fn custom_state_defaults_and_summary() {
+        let mut custom = CustomState::default();
+        assert!(!custom.has_conditions(), "默认条件等价于自动路线");
+        assert!(custom.active_summary().is_empty(), "默认没有条件摘要");
+
+        custom.station = "北京南".to_owned();
+        custom.classes = vec![TrainClass::HighSpeed];
+        custom.min_wait_min = 30;
+        assert!(custom.has_conditions(), "设了条件后区别于自动路线");
+        assert_eq!(
+            custom.active_summary(),
+            "北京南 · 高速 · ≥30分",
+            "摘要列出生效的条件"
+        );
+        custom.reset_conditions();
+        assert!(!custom.has_conditions(), "清除条件后恢复默认");
+        assert!(custom.active_summary().is_empty());
+    }
+
+    #[test]
     fn custom_form_ui_toggles_classes_and_collapses() {
         let mut harness = ui_harness(
             egui::Vec2::new(520.0, 460.0),
             CustomState::default(),
             |ui, custom| {
-                let _ = custom_form_ui(ui, custom, None, 14);
+                let _ = custom_form_ui(ui, custom, None, 14, false);
             },
         );
         assert!(
@@ -4050,7 +4212,7 @@ mod tests {
         );
         assert!(
             harness.query_by_label("同城").is_some(),
-            "中转站旁有同城勾选"
+            "换乘站旁有同城勾选"
         );
         harness.get_by_label("同城").click();
         harness.run();
@@ -4065,29 +4227,37 @@ mod tests {
             vec![TrainClass::Regular],
             "点普速只保留普速等级"
         );
+        harness.get_by_label("不限").click();
+        harness.run();
+        assert!(harness.state().classes.is_empty(), "点不限清空等级限制");
 
+        harness.get_by_label("普速").click();
+        harness.run();
         harness.get_by_label("收起条件").click();
         harness.run();
         assert!(!harness.state().form_open, "点收起条件折叠表单");
         assert!(
-            harness.query_by_label("中转：不限").is_some(),
+            harness.query_by_label("换乘：不限").is_some(),
             "折叠后留一行条件摘要"
         );
         assert!(
             harness.query_by_label("普速").is_none(),
             "折叠后表单行不再占位"
         );
-        harness.get_by_label("中转：不限").click();
+        harness.get_by_label("换乘：不限").click();
         harness.run();
         assert!(harness.state().form_open, "点摘要重新展开表单");
+        harness.get_by_label("清除条件").click();
+        harness.run();
+        assert!(!harness.state().has_conditions(), "清除条件恢复默认");
     }
 
     #[test]
-    fn custom_mode_button_toggles_mode_and_expands_form() {
+    fn custom_entry_button_toggles_mode_and_expands_form() {
         let mut harness = ui_harness(
             egui::Vec2::new(420.0, 300.0),
             RouteState::default(),
-            custom_mode_button,
+            custom_entry_buttons,
         );
         harness.get_by_label("定制中转").click();
         harness.run();
@@ -4104,7 +4274,7 @@ mod tests {
             egui::Vec2::new(900.0, 420.0),
             CustomState::default(),
             |ui, custom| {
-                let _ = custom_form_ui(ui, custom, None, 14);
+                let _ = custom_form_ui(ui, custom, None, 14, false);
             },
         );
         let class = wide.get_by_label("接续等级").rect();
@@ -4123,7 +4293,7 @@ mod tests {
             egui::Vec2::new(420.0, 500.0),
             CustomState::default(),
             |ui, custom| {
-                let _ = custom_form_ui(ui, custom, None, 14);
+                let _ = custom_form_ui(ui, custom, None, 14, false);
             },
         );
         let class = narrow.get_by_label("接续等级").rect();

@@ -42,7 +42,8 @@
   结果与选中、筛选、排序、光标、列工作副本、详情与附加信息、在线会话、路线会话、弹窗/折叠态、
   错误/提示、`persisted` 快照。会话态不落盘；需跨启动的字段才在 `config::Settings`。
 - **`RouteState`（`route.rs`）**：路线自己的展开段与停站 / 本地票价缓存、`after` 出发窗口、`today`、`sort`、
-  `online_wanted`、`max_wait_hours` / `params_dirty`、`params_open`，以及定制中转的表单 / 模式状态 `custom`。
+  `online_wanted`、`max_wait_hours` / `params_dirty`、`params_open`，以及定制中转的表单 / 模式 / 触摸弹窗状态
+  `custom`（`open` / `sheet_open` / `form_open`）。
 - **`OnlineQueries`（`online.rs`）**：查询身份 `QueryId`、站对结果缓存、飞行中任务与 worker 通道、
   盘上旧价 `stale`、落盘 dirty/节流。
 - **`TrainLookup`（`train_online.rs`）**：车次在线查询请求/结果/防抖、格式校验与作废代次。
@@ -61,7 +62,7 @@
 | 改详情/停站表/经由表/经由页 | `gui/src/app/detail.rs`、`app/stops.rs`、`app/via.rs`（`detail_ui` 在 `app/mod.rs`） | `docs/gui-notes.md` 详情段；行高/换行/滚动约束 |
 | 改票价/余票单元格、列设置、通用单元格 | `gui/src/app/fare.rs`、`app/columns_picker.rs`、`app/cells.rs` | 列设置 `COLUMNS_SALTS` 与 `columns::ColumnGroup` 配套 |
 | 改路线视图树/卡片/筛选/参数/在线选组 | `gui/src/route.rs` | `RouteState`（`selected_primary`）、`OnlineView`、`primary_forest`、`online_keys`；`app/mod.rs::od_route_ui` 接线 |
-| 改定制中转条件/结果 | `gui/src/route.rs`（`CustomState` / `custom_form_ui` / `custom_leg_filter`）、`app/mod.rs`（`refresh_custom_transfers` / `od_route_ui`） | `lltdb::transfer::LegFilter` / `ClockWindow` / `min_wait`；解析与剪枝在查询层，不在绘制层 |
+| 改定制中转条件/结果 | `gui/src/route.rs`（`CustomState` / `controls_ui` / `custom_entry_buttons` / `custom_form_ui` / `custom_leg_filter`）、`app/mod.rs`（`refresh_custom_transfers` / `od_route_ui` / `custom_sheet_overlay`） | `lltdb::transfer::LegFilter` / `ClockWindow` / `min_wait`；解析与剪枝在查询层，不在绘制层；触摸弹窗与筛选弹层同结构，Esc / 返回先收弹窗 |
 | 改站站在线查询/余票/补录/缓存 | `gui/src/online.rs`、`lltnet` | 同城 `aliases`、`fares.rs` 落盘、`online.rs` 测试、`LLT_ONLINE_BASE` |
 | 改车次页在线查询/在线详情 | `gui/src/train_online.rs`、`app/mod.rs::open_online_train`、`app/detail.rs` | `detail_lookup` 独立于 `train_lookup`，核对（车次，日期） |
 | 改设置/持久化/配置字段 | `gui/src/config.rs`、`app/mod.rs` | `docs/gui-config.md`、旧键 alias、`persisted` 去抖、备份兼容 |

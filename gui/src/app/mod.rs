@@ -21,7 +21,7 @@ use lltdb::date::{date_window, date_ymd, from_ymd, weekday_cn, ymd};
 use lltdb::extras::{DiningCar, Duty, DutySegment, StationSelection, ViaPoint};
 use lltdb::fare::{Fare, FareQuery, yuan};
 use lltdb::filter::{TrainClass, TrainCodeFilter, TrainCodeRow, train_letter};
-use lltdb::transfer::{DEFAULT_MIN_WAIT, TransferPlan, TransferQuery};
+use lltdb::transfer::{TransferPlan, TransferQuery};
 use lltdb::{Db, OdResult, StationStop, Stop, TrainDetail, TrainRule, TrainSummary};
 use lltnet::{FareSlot, OnlineTicket, SeatClass, TicketAvailability, TrainTimetable};
 
@@ -608,7 +608,7 @@ pub struct LltApp {
     od_transfers: Vec<TransferPlan>,
     /// 中转方案是否已与当前查询同步：切到路线视图时才现查，表格视图不查。
     od_transfers_ready: bool,
-    /// 定制中转的方案（按侧栏里的中转站 / 接续条件现查，和自动中转分开存）。
+    /// 定制中转的方案（按侧栏里的换乘站 / 接续条件现查，和自动中转分开存）。
     custom_transfers: Vec<TransferPlan>,
     /// 定制中转方案是否与当前条件同步。
     custom_transfers_ready: bool,
@@ -1639,6 +1639,7 @@ impl LltApp {
         self.od_filter_code.clear();
         self.od_filter_open = false;
         self.filter_sheet_open = false;
+        self.close_custom_sheet();
         // 路线视图的「出发晚于」跟着查询重开：查今天就从现在（向上取整到步长）开始，
         // 查别的日期整天都算——列出来却已经开走的车比空列表更糟。
         self.route_state
@@ -1820,10 +1821,10 @@ impl LltApp {
         self.route_state.custom.suggestions_for = raw;
     }
 
-    /// 定制中转：按当前表单条件（中转站 + 同城勾选 + 第二程等级 / 车次 / 发车窗口 +
-    /// 最低时限）现查一次；中转站留空时不限制中转站，其余条件照常生效。
+    /// 定制中转：按当前表单条件（换乘站 + 同城勾选 + 第二程等级 / 车次 / 发车窗口 +
+    /// 最低时限）现查一次；换乘站留空时不限制换乘站，其余条件照常生效。
     ///
-    /// 中转站按「北京 = 同城多站，北京南 = 单站」解析；单站固定同站换乘，
+    /// 换乘站按「北京 = 同城多站，北京南 = 单站」解析；单站固定同站换乘，
     /// 多站才看表单里的「同城」勾选。`min_wait` 对同站与同城异站都生效；
     /// 过滤条件交给 `lltdb::transfer::LegFilter` 在搜索剪枝前生效，不在 GUI 事后筛。
     fn refresh_custom_transfers(&mut self) {
@@ -1831,7 +1832,7 @@ impl LltApp {
         self.custom_transfers.clear();
         self.route_state.custom.message = None;
         let station_query = normalize_station(&self.route_state.custom.station);
-        // `None` 表示中转站留空：不设 `mid_filter`，也不要求指定站。
+        // `None` 表示换乘站留空：不设 `mid_filter`，也不要求指定站。
         let resolved_station = if station_query.is_empty() {
             self.route_state.custom.resolved = None;
             self.route_state.custom.resolved_multi = false;
@@ -1844,7 +1845,7 @@ impl LltApp {
             let Some((indices, label, multi)) = resolved else {
                 self.route_state.custom.resolved = None;
                 self.route_state.custom.resolved_multi = false;
-                self.route_state.custom.message = Some(format!("未找到中转站：{station_query}"));
+                self.route_state.custom.message = Some(format!("未找到换乘站：{station_query}"));
                 return;
             };
             self.route_state.custom.resolved = Some(label);
@@ -1866,7 +1867,7 @@ impl LltApp {
             request.max_transfers = 1;
             request.min_transfers = 1;
             // 指定具体单站时只允许同站换乘，避免「指定北京南却从北京西上车」；
-            // 中转站留空时没有绑站，按顶部勾选决定要不要跨站（默认允许，同路线视图）。
+            // 换乘站留空时没有绑站，按顶部勾选决定要不要跨站（默认允许，同路线视图）。
             request.allow_cross_station = match resolved_station.as_ref() {
                 Some((_, multi)) => custom.same_city && *multi,
                 None => custom.same_city,
@@ -1891,14 +1892,7 @@ impl LltApp {
 
     /// 定制条件是否全部处于默认（等价于自动路线视图的筛选条件）。
     fn custom_is_default(&self) -> bool {
-        let custom = &self.route_state.custom;
-        normalize_station(&custom.station).is_empty()
-            && custom.train.trim().is_empty()
-            && custom.classes.is_empty()
-            && custom.depart_from == 0
-            && custom.depart_to == 24 * 60 - 1
-            && custom.same_city
-            && custom.min_wait_min == DEFAULT_MIN_WAIT
+        !self.route_state.custom.has_conditions()
     }
 
     /// 定制中转没有方案时的提示文案；条件均为默认时与路线视图的空状态一致。
@@ -1936,12 +1930,12 @@ impl LltApp {
             .resolved
             .as_deref()
             .unwrap_or(station_query.as_str());
-        format!("没有在 {station} 中转并符合接续条件的方案，放宽等待或接续条件再试。")
+        format!("没有在 {station} 换乘并符合接续条件的方案，放宽等待或接续条件再试。")
     }
 
     /// 定制模式的结果路线。
     ///
-    /// 条件全是默认（中转站 / 车次留空且没有额外限制）时，连同直达一起列，
+    /// 条件全是默认（换乘站 / 车次留空且没有额外限制）时，连同直达一起列，
     /// 与默认路线视图完全一致；一旦加了任何定制条件，直达不再符合「定制中转」，
     /// 只列定制查询得到的换乘方案。
     fn custom_routes(&self) -> Vec<route::Route> {
@@ -2200,6 +2194,7 @@ impl LltApp {
         }
         self.tab = tab;
         self.filter_sheet_open = false;
+        self.close_custom_sheet();
         self.table_cursor = TableCursor::at(self.row_count_of(tab));
         if focus_input {
             self.focus_request = Some(self.focus_field(tab));
@@ -2457,6 +2452,7 @@ impl LltApp {
             .clicked()
         {
             self.od_view = next;
+            self.close_custom_sheet();
         }
     }
 
@@ -4270,19 +4266,31 @@ impl LltApp {
                 }
                 ui.add_space(theme::GAP_XS);
             }
-            self.sync_custom_suggestions();
-            let max_wait_hours = self.route_state.max_wait_hours();
-            let change = route::custom_form_ui(
-                ui,
-                &mut self.route_state.custom,
-                self.db.as_ref(),
-                max_wait_hours,
-            );
-            if change.station_changed {
+            // 触摸端条件在弹窗里改，结果区不铺表单，把空间留给行程卡片。
+            if !self.bottom_bar() {
                 self.sync_custom_suggestions();
-            }
-            if change.changed {
-                self.custom_transfers_ready = false;
+                let max_wait_hours = self.route_state.max_wait_hours();
+                let change = route::custom_form_ui(
+                    ui,
+                    &mut self.route_state.custom,
+                    self.db.as_ref(),
+                    max_wait_hours,
+                    false,
+                );
+                if change.station_changed {
+                    self.sync_custom_suggestions();
+                }
+                if change.cleared {
+                    self.route_state.custom.open = false;
+                    self.route_state.custom.form_open = true;
+                }
+                if change.changed {
+                    self.custom_transfers_ready = false;
+                }
+                // 条件区与结果之间画一条分界线，别让表单行和行程卡片粘连。
+                ui.add_space(theme::GAP_S);
+                ui.separator();
+                ui.add_space(theme::GAP_S);
             }
             if !self.custom_transfers_ready {
                 self.refresh_custom_transfers();
@@ -5563,6 +5571,7 @@ impl eframe::App for LltApp {
         if insets == MarginF32::ZERO {
             self.body(ui);
             self.filter_sheet_overlay(ui.ctx());
+            self.custom_sheet_overlay(ui.ctx());
             return;
         }
         ui.painter().rect_filled(full, 0.0, ui.visuals().panel_fill);
@@ -5570,6 +5579,7 @@ impl eframe::App for LltApp {
         let safe = full - insets;
         ui.scope_builder(egui::UiBuilder::new().max_rect(safe), |ui| self.body(ui));
         self.filter_sheet_overlay(ui.ctx());
+        self.custom_sheet_overlay(ui.ctx());
     }
 
     /// 正常关窗时兜底一次（`persist` 的去抖窗口内可能还没写）。
@@ -6253,6 +6263,143 @@ impl LltApp {
         }
     }
 
+    /// 触摸端定制中转弹窗：从路线参数行的「定制中转」进入，条件集中在一处，
+    /// 行程卡片不再被 5 行表单挤掉。条件改了就即时更新（和桌面同一手感），
+    /// 点「完成」只收弹窗、保留定制条件，点「清除条件」恢复默认并退回自动路线。
+    fn custom_sheet_overlay(&mut self, ctx: &egui::Context) {
+        if !self.bottom_bar() || !self.route_state.custom.sheet_open {
+            return;
+        }
+        let screen = self.safe_screen(ctx);
+        let outer_margin = 12.0;
+        let inner_margin = 16.0;
+        let width = (screen.x - outer_margin * 2.0 - inner_margin * 2.0).clamp(240.0, 480.0);
+        // 五项条件一屏放得下就别把弹窗拉得太高，让后面的行程卡片还看得见；
+        // 横屏高度不够时 body 走滚动，底部按钮始终留在可见区。
+        let sheet_height = (screen.y * 0.46).clamp(280.0, 400.0);
+        let header_height = theme::control_height();
+        let footer_height = theme::bar_height();
+        let body_height = (sheet_height
+            - header_height
+            - footer_height
+            - theme::GAP_S * 2.0
+            - inner_margin * 2.0)
+            .max(140.0);
+        let actual_height =
+            body_height + header_height + footer_height + theme::GAP_S * 2.0 + inner_margin * 2.0;
+        let frame = egui::Frame::new()
+            .fill(ctx.style_of(ctx.theme()).visuals.panel_fill)
+            .stroke(
+                ctx.style_of(ctx.theme())
+                    .visuals
+                    .widgets
+                    .noninteractive
+                    .bg_stroke,
+            )
+            .corner_radius(egui::CornerRadius::same(14))
+            .inner_margin(inner_margin as i8);
+        let size_key = (width.round() as i32, actual_height.round() as i32);
+        let mut close = false;
+        let mut clear = false;
+        let _ = egui::Modal::new(egui::Id::unique(("llt-custom-sheet", size_key)))
+            .frame(frame)
+            .backdrop_color(egui::Color32::from_black_alpha(140))
+            .show(ctx, |ui| {
+                ui.set_width(width);
+                ui.set_min_height(actual_height - inner_margin * 2.0);
+                ui.horizontal(|ui| {
+                    ui.label(bold("定制中转").size(theme::FONT_SECTION));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(setting_label("关闭"))
+                                    .min_size(egui::vec2(0.0, theme::control_height())),
+                            )
+                            .clicked()
+                        {
+                            close = true;
+                        }
+                    });
+                });
+                ui.add_space(theme::GAP_XS);
+                ui.scope(|ui| {
+                    ui.spacing_mut().interact_size.y = theme::control_height();
+                    ui.spacing_mut().button_padding = theme::chip_padding();
+                    ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+                    ui.spacing_mut().item_spacing.y = theme::GAP_S;
+                    egui::ScrollArea::vertical()
+                        .id_salt("custom_sheet_scroll")
+                        .min_scrolled_height(body_height)
+                        .max_height(body_height)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            self.sync_custom_suggestions();
+                            let max_wait_hours = self.route_state.max_wait_hours();
+                            let change = route::custom_form_ui(
+                                ui,
+                                &mut self.route_state.custom,
+                                self.db.as_ref(),
+                                max_wait_hours,
+                                true,
+                            );
+                            if change.station_changed {
+                                self.sync_custom_suggestions();
+                            }
+                            if change.changed {
+                                self.custom_transfers_ready = false;
+                            }
+                        });
+                });
+                ui.add_space(theme::GAP_S);
+                ui.separator();
+                ui.add_space(theme::GAP_XS);
+                let height = theme::bar_height() - 8.0;
+                // 先量整行宽再平均分：在 horizontal 里读 ui.available_width() 会拿到整行宽，
+                // 第二颗按钮于是又被撑成整行，两颗按钮就上下叠了。
+                let total = ui.available_width();
+                let half = (total - theme::GAP_XS) * 0.5;
+                let has_conditions = self.route_state.custom.has_conditions();
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            has_conditions,
+                            egui::Button::new(setting_label("清除条件"))
+                                .min_size(egui::vec2(half, height)),
+                        )
+                        .clicked()
+                    {
+                        clear = true;
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(setting_label("完成"))
+                                .min_size(egui::vec2(half, height)),
+                        )
+                        .clicked()
+                    {
+                        close = true;
+                    }
+                });
+            });
+        if clear {
+            self.route_state.custom.reset_conditions();
+            self.route_state.custom.open = false;
+            self.custom_transfers_ready = false;
+            close = true;
+        }
+        if close {
+            self.close_custom_sheet();
+        }
+    }
+
+    /// 关掉触摸条件弹窗：条件全是默认时顺手退出定制模式，别留下「返回路线」空态。
+    fn close_custom_sheet(&mut self) {
+        self.route_state.custom.sheet_open = false;
+        if self.custom_is_default() {
+            self.route_state.custom.open = false;
+        }
+    }
+
     /// 站站的动作行：筛选 / 列设置 / 在线查询（开关 / 状态），开行计数贴右。
     ///
     /// 触摸屏底栏就两行（排序 chips + 这一行），所以在线查询的状态不单独占一行，
@@ -6434,7 +6581,9 @@ impl LltApp {
         if !ctx.input(|input| input.key_pressed(egui::Key::BrowserBack)) {
             return;
         }
-        if self.filter_sheet_open {
+        if self.route_state.custom.sheet_open {
+            self.close_custom_sheet();
+        } else if self.filter_sheet_open {
             self.filter_sheet_open = false;
         } else if close_columns_ui(ctx) {
             // 列清单：返回键先收它，再轮到详情/退出。
@@ -6479,7 +6628,9 @@ impl LltApp {
         }
         // 先看这一下 Esc 有没有「自己的东西」可关；没有就不消费，
         // 留给 egui 的日期选择 / 下拉（它们只在没被吃掉时才能收到 Esc）。
-        let target = if self.filter_sheet_open {
+        let target = if self.route_state.custom.sheet_open {
+            Some(EscapeTarget::CustomSheet)
+        } else if self.filter_sheet_open {
             Some(EscapeTarget::FilterSheet)
         } else if columns_ui_open(ctx) {
             Some(EscapeTarget::Columns)
@@ -6499,6 +6650,7 @@ impl LltApp {
             return;
         }
         match target {
+            EscapeTarget::CustomSheet => self.close_custom_sheet(),
             EscapeTarget::FilterSheet => self.filter_sheet_open = false,
             EscapeTarget::Columns => {
                 close_columns_ui(ctx);
@@ -7350,11 +7502,11 @@ fn duty_runs(db: &Db, duties: &[Duty], date: i64) -> HashMap<(i64, i64), DutyRun
 }
 
 /// 站名只做全角转半角并去掉首尾空白，中文本身不改动。
-fn normalize_station(input: &str) -> String {
+pub(crate) fn normalize_station(input: &str) -> String {
     normalize_width(input).trim().to_owned()
 }
 
-/// 解析定制中转的中转站：城市名取同城组全部车站，具体站名只取这一站。
+/// 解析定制中转的换乘站：城市名取同城组全部车站，具体站名只取这一站。
 ///
 /// 返回 `(station_index 列表, 展示文案, 是否多站)`。判据：`same_city_selection`
 /// 查到站名且标题不是输入本身（如输入「北京南」返回组标题「北京」）时按单站；

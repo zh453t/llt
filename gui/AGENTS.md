@@ -78,7 +78,10 @@
   排序/筛选在 `cards_ui` 现做（只列当日开行且出发不早于窗口的，直达不删，中转 `pareto_transfers`；
   中转查询打开同城异站换乘，不同首段各自保留）。
   触摸屏路线参数折叠在 `RouteState.params_open`（`summary_ui` 一行，点开 `window_ui` + `wait_ui`），
-  排序 chips 桌面在卡片上方、触摸在底栏；时间用小时/分钟 `DragValue`。中转查询按需在
+  排序 chips 桌面在卡片上方、触摸在底栏；时间用小时/分钟 `DragValue`。定制中转入口只在
+  `controls_ui` 每种布局里画一次（`custom_entry_buttons`），桌面条件内嵌在结果上方
+  （`custom_form_ui(..., false)`），触摸条件走 `custom_sheet_overlay` 居中弹窗、不占结果区；
+  Esc / 系统返回先收弹窗，关弹窗不等于退出定制模式（条件默认时自动退出）。中转查询按需在
   `refresh_od_transfers` 查一次；在线只查「看得见的卡」（`ONLINE_CARDS`/`ONLINE_CARDS_FARE`，
   集合不随滚动变，同一 `QueryId` 内 `adopt_keys` 增量）。路线视图的「经停站展开」点开时查一次并缓存。
   桌面竖屏左栏（`rail`）与横屏入口窄栏（`landscape_rail`）的显隐/折叠状态按 [`docs/gui-notes.md`](../docs/gui-notes.md) 的约定，别把同一入口画两处；排序 chips、在线开关、视图切换各有唯一位置。
