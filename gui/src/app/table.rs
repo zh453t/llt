@@ -428,6 +428,8 @@ pub(super) struct TableCursor {
     pub(super) armed: bool,
     /// 下一次渲染把光标行滚到可视区（排序后保持选中行可见）。
     pub(super) reveal: bool,
+    /// 排序 chip 改过排序，等结果表按新顺序重排后决定光标落点。
+    pub(super) reorder: bool,
 }
 
 impl TableCursor {
@@ -437,7 +439,25 @@ impl TableCursor {
             row: (count > 0).then_some(0),
             armed: false,
             reveal: false,
+            reorder: false,
         }
+    }
+
+    /// 排序变化后的光标收尾。
+    ///
+    /// 用户还没接管光标（默认停在新结果的第一行）时，换排序应该从新顺序的第一行看起——
+    /// 不能把「排序第一」当成用户选中的车次拖着滚到列表末尾。已经接管过光标（点过行 /
+    /// 方向键选过，详情也开着）则保留原来那一趟，滚到它在新区里的位置。
+    pub(super) fn settle_after_sort(&mut self, count: usize, previous: Option<usize>) {
+        self.reorder = false;
+        self.row = if count == 0 {
+            None
+        } else if self.armed {
+            Some(previous.unwrap_or(0).min(count - 1))
+        } else {
+            Some(0)
+        };
+        self.reveal = true;
     }
 }
 
@@ -842,6 +862,33 @@ pub(super) mod coast_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 排序切换后的光标：被动默认第一行回到新顺序的开头；用户已接管则保持原行。
+    #[test]
+    fn settle_after_sort_resets_passive_cursor_and_keeps_armed_selection() {
+        let mut passive = TableCursor::at(20);
+        passive.row = Some(0);
+        // 模拟第一行在倒序后跑到最后一行，用行身份定位回来的是最后一行。
+        passive.settle_after_sort(20, Some(19));
+        assert_eq!(passive.row, Some(0), "默认被动选择应回到新排序开头");
+        assert!(passive.reveal, "回到开头后应滚到可视区");
+        assert!(!passive.reorder, "收尾后不应留下待处理标记");
+
+        let mut armed = TableCursor::at(20);
+        armed.armed = true;
+        armed.row = Some(0);
+        armed.reorder = true;
+        armed.settle_after_sort(20, Some(19));
+        assert_eq!(armed.row, Some(19), "用户选过的车次应保持选中");
+        assert!(armed.reveal);
+        assert!(!armed.reorder);
+
+        // 原来那一趟被筛掉 / 没找到时退回开头，空表没有光标。
+        armed.settle_after_sort(20, None);
+        assert_eq!(armed.row, Some(0));
+        armed.settle_after_sort(0, Some(3));
+        assert_eq!(armed.row, None);
+    }
 
     #[test]
     fn keyboard_index_moves_and_clamps() {

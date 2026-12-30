@@ -60,7 +60,8 @@
 - **结果表键盘/光标统一走 `result_table` + `TableCursor`**（按行下标不按车次下标；方向键立即切详情、
   Home/End/PageUp/PageDown 滚动到可视）；单行搜索框里 ↑/↓ 在 `suggestion_keys` 里先于焦点导航处理，
   候选开着时 TextEdit `vertical_arrows = true`。排序键、缺价排最后、跨天按钟点用 `od_sort_key` /
-  `sort_*`；改排序后 `TableCursor.reveal` 定位。
+  `sort_*`；换排序时未接管光标（默认第一行）回到新排序第一行，已接管（点行 / 方向键）则
+  保留原车次并用 `TableCursor.reveal` 定位。
 - 行内嵌套 `ui.horizontal` 会把子 Ui 撑到 `interact_size.y`；矮行里排一行小字要用
   `allocate_ui_with_layout` 并按 `fonts.row_height` 取高。表格行点击用 `Sense::CLICK`，别让标签抢焦点。
 - 触摸屏：详情是**整页**（`detail_page_ui`），经由页同样是一整页（`via_touch_page_ui` 由 `body`
@@ -76,6 +77,7 @@
   中转 `Route::from_plan`）。路线卡片逐帧画，票价由 `ensure_od_fares` 预算、禁止画时查库；
   跨天标记 `(+N)` 基准是本卡首段发车日（`day_offset`），表格列同理用 `time_cell`；
   排序/筛选在 `cards_ui` 现做（只列当日开行且出发不早于窗口的，直达不删，中转 `pareto_transfers`；
+  换排序时未接管光标（默认第一项）回到新顺序第一项，已接管则保留原选择；
   中转查询打开同城异站换乘，不同首段各自保留）。
   路线结果的键盘操作与结果表共用 `table_keys`：桌面两栏树移动 `selected_primary`，单列卡片移动
   `RouteState.cursor.card`（桌面选中卡片画强调色描边并自动滚到可视区；触摸端只在 `RouteCursor.keyboard`

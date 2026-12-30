@@ -656,6 +656,10 @@ pub struct LltApp {
     /// 结果表的键盘光标：上下键 / Home / End / PageUp / PageDown / 点行都会动它，
     /// `Enter` 打开它指向的车次。和 `selected`（已打开详情的那一趟）分开。
     table_cursor: TableCursor,
+    /// 站站结果表当前光标指向的行身份：排序变化后按它找回用户选中的那一趟。
+    od_cursor_key: Option<OdRowKey>,
+    /// 车站结果表当前光标指向的行身份。
+    station_cursor_key: Option<StationRowKey>,
     /// 当前详情是不是 12306 的在线时刻表（本地库没这趟车时）。
     ///
     /// 在线详情走同一套 `detail_ui`（抬头 + 停站表 + 杂项），差别只在：停站表去掉
@@ -883,6 +887,8 @@ impl LltApp {
             od_message: None,
             selected: None,
             table_cursor: TableCursor::default(),
+            od_cursor_key: None,
+            station_cursor_key: None,
             detail_online: false,
             online_detail_cache: None,
             detail_pending: None,
@@ -3414,6 +3420,7 @@ impl LltApp {
                         counts_line(&mut columns[1], None, running, not_running);
                     }
                     if sort_changed {
+                        self.table_cursor.reorder = true;
                         self.table_cursor.reveal = true;
                     }
                 });
@@ -3473,13 +3480,15 @@ impl LltApp {
         let row_count = running.len() + not_running.len();
         sort_station(&mut running, self.station_sort);
         sort_station(&mut not_running, self.station_sort);
-        let cursor_row = {
+        let mut cursor_key = if self.table_cursor.reorder {
+            self.station_cursor_key.clone()
+        } else {
             let before: Vec<&StationStop> =
                 running.iter().chain(not_running.iter()).copied().collect();
             self.table_cursor
                 .row
-                .and_then(|row| before.get(row))
-                .map(|stop| (stop.train_index, stop.station.clone()))
+                .and_then(|row| before.get(row).copied())
+                .map(station_row_key)
         };
         // 和站站页一样：桌面端「排序 + 计数」并排一行，窄了计数自动换行；
         // 触摸屏两者都在底栏，这里不画。左栏收起后的两栏带已在上面画过排序与计数。
@@ -3498,16 +3507,17 @@ impl LltApp {
         if sort_changed {
             sort_station(&mut running, self.station_sort);
             sort_station(&mut not_running, self.station_sort);
+            self.table_cursor.reorder = true;
         }
         let rows: Vec<&StationStop> = running.iter().chain(not_running.iter()).copied().collect();
         let running_count = running.len();
-        if sort_changed {
-            self.table_cursor.reveal = true;
-        }
-        if let Some((train, station)) = cursor_row
-            && let Some(index) = rows
-                .iter()
-                .position(|stop| stop.train_index == train && stop.station == station)
+        if self.table_cursor.reorder {
+            let previous = cursor_key
+                .as_ref()
+                .and_then(|key| rows.iter().position(|stop| station_row_key(stop) == *key));
+            self.table_cursor.settle_after_sort(rows.len(), previous);
+        } else if let Some(key) = cursor_key.take()
+            && let Some(index) = rows.iter().position(|stop| station_row_key(stop) == key)
         {
             self.table_cursor.row = Some(index);
         }
@@ -3522,6 +3532,11 @@ impl LltApp {
             show_station,
             self.station_columns.as_deref(),
         );
+        self.station_cursor_key = self
+            .table_cursor
+            .row
+            .and_then(|row| rows.get(row))
+            .map(|stop| station_row_key(stop));
         if let Some(index) = clicked {
             self.select_train(index);
         }
@@ -4182,6 +4197,9 @@ impl LltApp {
                 }
             });
         });
+        if sort_changed {
+            self.table_cursor.reorder = true;
+        }
         if sort_changed || changed {
             self.table_cursor.reveal = true;
         }
@@ -4477,6 +4495,7 @@ impl LltApp {
     fn normalize_od_sort(&mut self) {
         if !self.online_enabled && self.od_sort.key == SortKey::Fare {
             self.od_sort = SortState::default();
+            self.table_cursor.reorder = true;
         }
     }
 
@@ -4658,20 +4677,18 @@ impl LltApp {
             &self.online,
             date,
         );
-        let cursor_row = {
+        // 排序可能来自本帧更早画的三栏带 / 触摸底栏：那时旧排序的行号已经对不上新列表，
+        // 只能拿上一帧记下的行身份；本帧才点排序 chip 时，上面这份排序还是旧顺序，
+        // 直接按当前光标行取身份即可。
+        let mut cursor_key = if self.table_cursor.reorder {
+            self.od_cursor_key.clone()
+        } else {
             let before: Vec<&OdResult> =
                 running.iter().chain(not_running.iter()).copied().collect();
             self.table_cursor
                 .row
-                .and_then(|row| before.get(row))
-                .map(|hit| {
-                    (
-                        hit.train_index,
-                        hit.from_station.clone(),
-                        hit.to_station.clone(),
-                        od_display_code(hit).to_owned(),
-                    )
-                })
+                .and_then(|row| before.get(row).copied())
+                .map(od_row_key)
         };
         // 桌面端的「排序 + 计数」并排一行：宽了就横向铺开，窄到放不下时计数自动
         // 换到下一行（跟以前一样两行）。触摸屏两者都在底栏，这里不画。
@@ -4728,18 +4745,20 @@ impl LltApp {
                 &self.online,
                 date,
             );
-            self.table_cursor.reveal = true;
+            self.table_cursor.reorder = true;
         }
         let rows: Vec<&OdResult> = running.iter().chain(not_running.iter()).copied().collect();
-        // 排序可能来自表格上方或底栏，任何时候都把光标挪到同一趟车上。
-        if let Some((train, from, to, code)) = cursor_row
-            && let Some(index) = rows.iter().position(|hit| {
-                hit.train_index == train
-                    && hit.from_station == from
-                    && hit.to_station == to
-                    && od_display_code(hit) == code
-            })
+        if self.table_cursor.reorder {
+            // 换排序：默认被动停在第一行时从新顺序开头看起；用户已经选过车次则
+            // 把原来那一趟找回来，不让选中行／详情跟列表错开。
+            let previous = cursor_key
+                .as_ref()
+                .and_then(|key| rows.iter().position(|hit| od_row_key(hit) == *key));
+            self.table_cursor.settle_after_sort(rows.len(), previous);
+        } else if let Some(key) = cursor_key.take()
+            && let Some(index) = rows.iter().position(|hit| od_row_key(hit) == key)
         {
+            // 非排序变化（筛选 / 在线行增减）仍把光标留在同一趟车上。
             self.table_cursor.row = Some(index);
         }
         // 在线行按最终排序取；本地车次与在线补录车次共用同一份查询结果。
@@ -4784,6 +4803,11 @@ impl LltApp {
             "od_results",
             self.od_columns.as_deref(),
         );
+        self.od_cursor_key = self
+            .table_cursor
+            .row
+            .and_then(|row| rows.get(row))
+            .map(|hit| od_row_key(hit));
         if let Some(pick) = od_pick(clicked, self.table_cursor.row, &rows) {
             match pick {
                 // 在线补录行只有站站结果，没有本地 `train_index`：用行自己的车次号
@@ -6089,6 +6113,7 @@ impl LltApp {
             _ => false,
         };
         if sort_changed {
+            self.table_cursor.reorder = true;
             self.table_cursor.reveal = true;
         }
         ui.horizontal(|ui| {
@@ -6749,6 +6774,7 @@ impl LltApp {
                 row: Some(0),
                 armed: true,
                 reveal: false,
+                reorder: false,
             };
             self.select_train(id);
         }

@@ -612,6 +612,19 @@ impl RouteState {
         std::mem::take(&mut self.params_dirty)
     }
 
+    /// 排序 chip 改过排序后的光标收尾。
+    ///
+    /// 用户还没接管光标（默认停在排序第一项）时，换排序回到新顺序的第一项，
+    /// 不把旧的「第一项」当成选中项拖着滚到列表末尾；已经接管（点过 / 方向键选过）
+    /// 则保留原来的选择并滚到它的新位置。
+    fn after_sort_change(&mut self) {
+        if !self.cursor.armed {
+            self.cursor.card = Some(0);
+            self.selected_primary = None;
+        }
+        self.cursor.reveal = true;
+    }
+
     pub(crate) fn reset_window(&mut self, date_is_today: bool, now_min: i64) {
         // 新查询从摘要态开始：结果区是这一页的主体，参数只在要调的时候铺开。
         self.params_open = false;
@@ -1852,7 +1865,7 @@ pub(crate) fn sort_ui(ui: &mut Ui, state: &mut RouteState) {
         ROUTE_SORT_OPTIONS,
         &[(SortKey::Fare, FARE_SORT_TIP)],
     ) {
-        state.cursor.reveal = true;
+        state.after_sort_change();
     }
 }
 
@@ -1865,7 +1878,7 @@ fn sort_ui_indented(ui: &mut Ui, state: &mut RouteState) {
         &[(SortKey::Fare, FARE_SORT_TIP)],
         Some(theme::ROUTE_LABEL_WIDTH),
     ) {
-        state.cursor.reveal = true;
+        state.after_sort_change();
     }
 }
 
@@ -3296,6 +3309,37 @@ mod tests {
 
         route.legs[1].fare = None;
         assert_eq!(route.fare_total_of(None), None, "缺一段就不给合计");
+    }
+
+    /// 排序切换后的路线光标：被动默认第一项回到新顺序开头；用户已接管则保留原选择。
+    #[test]
+    fn route_sort_change_resets_passive_selection_and_keeps_armed() {
+        let key = LegKey {
+            train_index: 1,
+            from_index: 10,
+            to_index: 20,
+        };
+        let mut state = RouteState {
+            selected_primary: Some(key.clone()),
+            cursor: RouteCursor {
+                card: Some(3),
+                ..RouteCursor::default()
+            },
+            ..RouteState::default()
+        };
+        state.after_sort_change();
+        assert_eq!(state.selected_primary, None, "被动默认选择回到新排序第一项");
+        assert_eq!(state.cursor.card, Some(0));
+        assert!(state.cursor.reveal);
+
+        state.selected_primary = Some(key.clone());
+        state.cursor.card = Some(3);
+        state.cursor.armed = true;
+        state.cursor.reveal = false;
+        state.after_sort_change();
+        assert_eq!(state.selected_primary, Some(key), "用户选过的路线应保留");
+        assert_eq!(state.cursor.card, Some(3));
+        assert!(state.cursor.reveal);
     }
 
     /// 换乘等待上限的默认值与换算：14 小时（不过夜），给 `TransferQuery::max_wait` 用。

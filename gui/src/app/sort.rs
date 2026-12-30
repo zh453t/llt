@@ -127,6 +127,27 @@ pub(crate) fn od_display_code(hit: &OdResult) -> &str {
     }
 }
 
+/// 站站结果行的稳定身份：同一趟车可能因同城 / 多站在结果里出现多次，车次 + 站对才唯一。
+pub(super) type OdRowKey = (i64, String, String, String);
+
+/// 取站站结果行的身份（排序换顺序后按它把用户选中的那一行找回来）。
+pub(super) fn od_row_key(hit: &OdResult) -> OdRowKey {
+    (
+        hit.train_index,
+        hit.from_station.clone(),
+        hit.to_station.clone(),
+        od_display_code(hit).to_owned(),
+    )
+}
+
+/// 车站结果行的稳定身份：同一趟车经停多站时按「车次 + 站名」区分。
+pub(super) type StationRowKey = (i64, String);
+
+/// 取车站结果行的身份。
+pub(super) fn station_row_key(stop: &StationStop) -> StationRowKey {
+    (stop.train_index, stop.station.clone())
+}
+
 /// 本地车次是否就是 12306 返回的这个车次号（兼容 `Z132/Z133` 这种方向写法与 `B` 后缀）。
 ///
 /// 本地数据会给部分车次加 `B` 后缀（`G532B`、`C5225/C5228B`），12306 用
@@ -340,6 +361,20 @@ pub(crate) fn sort_chips_labeled(
 mod tests {
     use super::super::test_support::*;
     use super::*;
+
+    /// 结果行身份：同一趟车在同城 / 多站结果里出现多次时，站对和显示车次都要算进去。
+    #[test]
+    fn row_keys_distinguish_duplicate_rows() {
+        let first = od_row("G1", "08:00", 480, "09:00", 540);
+        let mut second = first.clone();
+        second.from_station = "北京站".to_owned();
+        assert_ne!(od_row_key(&first), od_row_key(&second), "不同上车站应区分");
+
+        let stop = station_stop("G1", 480, 540);
+        let mut stop2 = stop.clone();
+        stop2.station = format!("{}东", stop.station);
+        assert_ne!(station_row_key(&stop), station_row_key(&stop2));
+    }
 
     /// 站站按出发时间排：跨天车只能比**钟点**，不能比「自始发日起的累计分钟」。
     ///
