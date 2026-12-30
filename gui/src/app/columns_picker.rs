@@ -213,7 +213,7 @@ pub(super) fn column_page<C: Copy + PartialEq + Send + Sync + 'static + ColumnGr
     // 让每份状态报回去的尺寸就是这一屏算出来的尺寸。
     let size_key = (page.x.round() as i32, page.y.round() as i32);
     let mut close = false;
-    let _ = egui::Modal::new(egui::Id::unique(("llt-columns-page", salt, size_key)))
+    let response = egui::Modal::new(egui::Id::unique(("llt-columns-page", salt, size_key)))
         .frame(frame)
         .backdrop_color(egui::Color32::from_black_alpha(140))
         .show(ctx, |ui| {
@@ -237,9 +237,9 @@ pub(super) fn column_page<C: Copy + PartialEq + Send + Sync + 'static + ColumnGr
                     column_list(ui, salt, picked, auto, all, spec, true)
                 });
         });
-    // 打开它的那一下点击会被背景层当成「点了外面」，所以只认「完成」；
-    // 返回键与 Esc 由 `handle_back` / `handle_escape` 收。
-    if close {
+    // 点「完成」、点遮罩或 Esc（顶部模态）都走同一条收起路径；
+    // 返回键由 `handle_back` 收。
+    if close || response.should_close() {
         ctx.data_mut(|data| data.insert_temp(columns_page_id(salt), false));
     }
 }

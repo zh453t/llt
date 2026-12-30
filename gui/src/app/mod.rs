@@ -6247,7 +6247,7 @@ impl LltApp {
         let size_key = (width.round() as i32, actual_height.round() as i32);
         let mut close = false;
         let mut clear = false;
-        let _ = egui::Modal::new(egui::Id::unique((
+        let response = egui::Modal::new(egui::Id::unique((
             "llt-filter-sheet",
             tab.label(),
             size_key,
@@ -6317,7 +6317,7 @@ impl LltApp {
         if clear {
             self.clear_filters(tab);
         }
-        if close {
+        if close || response.should_close() {
             self.filter_sheet_open = false;
         }
     }
@@ -6360,7 +6360,7 @@ impl LltApp {
         let size_key = (width.round() as i32, actual_height.round() as i32);
         let mut close = false;
         let mut clear = false;
-        let _ = egui::Modal::new(egui::Id::unique(("llt-custom-sheet", size_key)))
+        let response = egui::Modal::new(egui::Id::unique(("llt-custom-sheet", size_key)))
             .frame(frame)
             .backdrop_color(egui::Color32::from_black_alpha(140))
             .show(ctx, |ui| {
@@ -6446,7 +6446,7 @@ impl LltApp {
             self.custom_transfers_ready = false;
             close = true;
         }
-        if close {
+        if close || response.should_close() {
             self.close_custom_sheet();
         }
     }
