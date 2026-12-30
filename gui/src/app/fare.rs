@@ -411,7 +411,11 @@ pub(super) fn fare_sleeper_cell(
 /// 票价数字格：等宽、右对齐，窄列省略号收尾。
 pub(super) fn fare_text_cell(ui: &mut Ui, text: String, view: Option<FareView<'_>>) {
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        let response = ui.add(egui::Label::new(RichText::new(text).monospace()).truncate());
+        let response = ui.add(
+            egui::Label::new(RichText::new(text).monospace())
+                .truncate()
+                .show_tooltip_when_elided(view.is_none()),
+        );
         if let Some(view) = view {
             response.on_hover_text(view.tip());
         }
@@ -748,8 +752,12 @@ pub(super) fn od_cell(
         Col::Arrive => time_cell(ui, &hit.arrive, hit.arrive_day_diff()),
         Col::Duration => {
             let text = fmt_duration(hit.duration_min());
-            ui.add(egui::Label::new(text.as_str()).truncate())
-                .on_hover_text(text);
+            ui.add(
+                egui::Label::new(text.as_str())
+                    .truncate()
+                    .show_tooltip_when_elided(false),
+            )
+            .on_hover_text(text);
         }
         Col::Fare => fare_cell(ui, online, fare_view, offer),
         Col::FareHard => fare_value_cell(
@@ -783,12 +791,16 @@ pub(super) fn od_cell(
         }
         Col::Segment => {
             let text = format!("{} → {}", hit.from_station, hit.to_station);
-            ui.add(egui::Label::new(text.as_str()).truncate())
-                .on_hover_text(format!(
-                    "{text}
+            ui.add(
+                egui::Label::new(text.as_str())
+                    .truncate()
+                    .show_tooltip_when_elided(false),
+            )
+            .on_hover_text(format!(
+                "{text}
 全程：{} → {}",
-                    hit.first, hit.last
-                ));
+                hit.first, hit.last
+            ));
         }
         Col::Date => {
             ui.label(meta(date_window(hit.date_from, hit.date_to)));

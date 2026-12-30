@@ -565,24 +565,13 @@ pub fn install(ctx: &egui::Context, pointer: Pointer) {
     // 它会盖在表格行上面，把「点行打开详情」的手势吃掉——手指点在车次号、站名、
     // 始发终到这些字上就没反应，只能点到字缝里。关掉它，整行都能点。
     let touch = pointer == Pointer::Touch;
-    ctx.style_mut_of(Theme::Light, |style| {
+    ctx.set_visuals_of(Theme::Light, light_visuals());
+    ctx.set_visuals_of(Theme::Dark, dark_visuals());
+    ctx.all_styles_mut(|style| {
         style.interaction.selectable_labels = !touch;
-    });
-    ctx.style_mut_of(Theme::Dark, |style| {
-        style.interaction.selectable_labels = !touch;
-    });
-    ctx.style_mut_of(Theme::Light, |style| {
         apply_text_styles(style);
         apply_spacing(style);
         apply_transitions(style);
-        style.visuals = light_visuals();
-        apply_table_style(style);
-    });
-    ctx.style_mut_of(Theme::Dark, |style| {
-        apply_text_styles(style);
-        apply_spacing(style);
-        apply_transitions(style);
-        style.visuals = dark_visuals();
         apply_table_style(style);
     });
 }
@@ -694,39 +683,25 @@ fn base_widgets(p: WidgetPalette) -> egui::style::Widgets {
         line,
         line_strong,
     } = p;
-    let mut widgets = egui::style::Widgets::light();
-    widgets.noninteractive.bg_fill = bg;
-    widgets.noninteractive.weak_bg_fill = bg;
-    widgets.noninteractive.bg_stroke = Stroke::new(1.0, line);
-    widgets.noninteractive.fg_stroke = Stroke::new(1.0, text);
-
-    widgets.inactive.bg_fill = bg;
-    widgets.inactive.weak_bg_fill = control;
-    widgets.inactive.bg_stroke = Stroke::new(1.0, line);
-    widgets.inactive.fg_stroke = Stroke::new(1.0, text);
-
-    widgets.hovered.bg_fill = control_hover;
-    widgets.hovered.weak_bg_fill = control_hover;
-    widgets.hovered.bg_stroke = Stroke::new(1.0, line_strong);
-    widgets.hovered.fg_stroke = Stroke::new(1.0, text);
-
-    widgets.active.bg_fill = control_active;
-    widgets.active.weak_bg_fill = control_active;
-    widgets.active.bg_stroke = Stroke::new(1.0, line_strong);
-    widgets.active.fg_stroke = Stroke::new(1.0, text);
-
-    for visuals in [
-        &mut widgets.noninteractive,
-        &mut widgets.inactive,
-        &mut widgets.hovered,
-        &mut widgets.active,
-        &mut widgets.open,
-    ] {
-        visuals.corner_radius = CornerRadius::same(6);
-        visuals.expansion = 0.0;
+    let visual = |bg_fill, weak_bg_fill, line_color| egui::style::WidgetVisuals {
+        bg_fill,
+        weak_bg_fill,
+        bg_stroke: Stroke::new(1.0, line_color),
+        corner_radius: CornerRadius::same(6),
+        fg_stroke: Stroke::new(1.0, text),
+        expansion: 0.0,
+    };
+    let noninteractive = visual(bg, bg, line);
+    let inactive = visual(bg, control, line);
+    let hovered = visual(control_hover, control_hover, line_strong);
+    let active = visual(control_active, control_active, line_strong);
+    egui::style::Widgets {
+        noninteractive,
+        inactive,
+        hovered,
+        active,
+        open: active,
     }
-    widgets.open = widgets.active;
-    widgets
 }
 
 fn light_visuals() -> egui::Visuals {

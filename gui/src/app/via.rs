@@ -97,17 +97,20 @@ pub(super) fn via_table_ui(
                         } else {
                             text
                         };
-                        ui.add(egui::Label::new(text).truncate()).on_hover_text(
-                            if point.is_station {
-                                if is_stop {
-                                    "本站停靠"
-                                } else {
-                                    "通过（不停站）"
-                                }
+                        ui.add(
+                            egui::Label::new(text)
+                                .truncate()
+                                .show_tooltip_when_elided(false),
+                        )
+                        .on_hover_text(if point.is_station {
+                            if is_stop {
+                                "本站停靠"
                             } else {
-                                "非办客站点（线路所 / 信号所 / 未收录等）"
-                            },
-                        );
+                                "通过（不停站）"
+                            }
+                        } else {
+                            "非办客站点（线路所 / 信号所 / 未收录等）"
+                        });
                     })
                 });
                 row.col(|ui| {
@@ -143,7 +146,12 @@ pub(super) fn via_table_ui(
                             } else {
                                 RichText::new(&point.line)
                             };
-                            ui.add(egui::Label::new(text).truncate()).on_hover_text(tip);
+                            ui.add(
+                                egui::Label::new(text)
+                                    .truncate()
+                                    .show_tooltip_when_elided(false),
+                            )
+                            .on_hover_text(tip);
                         }
                     })
                 });
@@ -364,73 +372,70 @@ pub(super) fn via_page_content_ui(
     // 那一行也按「一行小字」取高，不再按控件高兜底。
     let route = format!("{} → {}", detail.summary.first, detail.summary.last);
     let legend_width = via_legend_width(ui);
-    // 「只看车站」固定在右端：先把它的宽度留出来，左边标题区才不会
-    // 被截断的站名盖住（`with_layout(right_to_left)` 是叠加，不会挤）。
+    // 「只看车站」固定在右端：先按它的预留宽度判断图例能否并进抬头这一行。
     let reserve = 104.0;
     let available = ui.available_width();
     let inline_legend =
         via_head_width(ui, detail, compact, touch) + theme::GAP_S + legend_width + reserve
             <= available;
-    let title_width = (available
-        - reserve
-        - if inline_legend {
-            legend_width + theme::GAP_S
-        } else {
-            0.0
-        })
-    .max(120.0);
-    ui.horizontal(|ui| {
+    ui.scope(|ui| {
         ui.spacing_mut().interact_size.y = theme::header_height();
-        ui.allocate_ui_with_layout(
-            egui::vec2(title_width, theme::header_height()),
-            Layout::left_to_right(Align::Center),
-            |ui| {
-                // 间距全由下面的 `add_space` 给：左块和右边的图例 / 勾选框
-                // 都要按 `via_head_width` 算出来的宽度摆，自动的
-                // `item_spacing` 会让量出来的宽度对不上。
-                ui.spacing_mut().item_spacing.x = 0.0;
-                if ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new(if compact { "返回" } else { "关闭" })
-                                .size(theme::FONT_BODY),
+        egui::Sides::new()
+            .height(theme::header_height())
+            .spacing(0.0)
+            .shrink_left()
+            .truncate()
+            .show(
+                ui,
+                |ui| {
+                    // 间距全由下面的 `add_space` 给：标题块仍按 `via_head_width` 的口径量。
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(if compact { "返回" } else { "关闭" })
+                                    .size(theme::FONT_BODY),
+                            )
+                            .min_size(egui::vec2(56.0, theme::header_height())),
                         )
-                        .min_size(egui::vec2(56.0, theme::header_height())),
-                    )
-                    .clicked()
-                {
-                    close = true;
-                }
-                ui.add_space(theme::GAP_S);
-                // Android：抬头只留粗体车次（路由在表格里已经写全，不必重复）；
-                // 桌面保持「经由 + 车次 + 路由」的完整抬头。
-                if touch {
-                    ui.label(bold(&detail.summary.code).size(theme::FONT_SECTION));
-                } else {
-                    ui.label(bold("经由").size(theme::FONT_SECTION));
+                        .clicked()
+                    {
+                        close = true;
+                    }
                     ui.add_space(theme::GAP_S);
-                    ui.label(bold(&detail.summary.code).size(theme::FONT_BODY));
-                    ui.add_space(theme::GAP_XS);
-                    ui.add(egui::Label::new(meta(&route)).truncate())
+                    // Android：抬头只留粗体车次（路由在表格里已经写全，不必重复）；
+                    // 桌面保持「经由 + 车次 + 路由」的完整抬头。
+                    if touch {
+                        ui.label(bold(&detail.summary.code).size(theme::FONT_SECTION));
+                    } else {
+                        ui.label(bold("经由").size(theme::FONT_SECTION));
+                        ui.add_space(theme::GAP_S);
+                        ui.label(bold(&detail.summary.code).size(theme::FONT_BODY));
+                        ui.add_space(theme::GAP_XS);
+                        ui.add(
+                            egui::Label::new(meta(&route))
+                                .truncate()
+                                .show_tooltip_when_elided(false),
+                        )
                         .on_hover_text(&route);
-                }
-            },
-        );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.spacing_mut().interact_size.y = theme::chip_height();
-            ui.checkbox(stations_only, meta("只看车站"));
-            if inline_legend {
-                ui.add_space(theme::GAP_S);
-                ui.allocate_ui_with_layout(
-                    egui::vec2(legend_width, theme::chip_height()),
-                    Layout::left_to_right(Align::Center),
-                    |ui| {
-                        ui.spacing_mut().item_spacing.x = theme::GAP_XS;
-                        via_legend_ui(ui);
-                    },
-                );
-            }
-        });
+                    }
+                },
+                |ui| {
+                    ui.spacing_mut().interact_size.y = theme::chip_height();
+                    ui.checkbox(stations_only, meta("只看车站"));
+                    if inline_legend {
+                        ui.add_space(theme::GAP_S);
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(legend_width, theme::chip_height()),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+                                via_legend_ui(ui);
+                            },
+                        );
+                    }
+                },
+            );
     });
     // 只留图例：第二行原来还写「61点 · 1463km · 车站 38」，可这三个数
     // 表里数得出来，抬头上也已经只有车次，留着只是把表格往下压一行。
@@ -512,10 +517,7 @@ pub(super) fn via_page_ui(
             ui.set_min_size(inner);
             close = via_page_content_ui(ui, detail, &extras.via, stations_only, compact, touch);
         });
-    if close
-        || response.backdrop_response.clicked()
-        || ctx.input(|i| i.key_pressed(egui::Key::Escape))
-    {
+    if close || response.should_close() {
         *open = false;
     }
 }

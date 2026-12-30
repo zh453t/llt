@@ -6,9 +6,9 @@
 //! 系统浅色时界面照样是深色（真机实测）。
 //!
 //! 分工：Java 侧在 `onConfigurationChanged` 里把新的 `uiMode` 判成深浅色，调
-//! `nativeThemeChanged(boolean)`；这里把它存进一个原子量并催一帧，界面随后
-//! （`LltApp::sync_system_theme`）读到的就是新值。启动时先自己读一次，所以第一帧
-//! 就是对的，不会先闪一帧深色。
+//! `nativeThemeChanged(boolean)`；这里把它存进一个原子量并催一帧，界面随后在
+//! `raw_input_hook` 里读到的就是新值，并补进 `RawInput::system_theme`。启动时先自己
+//! 读一次，所以第一帧就是对的，不会先闪一帧深色。
 //!
 //! 值缓存在原子量里：界面每帧问一次也只是查个 `AtomicU8`，不过 JNI。
 

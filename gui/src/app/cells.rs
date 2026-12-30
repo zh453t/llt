@@ -27,7 +27,9 @@ pub(crate) fn link_cell(ui: &mut Ui, text: RichText, tip: impl Into<egui::Widget
     let label = ui.add(
         egui::Label::new(text.color(color))
             .truncate()
-            .selectable(false),
+            .selectable(false)
+            // 悬停全文由下面的命中区统一给，别让 Label 再叠一层自动提示。
+            .show_tooltip_when_elided(false),
     );
     // 只有字形本身是入口；命中区向外放宽一点（鼠标 2/4，触摸 6/8），
     // 免得「缩小热区」变成「点不中」。放宽量仍小于行高的一半，不会串到相邻行。
@@ -82,7 +84,11 @@ pub(super) fn cell_pad_band(ui: &mut Ui, band: Option<f32>, add: impl FnOnce(&mu
 /// 右对齐的一格，带悬停；票价 / 余票数字与「有 / 无」都走这里。
 pub(super) fn right_value_cell(ui: &mut Ui, text: impl Into<String>, tip: Option<String>) {
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        let response = ui.add(egui::Label::new(text.into()).truncate());
+        let response = ui.add(
+            egui::Label::new(text.into())
+                .truncate()
+                .show_tooltip_when_elided(tip.is_none()),
+        );
         if let Some(tip) = tip {
             response.on_hover_text(tip);
         }
@@ -91,8 +97,12 @@ pub(super) fn right_value_cell(ui: &mut Ui, text: impl Into<String>, tip: Option
 
 /// 站名一格：窄列用省略号收尾，悬停看全名。
 pub(super) fn station_name_cell(ui: &mut Ui, name: &str) {
-    ui.add(egui::Label::new(name).truncate())
-        .on_hover_text(name);
+    ui.add(
+        egui::Label::new(name)
+            .truncate()
+            .show_tooltip_when_elided(false),
+    )
+    .on_hover_text(name);
 }
 
 /// 列表表头下方的细线：给表头一个明确的下边界，避免表头“浮”在数据行上。
@@ -110,7 +120,11 @@ pub(super) fn right_label(ui: &mut Ui, text: impl Into<egui::WidgetText>) {
 }
 
 pub(super) fn train_code_cell(ui: &mut Ui, code: &str, extra: Option<&str>) {
-    let response = ui.add(egui::Label::new(bold(code).size(theme::FONT_BODY)).truncate());
+    let response = ui.add(
+        egui::Label::new(bold(code).size(theme::FONT_BODY))
+            .truncate()
+            .show_tooltip_when_elided(false),
+    );
     match extra {
         Some(extra) => response.on_hover_text(format!("{code} · {extra}")),
         None => response.on_hover_text(code),
@@ -120,8 +134,12 @@ pub(super) fn train_code_cell(ui: &mut Ui, code: &str, extra: Option<&str>) {
 /// 始发 / 终到合并显示；窄列用省略号，悬停看全文。
 pub(super) fn route_cell(ui: &mut Ui, first: &str, last: &str) {
     let text = format!("{first} → {last}");
-    ui.add(egui::Label::new(text.as_str()).truncate())
-        .on_hover_text(&text);
+    ui.add(
+        egui::Label::new(text.as_str())
+            .truncate()
+            .show_tooltip_when_elided(false),
+    )
+    .on_hover_text(&text);
 }
 
 /// 在合并后的列表上方显示两组数量；列表本身按“开行在前、不开行在后”排序。

@@ -72,8 +72,10 @@ cli/             参数解析 + 文本渲染（llt）
 Android 的窗口是 edge-to-edge 的，内容会画到状态栏、导航栏、刘海底下。egui/eframe 只在
 iOS 上填 `safe_area_insets`，Android 这边自己问 Java 侧
 （`getRootWindowInsets()` + `WindowInsets.Type.ime()`），把上下左右与键盘高度以**物理像素**
-交给 `Platform::insets`，界面缩进根 `Ui` 并换算成逻辑点。最多每 150 ms 问一次：
-键盘、导航栏、旋转屏幕都不是应用能直接收到的事件，而帧本来就跟着事件走。
+交给 `Platform::insets`。界面在 `eframe::App::raw_input_hook` 里把它换算成逻辑点写进
+`RawInput::safe_area_insets`，于是 `content_rect()`、`Modal`、`Popup` 都会自动避开；
+主体仍把根 `Ui` 缩进安全区。最多每 150 ms 问一次：键盘、导航栏、旋转屏幕都不是应用能
+直接收到的事件，而帧本来就跟着事件走。
 
 **键盘不参与布局**：`MainActivity.onCreate` 里把窗口设成
 `SOFT_INPUT_ADJUST_NOTHING`，底部缩进只取 `WindowInsets.Type.systemBars()`（导航栏），
@@ -111,20 +113,20 @@ APPEARANCE_LIGHT_NAVIGATION_BARS)`，更老的系统退回 decorView 的
 `SYSTEM_UI_FLAG_LIGHT_STATUS_BAR` / `..._LIGHT_NAVIGATION_BAR`（minSdk 26，都有）。
 `onResume` 会按记住的值重贴一遍：息屏、切任务、系统界面重启之后系统不保证保留外观标志。
 
-也没有用 `egui::SafeAreaInsets`：它是 `RawInput.safe_area_insets` 的类型，语义是「被系统
-UI 遮住的屏幕区域」，只包含状态栏/导航栏/刘海；我们这里还要把软键盘高度算进去，
-而且并不回填 `RawInput`，套一层只会让语义变模糊。
+安全区直接用 `egui::SafeAreaInsets` 写进 `RawInput.safe_area_insets`（`raw_input_hook`
+里每帧注入），语义就是「被系统 UI 遮住的屏幕区域」；和现有逻辑一致，只是改成 egui 官方入口，
+`content_rect()` 与内部弹层都能直接消费。
 
 **「跟随系统」的深浅色要自己读**：egui 的深浅色由 `RawInput::system_theme` 决定，而这个值
 由 `egui-winit` 从 winit 的 `Window::theme()` 取——**winit 的 Android 后端恒返回 `None`**
-（0.30 里还是空实现）。于是「跟随系统」退到 egui 的 `fallback_theme`（默认深色）：系统
-明明是浅色，界面还是深色（真机实测）。所以 `android/src/theme.rs` 自己读
+（0.30 里还是空实现）。于是「跟随系统」退到 egui 的兜底主题（默认深色）：系统明明是浅色，
+界面还是深色（真机实测）。所以 `android/src/theme.rs` 自己读
 `resources.getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK`，通过
-`Platform::system_theme`（`SystemTheme`）交给界面，界面写进 `fallback_theme`
-（`sync_system_theme`）。系统切深浅色时 `MainActivity.onConfigurationChanged` 调
+`Platform::system_theme`（`SystemTheme`）交给界面，界面在 `raw_input_hook` 里补进
+`RawInput::system_theme`。系统切深浅色时 `MainActivity.onConfigurationChanged` 调
 `nativeThemeChanged(boolean)`：值存进原子量（界面每帧只查一个原子量，不过 JNI）并催一帧；
 启动时先读一次，所以第一帧就是对的，不会先闪一帧深色。选了「浅色 / 深色」时 egui 不看
-`fallback_theme`，平台报的值不会插一脚。
+系统主题，平台报的值不会插一脚。
 
 ### 2.4 中文字体
 

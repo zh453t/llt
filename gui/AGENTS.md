@@ -51,7 +51,8 @@
   `advance_ratios_match_docs`。拖动列宽的下限统一用 `columns::MIN_COLUMN_WIDTH`，不要在
   `Spec` 或列定义里加回逐列的最小宽度。
 - **结果表骨架只有一份**：车次/车站/站站结果都走 `result_table`（`ResultRows` + `table_specs`），
-  不要另抄 `scrollable_table`；表格下面还要叠控件时用 `fixed_height`；详情停站表走
+  不要另抄 `scrollable_table`；表格下面还要叠控件时用 `scrollable_table_with_max_height`
+  封顶滚动区高度；详情停站表走
   `stops_table_ui`，经由表走 `via_table_ui`；`TableBuilder::new` 只允许在 `gui/src/app/` 的骨架文件里
   （`table.rs` / `stops.rs` / `via.rs`）。
 - **列清单只列这张表画得出的列**（`all` / `picked`），在线没有的列隐藏但写回时保留；

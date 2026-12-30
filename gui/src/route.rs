@@ -1349,20 +1349,13 @@ fn primary_list_ui(
     state: &mut RouteState,
 ) {
     for (index, primary) in forest.iter().enumerate() {
-        let top = ui.cursor().top();
-        let left = ui.cursor().left();
-        let width = ui.available_width();
-        if primary_row_ui(ui, primary, index == selected) {
-            state.selected_primary = Some(primary.key.clone());
-            state.cursor.armed = true;
-        }
-        if scroll_to == Some(index) {
-            let rect = egui::Rect::from_min_size(
-                egui::pos2(left, top),
-                egui::vec2(width, theme::route_tree_row_height()),
-            );
-            if !ui.clip_rect().contains_rect(rect) {
-                ui.scroll_to_rect(rect, Some(egui::Align::Center));
+        if let Some(response) = primary_row_ui(ui, primary, index == selected) {
+            if response.clicked() {
+                state.selected_primary = Some(primary.key.clone());
+                state.cursor.armed = true;
+            }
+            if scroll_to == Some(index) && !ui.clip_rect().contains_rect(response.rect) {
+                response.scroll_to_me(Some(egui::Align::Center));
             }
         }
         ui.add_space(theme::GAP_XS);
@@ -1370,22 +1363,15 @@ fn primary_list_ui(
 }
 
 /// 左栏一行一级节点：两行摘要（时刻 + 车次 + 数量 / 站名 + 首程或全程历时）。
-fn primary_row_ui(ui: &mut Ui, primary: &Primary<'_>, selected: bool) -> bool {
-    let Some(first) = primary.first_leg() else {
-        return false;
-    };
-    let Some(route) = primary.routes.first() else {
-        return false;
-    };
+fn primary_row_ui(ui: &mut Ui, primary: &Primary<'_>, selected: bool) -> Option<egui::Response> {
+    let first = primary.first_leg()?;
+    let route = primary.routes.first()?;
     let base = first.depart_min;
-    let (rect, _) = ui.allocate_exact_size(
+    let (rect, allocated) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), theme::route_tree_row_height()),
         egui::Sense::hover(),
     );
-    let hovered = ui
-        .ctx()
-        .pointer_hover_pos()
-        .is_some_and(|pos| rect.contains(pos));
+    let hovered = ui.rect_contains_pointer(rect);
     if selected || hovered {
         let fill = if selected {
             ui.visuals().widgets.active.weak_bg_fill
@@ -1428,35 +1414,49 @@ fn primary_row_ui(ui: &mut Ui, primary: &Primary<'_>, selected: bool) -> bool {
                     format!("全程 {}", fmt_duration(route.total_min())),
                 )
             };
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = theme::GAP_S;
-                let times = format!("{depart} → {}", timed_text(arrive, arrive_min, base));
-                ui.label(theme::mono(times).strong());
-                ui.label(bold(&first.train));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let tag = if transfer {
-                        format!("{} 个接续", primary.routes.len())
-                    } else {
-                        "直达".to_owned()
-                    };
-                    ui.label(meta(tag).weak());
-                });
-            });
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = theme::GAP_S;
-                ui.label(meta(station_text).weak());
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(meta(metric).weak());
-                });
-            });
+            let line_height = theme::route_tree_line_height();
+            let tag = if transfer {
+                format!("{} 个接续", primary.routes.len())
+            } else {
+                "直达".to_owned()
+            };
+            let times = format!("{depart} → {}", timed_text(arrive, arrive_min, base));
+            egui::Sides::new()
+                .height(line_height)
+                .spacing(theme::GAP_S)
+                .extend()
+                .show(
+                    ui,
+                    |ui| {
+                        ui.label(theme::mono(times).strong());
+                        ui.label(bold(&first.train));
+                    },
+                    |ui| {
+                        ui.label(meta(tag).weak());
+                    },
+                );
+            egui::Sides::new()
+                .height(line_height)
+                .spacing(theme::GAP_S)
+                .extend()
+                .show(
+                    ui,
+                    |ui| {
+                        ui.label(meta(station_text).weak());
+                    },
+                    |ui| {
+                        ui.label(meta(metric).weak());
+                    },
+                );
         },
     );
-    // 命中区在内容之后再登记：盖在文字标签之上，整行（包括文字）都点得中。
+    // 命中区在内容之后再登记并移到最上层：盖在文字标签之上，整行（包括文字）都点得中。
     let response = ui
-        .interact(
+        .interact_opt(
             rect,
-            ui.make_persistent_id(("route_primary", &primary.key)),
+            allocated.id,
             egui::Sense::click(),
+            egui::InteractOptions { move_to_top: true },
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     let response = if primary.is_transfer() {
@@ -1467,7 +1467,7 @@ fn primary_row_ui(ui: &mut Ui, primary: &Primary<'_>, selected: bool) -> bool {
     } else {
         response.on_hover_text(format!("查看 {} 直达行程", first.train))
     };
-    response.clicked()
+    Some(response)
 }
 
 /// 右栏：选中的直达行程，或「第一程 + 推荐接续」的树状分支。
@@ -1941,10 +1941,13 @@ pub(crate) fn custom_form_ui(
 ) -> CustomChange {
     let mut change = CustomChange::default();
     if !in_sheet {
-        ui.horizontal(|ui| {
-            // 标题与入口按钮区分开：按钮是「定制中转 / 返回路线」，这里是条件区。
-            ui.label(bold("定制条件"));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        // 标题与入口按钮区分开：按钮是「定制中转 / 返回路线」，这里是条件区。
+        egui::Sides::new().extend().show(
+            ui,
+            |ui| {
+                ui.label(bold("定制条件"));
+            },
+            |ui| {
                 if custom.has_conditions() && ui.add(egui::Button::new(meta("清除条件"))).clicked()
                 {
                     custom.reset_conditions();
@@ -1959,8 +1962,8 @@ pub(crate) fn custom_form_ui(
                 if ui.add(egui::Button::new(meta(label))).clicked() {
                     custom.form_open = !custom.form_open;
                 }
-            });
-        });
+            },
+        );
         if !custom.form_open {
             ui.scope(|ui| {
                 ui.spacing_mut().interact_size.y = theme::chip_height();
@@ -2320,36 +2323,31 @@ fn custom_summary_chips(custom: &CustomState) -> Vec<String> {
 /// `compact` 给横向多列表单用：控件压窄，保证四个时间格不换行。
 fn clock_drag_ui(ui: &mut Ui, minutes: &mut i64, compact: bool) -> bool {
     let (mut hour, mut minute) = (*minutes / 60, *minutes % 60);
+    let size = if compact {
+        egui::vec2(theme::CLOCK_DRAG_WIDTH, ui.spacing().interact_size.y)
+    } else {
+        ui.spacing().interact_size
+    };
     let mut changed = false;
     let hour_value = egui::DragValue::new(&mut hour)
         .range(0..=23)
         .speed(0.25)
+        .min_size(size)
         .custom_formatter(|value, _| format!("{:02}", value as i64));
-    let hour_response = if compact {
-        ui.add_sized(
-            [theme::CLOCK_DRAG_WIDTH, ui.spacing().interact_size.y],
-            hour_value,
-        )
-    } else {
-        ui.add(hour_value)
-    };
-    changed |= hour_response
+    changed |= ui
+        .add(hour_value)
         .on_hover_text("接续发车的小时（按换乘站当地钟点）")
         .changed();
     ui.label(meta(":").weak());
     let minute_value = egui::DragValue::new(&mut minute)
         .range(0..=59)
         .speed(0.5)
+        .min_size(size)
         .custom_formatter(|value, _| format!("{:02}", value as i64));
-    let minute_response = if compact {
-        ui.add_sized(
-            [theme::CLOCK_DRAG_WIDTH, ui.spacing().interact_size.y],
-            minute_value,
-        )
-    } else {
-        ui.add(minute_value)
-    };
-    changed |= minute_response.on_hover_text("接续发车的分钟").changed();
+    changed |= ui
+        .add(minute_value)
+        .on_hover_text("接续发车的分钟")
+        .changed();
     if changed {
         *minutes = (hour.clamp(0, 23) * 60 + minute.clamp(0, 59)).clamp(0, 24 * 60 - 1);
     }
@@ -2659,13 +2657,16 @@ fn leg_ui(
         let compact = width < 400.0;
         let mut expand_clicked = false;
         if cramped {
-            ui.horizontal(|ui| {
-                leg_train_link(ui, leg, action);
-                ui.label(meta(fmt_duration(leg.duration_min)).weak());
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            egui::Sides::new().extend().show(
+                ui,
+                |ui| {
+                    leg_train_link(ui, leg, action);
+                    ui.label(meta(fmt_duration(leg.duration_min)).weak());
+                },
+                |ui| {
                     expand_clicked = expand_button(ui, open);
-                });
-            });
+                },
+            );
             ui.add_space(theme::GAP_XS);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = theme::GAP_S;

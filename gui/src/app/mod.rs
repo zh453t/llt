@@ -2263,70 +2263,77 @@ impl LltApp {
         // 「← 上一处 + 页名 + 正在看什么」，应用名与数据版本只对桌面有意义
         // （版本在设置页「当前数据」里），主题开关也在设置页，都从手机上撤掉。
         if touch {
-            ui.horizontal(|ui| {
+            // 页名与数据版本是一段富文本（同一条基线），不是两个 Label。
+            let version = self
+                .data_version
+                .map(|version| format!("数据 {}", date_ymd(version)));
+            let job = header_text(
+                ui,
+                self.tab_title(),
+                title_size,
+                version.as_deref().map(|text| (text, theme::mono_font())),
+            );
+            let back_label = (self.tab == Tab::Station)
+                .then(|| self.return_point.as_ref().map(|point| point.label.clone()))
+                .flatten();
+            let screen = self.safe_screen(ui.ctx());
+            ui.scope(|ui| {
                 // 36 点足够手指点中，也省下 8 点给表格。
                 ui.spacing_mut().interact_size.y = theme::header_height();
-                if self.header_back(ui) {
-                    ui.add_space(theme::GAP_XS);
-                }
-                // 页名与数据版本是一段富文本（同一条基线），不是两个 Label。
-                let version = self
-                    .data_version
-                    .map(|version| format!("数据 {}", date_ymd(version)));
-                let job = header_text(
-                    ui,
-                    self.tab_title(),
-                    title_size,
-                    version.as_deref().map(|text| (text, theme::mono_font())),
-                );
-                // 右上角是「列设置」（原来浅色按钮的位置）：触屏没有右键表头，
-                // 「先配好列再查」全靠这颗常驻按钮。先把它的宽度留出来，抬头
-                // 才不会被挤出界；站站页旁边还有一颗「路线 / 表格」，一起算进预留。
-                let mut button =
-                    text_width(ui, "列设置", egui::FontId::proportional(theme::FONT_META))
-                        + 2.0 * ui.spacing().button_padding.x
-                        + theme::GAP_S;
-                if self.tab == Tab::Od {
-                    button += text_width(
+                let (go_back, ()) = egui::Sides::new()
+                    .height(theme::header_height())
+                    .shrink_left()
+                    .truncate()
+                    .show(
                         ui,
-                        self.od_view.next_label(),
-                        egui::FontId::proportional(theme::FONT_META),
-                    ) + 2.0 * ui.spacing().button_padding.x
-                        + ui.spacing().item_spacing.x;
+                        |ui| {
+                            let mut clicked = false;
+                            if let Some(label) = back_label.as_deref() {
+                                clicked = ui
+                                    .add(egui::Button::new(meta(format!("← {label}"))))
+                                    .on_hover_text(format!("回到上一处：{label}"))
+                                    .clicked();
+                                ui.add_space(theme::GAP_XS);
+                            }
+                            ui.add(egui::Label::new(job).truncate());
+                            clicked
+                        },
+                        |ui| {
+                            // 右上角是「列设置」（原来浅色按钮的位置）：触屏没有右键表头，
+                            // 「先配好列再查」全靠这颗常驻按钮；站站页旁边还有一颗「路线 / 表格」。
+                            self.header_columns(ui, screen);
+                            self.od_view_switch(ui);
+                        },
+                    );
+                if go_back {
+                    self.go_back();
                 }
-                ui.scope(|ui| {
-                    ui.set_max_width((ui.available_width() - button).max(0.0));
-                    ui.add(egui::Label::new(job).truncate());
-                });
-                let screen = self.safe_screen(ui.ctx());
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    self.header_columns(ui, screen);
-                    self.od_view_switch(ui);
-                });
             });
             return;
         }
 
         // 一行：品牌 + 数据版本（一段富文本，同一条中心线）+ 右侧主题 / 库名。
-        // 这一行必须包在 `ui.horizontal` 里：`with_layout` 取的是「剩余矩形」，
-        // 放在竖直布局里它会一直撑到面板底部，面板于是每帧长高一点（内容往下跑）。
-        ui.horizontal(|ui| {
-            let version = (width > 300.0).then_some(self.data_version).flatten();
-            let meta_text =
-                version.map(|version| (format!("数据 {}", date_ymd(version)), theme::mono_font()));
-            let job = header_text(
-                ui,
-                "路路通时刻表",
-                title_size,
-                meta_text
-                    .as_ref()
-                    .map(|(text, font)| (text.as_str(), font.clone())),
-            );
-            let response = ui.label(job);
-            if let Some(version) = version {
-                response.on_hover_text(format!("数据包版本 {version}（库内 meta.data_version）"));
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let version = (width > 300.0).then_some(self.data_version).flatten();
+        let meta_text =
+            version.map(|version| (format!("数据 {}", date_ymd(version)), theme::mono_font()));
+        let job = header_text(
+            ui,
+            "路路通时刻表",
+            title_size,
+            meta_text
+                .as_ref()
+                .map(|(text, font)| (text.as_str(), font.clone())),
+        );
+        egui::Sides::new().extend().show(
+            ui,
+            |ui| {
+                let response = ui.label(job);
+                if let Some(version) = version {
+                    response
+                        .on_hover_text(format!("数据包版本 {version}（库内 meta.data_version）"));
+                }
+            },
+            |ui| {
                 self.theme_button(ui);
                 // 站站页的「路线 / 表格」切换：换的是这一页下半部分画什么，
                 // 不是另一个标签页；跟在深浅色按钮旁边，不另占一行高度。
@@ -2365,8 +2372,8 @@ impl LltApp {
                     ui.label(meta(file_name).weak())
                         .on_hover_text(self.db_path.display().to_string());
                 }
-            });
-        });
+            },
+        );
 
         ui.add_space(theme::GAP_S);
         self.tab_bar(ui);
@@ -2431,28 +2438,6 @@ impl LltApp {
         }
     }
 
-    /// 顶栏左上角的「← 上一处」：从车次详情点站名跳到车站页后才有。
-    ///
-    /// 和内容区那条（[`Self::return_banner`]）是同一颗按钮，只是位置不同：
-    /// 有顶栏时放顶栏，横屏没有顶栏时仍由内容区顶上。
-    fn header_back(&mut self, ui: &mut Ui) -> bool {
-        if self.tab != Tab::Station {
-            return false;
-        }
-        let Some(point) = &self.return_point else {
-            return false;
-        };
-        let label = point.label.clone();
-        let clicked = ui
-            .add(egui::Button::new(meta(format!("← {label}"))))
-            .on_hover_text(format!("回到上一处：{label}"))
-            .clicked();
-        if clicked {
-            self.go_back();
-        }
-        true
-    }
-
     /// 站站页的「路线 / 表格」切换（顶栏，其它页不画）。
     ///
     /// 按钮上写的是点它会去的那一视图，和顶栏的深浅色按钮同一习惯。两个视图共用
@@ -2495,14 +2480,11 @@ impl LltApp {
             ];
             let entered = self.tab;
             for (tab, label) in tabs {
-                if ui
-                    .selectable_value(
-                        &mut self.tab,
-                        tab,
-                        RichText::new(label).size(theme::FONT_BODY),
-                    )
-                    .clicked()
-                {
+                let button = egui::Button::selectable(
+                    self.tab == tab,
+                    RichText::new(label).size(theme::FONT_BODY),
+                );
+                if ui.add(button).clicked() {
                     // 点标签页（含重复点当前页）就把焦点交回该页的输入框。
                     self.switch_tab(tab, true);
                 }
@@ -4930,32 +4912,40 @@ impl LltApp {
         let mut close = false;
         let mut back = None;
         let previous = self.train_back.clone();
-        ui.horizontal(|ui| {
+        ui.scope(|ui| {
             ui.spacing_mut().interact_size.y = theme::header_height();
-            ui.label(bold(&code).size(theme::FONT_CODE));
-            ui.add_space(theme::GAP_S);
-            ui.label(meta(format!(
-                "在线时刻表 · {} 开行（12306）",
-                date_ymd(ymd(date))
-            )));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.add(egui::Button::new(meta(close_label))).clicked() {
-                    close = true;
-                }
-                // 和详情抬头一样给一条「← G105」：换车次时能退回去。
-                if let Some((index, previous)) = &previous {
-                    let text = RichText::new(format!("← {previous}"))
-                        .size(theme::FONT_META)
-                        .color(ui.visuals().hyperlink_color);
-                    if ui
-                        .add(egui::Link::new(text))
-                        .on_hover_text(format!("返回 {previous}"))
-                        .clicked()
-                    {
-                        back = Some(*index);
-                    }
-                }
-            });
+            egui::Sides::new()
+                .height(theme::header_height())
+                .extend()
+                .show(
+                    ui,
+                    |ui| {
+                        ui.label(bold(&code).size(theme::FONT_CODE));
+                        ui.add_space(theme::GAP_S);
+                        ui.label(meta(format!(
+                            "在线时刻表 · {} 开行（12306）",
+                            date_ymd(ymd(date))
+                        )));
+                    },
+                    |ui| {
+                        if ui.add(egui::Button::new(meta(close_label))).clicked() {
+                            close = true;
+                        }
+                        // 和详情抬头一样给一条「← G105」：换车次时能退回去。
+                        if let Some((index, previous)) = &previous {
+                            let text = RichText::new(format!("← {previous}"))
+                                .size(theme::FONT_META)
+                                .color(ui.visuals().hyperlink_color);
+                            if ui
+                                .add(egui::Link::new(text))
+                                .on_hover_text(format!("返回 {previous}"))
+                                .clicked()
+                            {
+                                back = Some(*index);
+                            }
+                        }
+                    },
+                );
         });
         ui.add_space(theme::GAP_S);
         // 点了行 / 回车就是明确要看这趟车：跳过车次页那 450 ms 的输入防抖。
@@ -5193,12 +5183,13 @@ impl LltApp {
                         0.0
                     };
                     let stops_height = (total - trigger_height).max(80.0);
-                    let picked = fixed_height(ui, stops_height, |ui| {
-                        scrollable_table(
+                    let picked = {
+                        scrollable_table_with_max_height(
                             ui,
                             ("train_stops_page", self.detail_gen),
                             stops_height,
                             theme::detail_header_total(),
+                            Some(stops_height),
                             |ui| {
                                 // 这一页的停站表要铺满滚动区：内容宽度就是它自己的可用宽度。
                                 let content_width = ui.available_width();
@@ -5210,7 +5201,7 @@ impl LltApp {
                                 )
                             },
                         )
-                    });
+                    };
                     if let Some(station) = picked {
                         link = Some(DetailLink::Station(station));
                     }
@@ -5388,36 +5379,43 @@ impl LltApp {
         let mut close = false;
 
         ui.add_space(theme::GAP_S);
-        // 标题行：先给右侧「关闭」留好宽度（`right_to_left` 是叠加，不预留就会把
-        // 标题压到按钮底下）。经由表里站点自上而下就是走行，抬头不必再报始发终到。
-        ui.horizontal(|ui| {
+        // 标题行：左标题右「关闭」。经由表里站点自上而下就是走行，抬头不必再报始发终到。
+        ui.scope(|ui| {
             ui.spacing_mut().interact_size.y = theme::header_height();
-            let reserve = 76.0;
-            let title_width = (ui.available_width() - reserve).max(120.0);
-            ui.allocate_ui_with_layout(
-                egui::vec2(title_width, theme::header_height()),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.label(bold("经由").size(theme::FONT_SECTION));
-                    ui.add_space(theme::GAP_S);
-                    ui.label(bold(&code).size(theme::FONT_BODY));
-                },
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.add(egui::Button::new(meta("关闭"))).clicked() {
-                    close = true;
-                }
-            });
+            egui::Sides::new()
+                .height(theme::header_height())
+                .extend()
+                .show(
+                    ui,
+                    |ui| {
+                        ui.label(bold("经由").size(theme::FONT_SECTION));
+                        ui.add_space(theme::GAP_S);
+                        ui.label(bold(&code).size(theme::FONT_BODY));
+                    },
+                    |ui| {
+                        if ui.add(egui::Button::new(meta("关闭"))).clicked() {
+                            close = true;
+                        }
+                    },
+                );
         });
         ui.add_space(theme::GAP_XS);
         // 图例行：「只看车站」在左，图例靠右。
-        ui.horizontal(|ui| {
+        ui.scope(|ui| {
             ui.spacing_mut().interact_size.y = theme::chip_height();
-            ui.checkbox(&mut stations_only, meta("只看车站"));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = theme::GAP_XS;
-                via_legend_ui(ui);
-            });
+            egui::Sides::new()
+                .height(theme::chip_height())
+                .extend()
+                .show(
+                    ui,
+                    |ui| {
+                        ui.checkbox(&mut stations_only, meta("只看车站"));
+                    },
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+                        via_legend_ui(ui);
+                    },
+                );
         });
         ui.add_space(theme::GAP_XS);
         // 高度按整行取整（同经由弹窗），避免表格底部出现半截行。
@@ -5598,8 +5596,6 @@ impl eframe::App for LltApp {
         self.resolve_detail_pending();
         self.sync_zoom(ui.ctx());
         self.persist(ui.ctx());
-        // 深浅色先定下来：`跟随系统` 时下面画的每一帧都要用它（见 `sync_system_theme`）。
-        self.sync_system_theme(ui.ctx());
         self.sync_system_bars(ui.ctx());
         if !self.window_fitted {
             self.window_fitted = true;
@@ -5609,19 +5605,26 @@ impl eframe::App for LltApp {
         // Android 的窗口是 edge-to-edge 的：先给整个屏幕铺一层底色，再把内容
         // 框缩进安全区，免得上栏被状态栏盖住、底部表格被导航条盖住。
         let full = ui.max_rect();
-        let insets = self.safe_insets(ui.ctx());
-        if insets == MarginF32::ZERO {
+        let safe = ui.ctx().content_rect();
+        if safe == full {
             self.body(ui);
             self.filter_sheet_overlay(ui.ctx());
             self.custom_sheet_overlay(ui.ctx());
             return;
         }
         ui.painter().rect_filled(full, 0.0, ui.visuals().panel_fill);
-        // `Rect - MarginF32` 是 epaint 自带实现：左上角加、右下角减。
-        let safe = full - insets;
         ui.scope_builder(egui::UiBuilder::new().max_rect(safe), |ui| self.body(ui));
         self.filter_sheet_overlay(ui.ctx());
         self.custom_sheet_overlay(ui.ctx());
+    }
+
+    /// 每帧开画之前，把平台侧探到的安全区与系统深浅色写进 `RawInput`。
+    ///
+    /// 这两件事都走 egui 的官方输入通道：`safe_area_insets` 被 `content_rect()`、
+    /// `Modal`、`Popup`、`Area` 自动消费；`system_theme` 进入 `Memory`，点「跟随系统」时
+    /// 直接生效。Windows/Linux/macOS 上 winit 自己填值，这里只在平台给了回调时补缺。
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        self.inject_platform_input(ctx, raw_input);
     }
 
     /// 正常关窗时兜底一次（`persist` 的去抖窗口内可能还没写）。
@@ -5638,32 +5641,39 @@ impl eframe::App for LltApp {
 }
 
 impl LltApp {
-    /// 「跟随系统」在 Android 上得自己问系统。
+    /// 平台输入补缺：安全区探针 + Android 系统深浅色。
     ///
-    /// egui 的深浅色由 `RawInput::system_theme` 决定，而 egui-winit 只在 winit 报得出
-    /// 系统主题时才填它；Android 的 winit 后端 `theme()` 恒为 `None`，于是「跟随系统」退到
-    /// egui 的 `fallback_theme`（默认深色）——系统明明是浅色，界面还是深色（真机实测）。
-    /// 平台给了 [`crate::SystemTheme`] 就把它的值写进 `fallback_theme`：`跟随系统` 时
-    /// egui 取这一份，选了浅/深色时不受影响。
-    ///
-    /// 平台侧缓存了值（系统切换时 `onConfigurationChanged` 报一次并催一帧），这里每帧问
-    /// 一次也只是查一个原子量，不过 JNI。
-    fn sync_system_theme(&mut self, ctx: &egui::Context) {
-        let Some(source) = &self.platform.system_theme else {
-            return;
-        };
-        // winit 已经报了系统主题（桌面）：以它为准，别用兜底值盖住。
-        if ctx.system_theme().is_some() {
-            return;
+    /// 有回调时最多每 [`INSET_PROBE_INTERVAL`] 问一次：`WindowInsets` 会因
+    /// 软键盘弹出、导航栏隐藏、旋转屏幕而变，这些都不是应用能直接感知的事件；
+    /// 帧本来就在跟着事件走，所以「每帧最多问一次」就够了，而且不逐帧过 JNI。
+    fn inject_platform_input(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        let due = self
+            .inset_probe_at
+            .is_none_or(|at| at.elapsed() >= INSET_PROBE_INTERVAL);
+        if (self.platform.insets.is_probe() && due)
+            || self.safe_area == crate::ScreenInsets::default()
+        {
+            self.safe_area = self.platform.insets.read();
+            self.inset_probe_at = Some(Instant::now());
         }
-        let Some(dark) = source.dark() else {
-            return;
-        };
-        if self.system_dark == Some(dark) {
-            return;
+        if self.platform.insets.is_probe() || self.safe_area != crate::ScreenInsets::default() {
+            let native_ppp = raw_input
+                .viewports
+                .get(&raw_input.viewport_id)
+                .and_then(|viewport| viewport.native_pixels_per_point)
+                .or_else(|| ctx.native_pixels_per_point())
+                .unwrap_or(1.0);
+            raw_input.safe_area_insets = Some(safe_area_points(
+                self.safe_area,
+                native_ppp * ctx.zoom_factor(),
+            ));
         }
-        self.system_dark = Some(dark);
-        apply_system_dark(ctx, dark);
+        let report = self
+            .platform
+            .system_theme
+            .as_ref()
+            .and_then(|source| source.dark());
+        inject_system_theme(raw_input, report, &mut self.system_dark);
     }
 
     /// 系统栏图标跟着界面深浅色走。
@@ -5684,47 +5694,11 @@ impl LltApp {
         bars.set_light(light);
     }
 
-    /// 系统栏缩进换算成逻辑点（egui 的 `Margin` 单位）。
-    ///
-    /// 有回调时最多每 [`INSET_PROBE_INTERVAL`] 问一次：`WindowInsets` 会因
-    /// 软键盘弹出、导航栏隐藏、旋转屏幕而变，这些都不是应用能直接感知的事件；
-    /// 帧本来就在跟着事件走，所以「每帧最多问一次」就够了，而且不逐帧过 JNI。
-    fn safe_insets(&mut self, ctx: &egui::Context) -> MarginF32 {
-        let due = self
-            .inset_probe_at
-            .is_none_or(|at| at.elapsed() >= INSET_PROBE_INTERVAL);
-        if (self.platform.insets.is_probe() && due)
-            || self.safe_area == crate::ScreenInsets::default()
-        {
-            self.safe_area = self.platform.insets.read();
-            self.inset_probe_at = Some(Instant::now());
-        }
-        self.insets_points(ctx)
-    }
-
-    /// 缩进换算成逻辑点。只读，不触发询问。
-    fn insets_points(&self, ctx: &egui::Context) -> MarginF32 {
-        if self.safe_area == crate::ScreenInsets::default() {
-            return MarginF32::ZERO;
-        }
-        let scale = 1.0 / ctx.pixels_per_point();
-        let points = |value: u32| (value as f32 * scale).round();
-        MarginF32 {
-            left: points(self.safe_area.left),
-            right: points(self.safe_area.right),
-            top: points(self.safe_area.top),
-            bottom: points(self.safe_area.bottom),
-        }
-    }
-
     /// 去掉系统栏后的逻辑屏幕尺寸，给模态窗（经由页 / 放大弹窗）排版用。
     ///
-    /// egui 的 `content_rect()` 在 Android 上不会扣掉状态栏和导航栏（egui-winit
-    /// 只在 iOS 上填 `safe_area_insets`），所以这里自己扣。
+    /// `content_rect()` 已经扣掉通过 `RawInput::safe_area_insets` 注入的安全区。
     fn safe_screen(&self, ctx: &egui::Context) -> egui::Vec2 {
-        let full = ctx.content_rect().size();
-        let insets = self.insets_points(ctx);
-        (full - insets.sum()).max(egui::vec2(240.0, 240.0))
+        ctx.content_rect().size().max(egui::vec2(240.0, 240.0))
     }
 
     /// 除系统栏缩进以外的主体布局。
@@ -6257,20 +6231,26 @@ impl LltApp {
         .show(ctx, |ui| {
             ui.set_width(width);
             ui.set_min_height(actual_height - inner_margin * 2.0);
-            ui.horizontal(|ui| {
-                ui.label(bold(format!("筛选 · {}", tab.label())).size(theme::FONT_SECTION));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(setting_label("完成"))
-                                .min_size(egui::vec2(0.0, theme::control_height())),
-                        )
-                        .clicked()
-                    {
-                        close = true;
-                    }
-                });
-            });
+            egui::Sides::new()
+                .height(theme::control_height())
+                .extend()
+                .show(
+                    ui,
+                    |ui| {
+                        ui.label(bold(format!("筛选 · {}", tab.label())).size(theme::FONT_SECTION));
+                    },
+                    |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(setting_label("完成"))
+                                    .min_size(egui::vec2(0.0, theme::control_height())),
+                            )
+                            .clicked()
+                        {
+                            close = true;
+                        }
+                    },
+                );
             ui.add_space(theme::GAP_XS);
             ui.scope(|ui| {
                 ui.spacing_mut().interact_size.y = theme::control_height();
@@ -6366,20 +6346,26 @@ impl LltApp {
             .show(ctx, |ui| {
                 ui.set_width(width);
                 ui.set_min_height(actual_height - inner_margin * 2.0);
-                ui.horizontal(|ui| {
-                    ui.label(bold("定制中转").size(theme::FONT_SECTION));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(setting_label("关闭"))
-                                    .min_size(egui::vec2(0.0, theme::control_height())),
-                            )
-                            .clicked()
-                        {
-                            close = true;
-                        }
-                    });
-                });
+                egui::Sides::new()
+                    .height(theme::control_height())
+                    .extend()
+                    .show(
+                        ui,
+                        |ui| {
+                            ui.label(bold("定制中转").size(theme::FONT_SECTION));
+                        },
+                        |ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(setting_label("关闭"))
+                                        .min_size(egui::vec2(0.0, theme::control_height())),
+                                )
+                                .clicked()
+                            {
+                                close = true;
+                            }
+                        },
+                    );
                 ui.add_space(theme::GAP_XS);
                 ui.scope(|ui| {
                     ui.spacing_mut().interact_size.y = theme::control_height();
@@ -6413,31 +6399,28 @@ impl LltApp {
                 ui.separator();
                 ui.add_space(theme::GAP_XS);
                 let height = theme::bar_height() - 8.0;
-                // 先量整行宽再平均分：在 horizontal 里读 ui.available_width() 会拿到整行宽，
-                // 第二颗按钮于是又被撑成整行，两颗按钮就上下叠了。
-                let total = ui.available_width();
-                let half = (total - theme::GAP_XS) * 0.5;
                 let has_conditions = self.route_state.custom.has_conditions();
-                ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(
-                            has_conditions,
-                            egui::Button::new(setting_label("清除条件"))
-                                .min_size(egui::vec2(half, height)),
-                        )
-                        .clicked()
-                    {
-                        clear = true;
-                    }
-                    if ui
-                        .add(
-                            egui::Button::new(setting_label("完成"))
-                                .min_size(egui::vec2(half, height)),
-                        )
-                        .clicked()
-                    {
-                        close = true;
-                    }
+                ui.scope(|ui| {
+                    ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+                    ui.columns_const::<2, _>(|columns| {
+                        let [first, second] = columns;
+                        let size = egui::vec2(first.available_width(), height);
+                        if first
+                            .add_enabled(
+                                has_conditions,
+                                egui::Button::new(setting_label("清除条件")).min_size(size),
+                            )
+                            .clicked()
+                        {
+                            clear = true;
+                        }
+                        if second
+                            .add(egui::Button::new(setting_label("完成")).min_size(size))
+                            .clicked()
+                        {
+                            close = true;
+                        }
+                    });
                 });
             });
         if clear {
@@ -6677,23 +6660,21 @@ impl LltApp {
                 .is_none_or(|detail| detail.summary.index == point.train_index)
     }
 
-    /// 桌面键盘：Esc 依次收起列设置 / 经由 / 车次详情。
+    /// 桌面键盘：Esc 依次收起经由 / 车次详情。
     ///
-    /// 文本输入与日期选择这类 egui 弹窗自己处理 Escape，这里不抢；
-    /// 列设置、经由页是应用自己的模态，由这里统一收。
+    /// 文本输入、日期选择、列设置 / 历史 Popup（含触屏列清单 Modal）以及筛选 / 定制中转
+    /// Modal 都自己处理 Escape（`Popup::show` / `Modal::should_close`），这里不抢，
+    /// 免得把下层详情关掉、最上面的弹层却还留在原地。
     fn handle_escape(&mut self, ctx: &egui::Context) {
-        if ctx.text_edit_focused() {
+        if ctx.text_edit_focused()
+            || ctx.any_popup_open()
+            || columns_ui_open(ctx)
+            || self.route_state.custom.sheet_open
+            || self.filter_sheet_open
+        {
             return;
         }
-        // 先看这一下 Esc 有没有「自己的东西」可关；没有就不消费，
-        // 留给 egui 的日期选择 / 下拉（它们只在没被吃掉时才能收到 Esc）。
-        let target = if self.route_state.custom.sheet_open {
-            Some(EscapeTarget::CustomSheet)
-        } else if self.filter_sheet_open {
-            Some(EscapeTarget::FilterSheet)
-        } else if columns_ui_open(ctx) {
-            Some(EscapeTarget::Columns)
-        } else if self.via_page_open {
+        let target = if self.via_page_open {
             Some(EscapeTarget::ViaPage)
         } else if self.via_side_open {
             Some(EscapeTarget::ViaSide)
@@ -6709,11 +6690,6 @@ impl LltApp {
             return;
         }
         match target {
-            EscapeTarget::CustomSheet => self.close_custom_sheet(),
-            EscapeTarget::FilterSheet => self.filter_sheet_open = false,
-            EscapeTarget::Columns => {
-                close_columns_ui(ctx);
-            }
             EscapeTarget::ViaPage => {
                 self.via_page_open = false;
                 self.via_page_size = None;
@@ -6736,11 +6712,7 @@ impl LltApp {
                 (Key::Num3, Tab::Station),
                 (Key::Num4, Tab::Data),
             ] {
-                // 物理 Ctrl 在 egui 里是 ctrl:true / command:false，用 COMMAND 匹配不上；
-                // 两个都试，Windows/Linux 与 macOS 的 Cmd 都能用。
-                if input.consume_key(Modifiers::CTRL, key)
-                    || input.consume_key(Modifiers::MAC_CMD, key)
-                {
+                if input.consume_shortcut(&egui::KeyboardShortcut::new(Modifiers::COMMAND, key)) {
                     target = Some(tab);
                 }
             }
@@ -6752,9 +6724,12 @@ impl LltApp {
 
         let text_focus = ctx.text_edit_focused();
         let focus = ctx.input_mut(|input| {
-            input.consume_key(Modifiers::CTRL, Key::F)
-                || input.consume_key(Modifiers::MAC_CMD, Key::F)
-                || (!text_focus && input.consume_key(Modifiers::NONE, Key::Slash))
+            input.consume_shortcut(&egui::KeyboardShortcut::new(Modifiers::COMMAND, Key::F))
+                || (!text_focus
+                    && input.consume_shortcut(&egui::KeyboardShortcut::new(
+                        Modifiers::NONE,
+                        Key::Slash,
+                    )))
         });
         if focus && self.tab != Tab::Data {
             self.focus_request = Some(self.focus_field(self.tab));
@@ -6796,8 +6771,7 @@ impl LltApp {
     ///
     /// 输入框里不抢（←/→ 是移光标）；弹窗 / 模态打开时也不抢，避免在弹窗背后换页。
     fn handle_tab_keys(&mut self, ctx: &egui::Context) {
-        if ctx.text_edit_focused()
-            || ctx.memory(|memory| memory.focused().is_some())
+        if ctx.egui_wants_keyboard_input()
             || ctx.any_popup_open()
             || ctx.memory(|memory| memory.top_modal_layer().is_some())
         {
@@ -7370,19 +7344,41 @@ pub(crate) fn query_field(
     response
 }
 
-/// 「跟随系统」时 egui 拿不到系统主题（Android 的 winit 后端不报），用平台报的值填
-/// `fallback_theme`。
+/// 把物理像素的安全区换算成 egui 要的逻辑点（`SafeAreaInsets`）。
+fn safe_area_points(area: crate::ScreenInsets, pixels_per_point: f32) -> egui::SafeAreaInsets {
+    if area == crate::ScreenInsets::default() {
+        return egui::SafeAreaInsets::default();
+    }
+    let scale = 1.0 / pixels_per_point.max(f32::EPSILON);
+    let points = |value: u32| (value as f32 * scale).round();
+    egui::SafeAreaInsets(MarginF32 {
+        left: points(area.left),
+        right: points(area.right),
+        top: points(area.top),
+        bottom: points(area.bottom),
+    })
+}
+
+/// 「跟随系统」时用平台报的深浅色补上 `RawInput::system_theme`。
 ///
-/// 只动兜底值，不动偏好：选了「浅色 / 深色」时 egui 根本不会查 `fallback_theme`。
-/// 单独抽出来是因为 `LltApp` 在测试里造不出来（要 `eframe::CreationContext`）。
-fn apply_system_dark(ctx: &egui::Context, dark: bool) {
-    ctx.options_mut(|options| {
-        options.fallback_theme = if dark {
+/// winit 已经报了值（桌面）就以 winit 为准；平台报 `None` 时沿用上一次记住的值。
+fn inject_system_theme(
+    raw_input: &mut egui::RawInput,
+    report: Option<bool>,
+    cached: &mut Option<bool>,
+) {
+    if let Some(dark) = report {
+        *cached = Some(dark);
+    }
+    if raw_input.system_theme.is_none()
+        && let Some(dark) = *cached
+    {
+        raw_input.system_theme = Some(if dark {
             egui::Theme::Dark
         } else {
             egui::Theme::Light
-        };
-    });
+        });
+    }
 }
 
 /// 选中某个查询框里的全部文字（下一次输入直接替换它们）。
@@ -8142,9 +8138,12 @@ fn history_button_ui(
         .show(|ui| {
             // 固定宽度：`min_width` 会让整行按钮按「可用宽度」把弹层撑到窗口那么宽。
             ui.set_width(width);
-            ui.horizontal(|ui| {
-                ui.label(meta("最近查询").weak());
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            egui::Sides::new().extend().show(
+                ui,
+                |ui| {
+                    ui.label(meta("最近查询").weak());
+                },
+                |ui| {
                     let armed = ui.data(|data| data.get_temp::<bool>(clear_id).unwrap_or(false));
                     if !armed {
                         if ui.add(egui::Button::new(meta("清空"))).clicked() {
@@ -8159,8 +8158,8 @@ fn history_button_ui(
                             ui.data_mut(|data| data.remove_temp::<bool>(clear_id));
                         }
                     }
-                });
-            });
+                },
+            );
             ui.separator();
             if items.is_empty() {
                 ui.label(meta("还没有查询历史").weak());
@@ -8245,6 +8244,15 @@ mod swap_glyph_tests {
 mod system_theme_tests {
     use super::*;
 
+    fn render_theme(ctx: &egui::Context, report: Option<bool>) -> egui::Theme {
+        let mut raw_input = egui::RawInput::default();
+        let mut cached = None;
+        inject_system_theme(&mut raw_input, report, &mut cached);
+        let mut output = ctx.run_ui(raw_input, |_| {});
+        output.textures_delta.clear();
+        ctx.theme()
+    }
+
     /// 系统是浅色时「跟随系统」必须真画成浅色。
     ///
     /// 回归：Android 的 winit 后端不报系统主题，egui 于是一直用 `fallback_theme`
@@ -8253,15 +8261,13 @@ mod system_theme_tests {
     fn system_preference_follows_the_platform_report() {
         let ctx = egui::Context::default();
         ctx.set_theme(egui::ThemePreference::System);
-        apply_system_dark(&ctx, false);
         assert_eq!(
-            ctx.theme(),
+            render_theme(&ctx, Some(false)),
             egui::Theme::Light,
             "系统浅色时「跟随系统」应当画浅色"
         );
-        apply_system_dark(&ctx, true);
         assert_eq!(
-            ctx.theme(),
+            render_theme(&ctx, Some(true)),
             egui::Theme::Dark,
             "系统切到深色后「跟随系统」应当跟着变"
         );
@@ -8272,11 +8278,48 @@ mod system_theme_tests {
     fn explicit_choice_ignores_the_platform_report() {
         let ctx = egui::Context::default();
         ctx.set_theme(egui::ThemePreference::Dark);
-        apply_system_dark(&ctx, false);
-        assert_eq!(ctx.theme(), egui::Theme::Dark, "选了深色就画深色");
+        assert_eq!(
+            render_theme(&ctx, Some(false)),
+            egui::Theme::Dark,
+            "选了深色就画深色"
+        );
         ctx.set_theme(egui::ThemePreference::Light);
-        apply_system_dark(&ctx, true);
-        assert_eq!(ctx.theme(), egui::Theme::Light, "选了浅色就画浅色");
+        assert_eq!(
+            render_theme(&ctx, Some(true)),
+            egui::Theme::Light,
+            "选了浅色就画浅色"
+        );
+    }
+
+    #[test]
+    fn winit_theme_wins_over_platform_report() {
+        let mut raw_input = egui::RawInput {
+            system_theme: Some(egui::Theme::Light),
+            ..Default::default()
+        };
+        let mut cached = None;
+        inject_system_theme(&mut raw_input, Some(true), &mut cached);
+        assert_eq!(raw_input.system_theme, Some(egui::Theme::Light));
+        assert_eq!(cached, Some(true));
+    }
+
+    #[test]
+    fn safe_area_insets_convert_from_physical_pixels() {
+        let area = crate::ScreenInsets {
+            top: 48,
+            bottom: 24,
+            left: 12,
+            right: 0,
+        };
+        let points = safe_area_points(area, 3.0);
+        assert_eq!(points.0.top, 16.0);
+        assert_eq!(points.0.bottom, 8.0);
+        assert_eq!(points.0.left, 4.0);
+        assert_eq!(points.0.right, 0.0);
+        assert_eq!(
+            safe_area_points(crate::ScreenInsets::default(), 2.0).0,
+            MarginF32::ZERO
+        );
     }
 }
 

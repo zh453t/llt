@@ -285,29 +285,48 @@ pub(super) fn stops_table_ui(
                                             // 定高，比停站表行高（30 点）高；多出来的部分被 egui 往下推，
                                             // 站名就沉到格子下缘（见 gui/AGENTS.md）。这里和换行分支
                                             // 一样按 `plan.band` 显式定高，站名与时刻才在同一条水平线上。
-                                            ui.spacing_mut().item_spacing.x = theme::GAP_XS;
-                                            let reserve = badges[index]
-                                                .as_ref()
-                                                .map_or(0.0, |badge| badge.width(ui));
-                                            ui.allocate_ui_with_layout(
-                                                egui::vec2(
-                                                    (ui.available_width() - reserve).max(24.0),
-                                                    plan.band,
-                                                ),
-                                                cell_layout(),
-                                                |ui| {
-                                                    if link_cell(ui, text, tip) {
-                                                        clicked = Some(stop.station.clone());
-                                                    }
-                                                },
-                                            );
-                                            for (text, tip, color) in marks {
-                                                ui.label(
-                                                    RichText::new(text)
-                                                        .color(color)
-                                                        .size(theme::FONT_META),
-                                                )
-                                                .on_hover_text(tip);
+                                            if marks.is_empty() {
+                                                ui.allocate_ui_with_layout(
+                                                    egui::vec2(
+                                                        ui.available_width().max(24.0),
+                                                        plan.band,
+                                                    ),
+                                                    cell_layout(),
+                                                    |ui| {
+                                                        if link_cell(ui, text, tip) {
+                                                            clicked = Some(stop.station.clone());
+                                                        }
+                                                    },
+                                                );
+                                            } else {
+                                                egui::Sides::new()
+                                                    .height(plan.band)
+                                                    .spacing(theme::GAP_XS)
+                                                    .shrink_left()
+                                                    .truncate()
+                                                    .show(
+                                                        ui,
+                                                        |ui| {
+                                                            if link_cell(ui, text, tip) {
+                                                                clicked =
+                                                                    Some(stop.station.clone());
+                                                            }
+                                                        },
+                                                        |ui| {
+                                                            ui.spacing_mut().item_spacing.x =
+                                                                theme::GAP_XS;
+                                                            for (text, tip, color) in
+                                                                marks.into_iter().rev()
+                                                            {
+                                                                ui.label(
+                                                                    RichText::new(text)
+                                                                        .color(color)
+                                                                        .size(theme::FONT_META),
+                                                                )
+                                                                .on_hover_text(tip);
+                                                            }
+                                                        },
+                                                    );
                                             }
                                         } else {
                                             // 换行：站名占上面那一条（与时刻同一水平线），

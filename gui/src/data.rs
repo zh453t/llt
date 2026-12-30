@@ -346,28 +346,30 @@ impl DataPage {
 
         // 主按钮：重建。结构过旧时强制重建——版本接口说「本地更新」也不该停在坏库上。
         let busy = self.busy();
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = theme::GAP_S;
-            let label = if missing {
-                "下载数据"
-            } else {
-                "下载并重建"
-            };
-            let primary = egui::Button::new(
-                RichText::new(label)
-                    .size(theme::FONT_BODY)
-                    .color(theme::primary_text()),
-            )
-            .fill(theme::primary_fill(ui))
-            .min_size(egui::vec2(0.0, theme::control_height()))
-            .corner_radius(6);
-            if ui.add(primary).clicked() && !busy {
-                self.start_build(ui.ctx(), db_path, true, true);
-                outcome.close_db = true;
-            }
-            if button(ui, "导入备份").clicked() && !busy {
-                self.pick_backup(ui.ctx());
-            }
+        ui.add_enabled_ui(!busy, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::GAP_S;
+                let label = if missing {
+                    "下载数据"
+                } else {
+                    "下载并重建"
+                };
+                let primary = egui::Button::new(
+                    RichText::new(label)
+                        .size(theme::FONT_BODY)
+                        .color(theme::primary_text()),
+                )
+                .fill(theme::primary_fill(ui))
+                .min_size(egui::vec2(0.0, theme::control_height()))
+                .corner_radius(6);
+                if ui.add(primary).clicked() {
+                    self.start_build(ui.ctx(), db_path, true, true);
+                    outcome.close_db = true;
+                }
+                if button(ui, "导入备份").clicked() {
+                    self.pick_backup(ui.ctx());
+                }
+            });
         });
         // 线上版本由启动时的静默检查报在一行提示里（`progress_ui`），这里不再重复。
         self.progress_ui(ui);
@@ -469,22 +471,24 @@ impl DataPage {
             outcome.close_db = true;
         }
 
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = theme::GAP_S;
-            if button(ui, "检查更新").clicked() && !busy {
-                self.start_check(ui.ctx());
-            }
-            let download_label = if self.local.is_some() {
-                "下载并重建"
-            } else {
-                "下载数据"
-            };
-            if button(ui, download_label).clicked() && !busy {
-                let force = self.force;
-                self.start_build(ui.ctx(), db_path, true, force);
-                outcome.close_db = true;
-            }
-            ui.checkbox(&mut self.force, "强制重建");
+        ui.add_enabled_ui(!busy, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::GAP_S;
+                if button(ui, "检查更新").clicked() {
+                    self.start_check(ui.ctx());
+                }
+                let download_label = if self.local.is_some() {
+                    "下载并重建"
+                } else {
+                    "下载数据"
+                };
+                if button(ui, download_label).clicked() {
+                    let force = self.force;
+                    self.start_build(ui.ctx(), db_path, true, force);
+                    outcome.close_db = true;
+                }
+                ui.checkbox(&mut self.force, "强制重建");
+            });
         });
 
         self.progress_ui(ui);
@@ -563,10 +567,10 @@ impl DataPage {
         let busy = self.busy();
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = theme::GAP_S;
-            if button(ui, "导出").clicked() && !busy {
+            if button_enabled(ui, !busy, "导出").clicked() {
                 self.export_backup(ui.ctx(), db_path);
             }
-            if button(ui, "导入").clicked() && !busy {
+            if button_enabled(ui, !busy, "导入").clicked() {
                 self.pick_backup(ui.ctx());
             }
         });
@@ -585,7 +589,7 @@ impl DataPage {
             )));
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = theme::GAP_S;
-                if button(ui, "确认导入").clicked() && !busy {
+                if button_enabled(ui, !busy, "确认导入").clicked() {
                     self.start_import(ui.ctx(), db_path, path.clone());
                     outcome.close_db = true;
                     self.pending_import = None;
@@ -618,7 +622,7 @@ impl DataPage {
                     size_text(entry.bytes)
                 )));
                 if entry.importable {
-                    if button(ui, "导入").clicked() && !busy {
+                    if button_enabled(ui, !busy, "导入").clicked() {
                         pick = Some(entry.path.clone());
                     }
                 } else if let Some(problem) = &entry.problem {
@@ -1095,13 +1099,18 @@ fn meta(text: impl Into<String>) -> RichText {
     RichText::new(text.into()).size(theme::FONT_HINT)
 }
 
-fn button(ui: &mut Ui, text: &str) -> egui::Response {
+fn button_enabled(ui: &mut Ui, enabled: bool, text: &str) -> egui::Response {
     let height = theme::control_height();
-    ui.add(
+    ui.add_enabled(
+        enabled,
         egui::Button::new(body(text))
             .min_size(egui::vec2(0.0, height))
             .corner_radius(6),
     )
+}
+
+fn button(ui: &mut Ui, text: &str) -> egui::Response {
+    button_enabled(ui, true, text)
 }
 
 /// 数据页需要知道配置里有没有 `data` 这个标签页——配置模块是它的上游，

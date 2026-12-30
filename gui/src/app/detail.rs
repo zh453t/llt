@@ -459,50 +459,45 @@ pub(super) fn entry_cell_ui(ui: &mut Ui, cell: egui::Rect, entry: &Entry<'_>) ->
         );
     }
     let weak = ui.visuals().weak_text_color();
-    // 尾部「查看 ▸」先量出来，摘要按剩下的宽度截断，长摘要不会压到箭头底下。
-    let arrow_width = 14.0;
-    let trailing = if entry.hint.is_empty() {
-        0.0
-    } else {
-        text_width(ui, entry.hint, egui::FontId::proportional(theme::FONT_META))
-            + theme::GAP_XS
-            + arrow_width
-            + theme::GAP_S
-    };
     let mut row = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(cell)
             .layout(Layout::left_to_right(Align::Center)),
     );
-    // 间距全由下面显式 `add_space` 给：留默认的 `item_spacing` 会和它叠成两倍，
-    // 格子会被撑宽、挤到叠字。
     row.spacing_mut().item_spacing.x = 0.0;
-    row.add_space(theme::GAP_S);
-    if let Some(open) = entry.arrow {
-        collapse_arrow(&mut row, open, weak);
-        row.add_space(theme::GAP_XS);
-    }
-    row.label(bold(entry.title).size(theme::FONT_BODY));
-    if !entry.summary.is_empty() {
-        row.add_space(theme::GAP_S);
-        let used = row.cursor().left() - cell.left();
-        let budget = (cell.width() - used - trailing).max(0.0);
-        row.allocate_ui_with_layout(
-            egui::vec2(budget, cell.height()),
-            Layout::left_to_right(Align::Center),
+    // 摘要按右侧实际宽度截断，长摘要不会压到箭头底下。
+    egui::Sides::new()
+        .height(cell.height())
+        .spacing(0.0)
+        .shrink_left()
+        .truncate()
+        .show(
+            &mut row,
             |ui| {
-                ui.add(egui::Label::new(meta(entry.summary).weak()).truncate());
+                ui.add_space(theme::GAP_S);
+                if let Some(open) = entry.arrow {
+                    collapse_arrow(ui, open, weak);
+                    ui.add_space(theme::GAP_XS);
+                }
+                ui.label(bold(entry.title).size(theme::FONT_BODY));
+                if !entry.summary.is_empty() {
+                    ui.add_space(theme::GAP_S);
+                    ui.add(
+                        egui::Label::new(meta(entry.summary).weak())
+                            .truncate()
+                            .show_tooltip_when_elided(entry.hover.is_empty()),
+                    );
+                }
+            },
+            |ui| {
+                if !entry.hint.is_empty() {
+                    ui.add_space(theme::GAP_S);
+                    collapse_arrow(ui, false, weak);
+                    ui.add_space(theme::GAP_XS);
+                    ui.label(meta(entry.hint).weak());
+                }
             },
         );
-    }
-    if !entry.hint.is_empty() {
-        row.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add_space(theme::GAP_S);
-            collapse_arrow(ui, false, weak);
-            ui.add_space(theme::GAP_XS);
-            ui.label(meta(entry.hint).weak());
-        });
-    }
     drop(row);
 
     let response = ui.interact(
@@ -634,8 +629,12 @@ pub(super) fn extras_ui(
         let cars: Vec<&str> = dining.iter().map(|car| car.coach.trim()).collect();
         let text = cars.join("、");
         detail_row(ui, "餐车", |ui| {
-            ui.add(egui::Label::new(RichText::new(&text).size(theme::FONT_BODY)).truncate())
-                .on_hover_text(text);
+            ui.add(
+                egui::Label::new(RichText::new(&text).size(theme::FONT_BODY))
+                    .truncate()
+                    .show_tooltip_when_elided(false),
+            )
+            .on_hover_text(text);
         });
     }
 

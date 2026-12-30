@@ -57,94 +57,75 @@ pub(super) fn header_ui(
     screen: egui::Vec2,
 ) {
     let route = format!("{} → {}", detail.summary.first, detail.summary.last);
-    ui.horizontal(|ui| {
-        // 先把右侧按钮/上一个车次的宽度量出来留好：`right_to_left` 是叠加，
-        // 不预留的话长车次号（K1061/K1064）会把「始发 → 终到」压到按钮底下。
-        let reserve = {
-            let pad = 2.0 * ui.spacing().button_padding.x;
-            let measure = |text: &str| {
-                ui.ctx().fonts_mut(|fonts| {
-                    fonts
-                        .layout_no_wrap(
-                            text.to_owned(),
-                            egui::FontId::proportional(theme::FONT_META),
-                            egui::Color32::PLACEHOLDER,
-                        )
-                        .size()
-                        .x
-                })
-            };
-            let close = measure(state.close_label) + pad;
-            let previous = previous
-                .map(|(_, code)| measure(&format!("← {code}")) + theme::GAP_S)
-                .unwrap_or(0.0);
-            let columns = measure("列设置") + pad + theme::GAP_S;
-            close + previous + columns + theme::GAP_S
-        };
-        let title_width = (ui.available_width() - reserve).max(96.0);
-        // 标题块的高度：单行取车次那一行，双行取两行之和；再按行高（= 右侧按钮高）
-        // 上下各留一半，让文字与按钮在垂直方向对齐。
-        let line_height = |id: egui::FontId| ui.ctx().fonts_mut(|fonts| fonts.row_height(&id));
-        let code_h = line_height(egui::FontId::new(theme::FONT_CODE, fonts::bold_family()));
-        let route_h = line_height(egui::FontId::proportional(theme::FONT_BODY));
-        let content_h = code_h + route_h;
-        let single_line_h = code_h.max(route_h);
-        let row_height = theme::control_height().max(content_h);
-        ui.allocate_ui_with_layout(
-            egui::vec2(title_width, row_height),
-            Layout::top_down(Align::Min),
-            |ui| {
-                // 一行放不下就整体换行（车次一行、始发 → 终到一行），
-                // 而不是把「哈尔滨西」从中间掰开或被返回按钮压住。
-                let route_width = ui.ctx().fonts_mut(|fonts| {
-                    fonts
-                        .layout_no_wrap(
-                            route.clone(),
-                            egui::FontId::proportional(theme::FONT_BODY),
-                            egui::Color32::PLACEHOLDER,
-                        )
-                        .size()
-                        .x
-                });
-                let code_width = ui.ctx().fonts_mut(|fonts| {
-                    fonts
-                        .layout_no_wrap(
-                            detail.summary.code.clone(),
-                            egui::FontId::new(theme::FONT_CODE, fonts::bold_family()),
-                            egui::Color32::PLACEHOLDER,
-                        )
-                        .size()
-                        .x
-                });
-                let fits = code_width + theme::GAP_S + route_width <= title_width;
-                let two_lines = compact && !fits;
-                let content = if two_lines { content_h } else { single_line_h };
-                // 单行时按「行盒」居中，字形（等宽数字 + 汉字）看上去仍比右侧按钮低
-                // 约 6 点：24 点字的下缘比 13 点按钮文字更低。往上抬一档补偿掉。
-                let bias = if two_lines { 0.0 } else { 9.0 };
-                ui.add_space(((row_height - content) / 2.0 - bias).max(0.0));
-                if two_lines {
-                    // 两行：车次在上、始发 → 终到在下，靠左对齐。
-                    ui.label(bold(&detail.summary.code).size(theme::FONT_CODE));
-                    ui.add(egui::Label::new(
-                        RichText::new(&route).size(theme::FONT_BODY),
-                    ))
-                    .on_hover_text(&route);
-                } else if compact {
-                    ui.horizontal(|ui| {
+    // 标题块的高度：单行取车次那一行，双行取两行之和；再按行高（= 右侧按钮高）
+    // 上下各留一半，让文字与按钮在垂直方向对齐。
+    let line_height = |id: egui::FontId| ui.ctx().fonts_mut(|fonts| fonts.row_height(&id));
+    let code_h = line_height(egui::FontId::new(theme::FONT_CODE, fonts::bold_family()));
+    let route_h = line_height(egui::FontId::proportional(theme::FONT_BODY));
+    let content_h = code_h + route_h;
+    let single_line_h = code_h.max(route_h);
+    let row_height = theme::control_height().max(content_h);
+    egui::Sides::new().height(row_height).shrink_left().show(
+        ui,
+        |ui| {
+            // 右侧按钮区由 Sides 按实际宽度让位，左侧标题拿到剩余宽度再决定单行还是双行。
+            let title_width = ui.available_width();
+            ui.allocate_ui_with_layout(
+                egui::vec2(title_width, row_height),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    // 一行放不下就整体换行（车次一行、始发 → 终到一行），
+                    // 而不是把「哈尔滨西」从中间掰开或被返回按钮压住。
+                    let route_width = ui.ctx().fonts_mut(|fonts| {
+                        fonts
+                            .layout_no_wrap(
+                                route.clone(),
+                                egui::FontId::proportional(theme::FONT_BODY),
+                                egui::Color32::PLACEHOLDER,
+                            )
+                            .size()
+                            .x
+                    });
+                    let code_width = ui.ctx().fonts_mut(|fonts| {
+                        fonts
+                            .layout_no_wrap(
+                                detail.summary.code.clone(),
+                                egui::FontId::new(theme::FONT_CODE, fonts::bold_family()),
+                                egui::Color32::PLACEHOLDER,
+                            )
+                            .size()
+                            .x
+                    });
+                    let fits = code_width + theme::GAP_S + route_width <= title_width;
+                    let two_lines = compact && !fits;
+                    let content = if two_lines { content_h } else { single_line_h };
+                    // 单行时按「行盒」居中，字形（等宽数字 + 汉字）看上去仍比右侧按钮低
+                    // 约 6 点：24 点字的下缘比 13 点按钮文字更低。往上抬一档补偿掉。
+                    let bias = if two_lines { 0.0 } else { 9.0 };
+                    ui.add_space(((row_height - content) / 2.0 - bias).max(0.0));
+                    if two_lines {
+                        // 两行：车次在上、始发 → 终到在下，靠左对齐。
                         ui.label(bold(&detail.summary.code).size(theme::FONT_CODE));
-                        ui.add_space(theme::GAP_S);
                         ui.add(egui::Label::new(
                             RichText::new(&route).size(theme::FONT_BODY),
                         ))
                         .on_hover_text(&route);
-                    });
-                } else {
-                    ui.label(bold(&detail.summary.code).size(theme::FONT_CODE));
-                }
-            },
-        );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    } else if compact {
+                        ui.horizontal(|ui| {
+                            ui.label(bold(&detail.summary.code).size(theme::FONT_CODE));
+                            ui.add_space(theme::GAP_S);
+                            ui.add(egui::Label::new(
+                                RichText::new(&route).size(theme::FONT_BODY),
+                            ))
+                            .on_hover_text(&route);
+                        });
+                    } else {
+                        ui.label(bold(&detail.summary.code).size(theme::FONT_CODE));
+                    }
+                },
+            );
+        },
+        |ui| {
             if ui.add(egui::Button::new(meta(state.close_label))).clicked() {
                 state.close = true;
             }
@@ -168,8 +149,8 @@ pub(super) fn header_ui(
                     state.back = Some(DetailLink::PreviousTrain(index));
                 }
             }
-        });
-    });
+        },
+    );
     if !compact {
         ui.add_space(2.0);
         ui.label(RichText::new(&route).size(theme::FONT_BODY));
@@ -304,8 +285,19 @@ pub(super) fn scrollable_table<R>(
     header_height: f32,
     build: impl FnOnce(&mut Ui) -> R,
 ) -> R {
-    // 滚动区是 `auto_shrink([false, false])`，会吃满当前可用高度：`height` 只当内容高度
-    // 用，它在下面还会继续要屏幕。要它「就占这么高」得先拿 [`fixed_height`] 框住。
+    scrollable_table_with_max_height(ui, salt, height, header_height, None, build)
+}
+
+/// 同 [`scrollable_table`]，但可以把滚动区外框高度封顶在 `max_height`，
+/// 下面还能继续叠控件（例如详情右栏的经由入口）。
+pub(super) fn scrollable_table_with_max_height<R>(
+    ui: &mut Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+    height: f32,
+    header_height: f32,
+    max_height: Option<f32>,
+    build: impl FnOnce(&mut Ui) -> R,
+) -> R {
     // 滚动条做成「浮动 + 细」：平时不占位、几乎看不见，拖动时才浮出来一点。
     // 注意必须**继承**当前 style 再改宽度：新建一份 `ScrollStyle::floating()`
     // 会把 `kinetic.rubber_band` 一并拉回默认的「开」，边界橡皮筋就又回来了。
@@ -315,10 +307,14 @@ pub(super) fn scrollable_table<R>(
     // `scope` 让样式改动只活在这个滚动区里，不污染同一页后面的控件。
     ui.scope(|ui| {
         ui.style_mut().spacing.scroll = scroll_style;
-        egui::ScrollArea::both()
+        let mut scroll = egui::ScrollArea::both()
             .id_salt((salt, "scroll"))
             .auto_shrink([false, false])
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded);
+        if let Some(max_height) = max_height {
+            scroll = scroll.max_height(max_height);
+        }
+        scroll
             .show(ui, |ui| {
                 let width = ui.available_width();
                 ui.allocate_ui_with_layout(
@@ -336,17 +332,6 @@ pub(super) fn scrollable_table<R>(
             .inner
     })
     .inner
-}
-
-/// 把 `build` 框在一个固定高度的子 Ui 里，返回它的结果。
-///
-/// [`scrollable_table`] 里的滚动区是 `auto_shrink([false, false])`，会吃满当前可用高度——
-/// 直接调它再往下叠控件，那一片就落到容器底边外面：详情底部面板的经由入口就这么掉出了
-/// 窗口（鼠标点不到、手机也少了这个入口）。框一层后表格只占给定的这块高。
-pub(super) fn fixed_height<R>(ui: &mut Ui, height: f32, build: impl FnOnce(&mut Ui) -> R) -> R {
-    let size = egui::vec2(ui.available_width(), height);
-    ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), build)
-        .inner
 }
 
 /// 算每列宽度与内容总宽。
@@ -408,9 +393,6 @@ pub(super) fn table_specs<C: Copy>(
 
 /// Esc 一次只关最上面的一层。
 pub(super) enum EscapeTarget {
-    CustomSheet,
-    FilterSheet,
-    Columns,
     ViaPage,
     ViaSide,
     Detail,
@@ -748,7 +730,7 @@ pub(crate) fn table_keys(
 }
 
 #[cfg(test)]
-pub(super) mod fixed_height_tests {
+pub(super) mod max_height_tests {
     use super::*;
 
     /// 跟在一张滚动表格下面的控件（详情底部面板里的「经由」入口）不能掉出栏外。
@@ -764,9 +746,14 @@ pub(super) mod fixed_height_tests {
         let mut output = ctx.run_ui(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.allocate_ui_with_layout(column, Layout::top_down(Align::Min), |ui| {
-                    fixed_height(ui, 320.0, |ui| {
-                        scrollable_table(ui, "fixed_height_test", 320.0, 30.0, |_| {});
-                    });
+                    scrollable_table_with_max_height(
+                        ui,
+                        "max_height_test",
+                        320.0,
+                        30.0,
+                        Some(320.0),
+                        |_| {},
+                    );
                     ui.add_space(theme::GAP_S);
                     trigger = ui.label("经由").rect;
                 });
@@ -776,7 +763,7 @@ pub(super) mod fixed_height_tests {
         output.textures_delta.clear();
         assert!(
             trigger.bottom() <= column.y + 0.5,
-            "入口画到了栏外：{trigger:?}，栏高 {}。表格吃满了剩余高度，`fixed_height` 没起作用？",
+            "入口画到了栏外：{trigger:?}，栏高 {}。滚动区吃满了剩余高度，`max_height` 没起作用？",
             column.y
         );
     }

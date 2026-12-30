@@ -178,18 +178,13 @@ pub(super) fn table_widths<C: Copy>(
 }
 
 /// 指针按下到现在多久（秒）。调宽与表头换序共用一份计时。
-///
-/// egui 没有公开 `press_start_time()`，自己按 `salt` 记一笔。
-pub(super) fn pointer_held(ui: &Ui, salt: &str) -> f64 {
-    let press_id = egui::Id::unique((salt, "resize_press_at"));
-    let now = ui.input(|input| input.time);
-    if ui.input(|input| input.pointer.any_pressed()) {
-        ui.data_mut(|data| data.insert_temp(press_id, now));
-    } else if !ui.input(|input| input.pointer.any_down()) {
-        ui.data_mut(|data| data.remove::<f64>(press_id));
-    }
-    ui.data(|data| data.get_temp::<f64>(press_id))
-        .map_or(0.0, |start| now - start)
+pub(super) fn pointer_held(ui: &Ui) -> f64 {
+    ui.input(|input| {
+        input
+            .pointer
+            .press_start_time()
+            .map_or(0.0, |start| input.time - start)
+    })
 }
 
 /// 表头文字水平拖动换列序：指针越过相邻列的中线就把这两列换位。
@@ -206,7 +201,7 @@ pub(super) fn table_header_drag<C: Copy>(
     movable: fn(C) -> bool,
 ) {
     let touch = theme::pointer() == theme::Pointer::Touch;
-    let armed = !touch || pointer_held(ui, salt) >= RESIZE_LONG_PRESS;
+    let armed = !touch || pointer_held(ui) >= RESIZE_LONG_PRESS;
     let drag_id = egui::Id::unique((salt, "head_drag"));
     // 存的是 `Option<usize>`，取出来也是 `Option<Option<usize>>`，要再摊平一次。
     let mut dragged: Option<usize> = ui.data(|data| data.get_temp(drag_id)).flatten();
@@ -310,7 +305,7 @@ pub(super) fn apply_resize_drag<C: Copy>(
         return;
     }
     let touch = theme::pointer() == theme::Pointer::Touch;
-    if touch && pointer_held(ui, salt) < RESIZE_LONG_PRESS {
+    if touch && pointer_held(ui) < RESIZE_LONG_PRESS {
         return;
     }
     let (pointer, down, released) = ui.input(|input| {
@@ -393,7 +388,7 @@ pub(super) fn table_resize_handles<C: Copy>(
     let top = first_row.top() - header_height;
     let band_bottom = first_row.top();
 
-    let armed = !touch || pointer_held(ui, salt) >= RESIZE_LONG_PRESS;
+    let armed = !touch || pointer_held(ui) >= RESIZE_LONG_PRESS;
 
     let idle = ui.visuals().widgets.noninteractive.bg_stroke;
     let hot = ui.visuals().widgets.active.bg_stroke;

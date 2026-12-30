@@ -38,7 +38,8 @@ pub const DEFAULT_WINDOW_SIZE: [f32; 2] = [1600.0, 1000.0];
 /// 屏幕四周被系统栏（状态栏 / 导航栏 / 刘海）遮住的宽度，单位是**物理像素**。
 ///
 /// 桌面恒为 0；Android 的窗口是 edge-to-edge 的，顶栏会压在状态栏下面，
-/// 所以要自己让开（egui-winit 只在 iOS 上填 `safe_area_insets`）。
+/// 所以要自己让开（egui-winit 只在 iOS 上填 `safe_area_insets`，界面在
+/// `raw_input_hook` 里把它补进 `RawInput::safe_area_insets`）。
 /// 存物理像素、用的时候再除以 `pixels_per_point`，屏幕密度变化时不会算错。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ScreenInsets {
@@ -80,7 +81,7 @@ const DESKTOP_GPU_CANDIDATES: &[wgpu::Backends] = &[
 ///
 /// 桌面是固定值（全 0）；Android 上窗口的 `WindowInsets` 要等第一次布局后才有值，
 /// `android_main` 刚被调用时拿到的是 null，软键盘弹出/收起与旋转屏幕也会改它，
-/// 所以给一个回调，由界面在需要时再问（见 `app/mod.rs` 的 `safe_insets`）。
+/// 所以给一个回调，由界面在 `raw_input_hook` 里按需再问并写进 `RawInput`。
 #[derive(Clone)]
 pub enum Insets {
     Fixed(ScreenInsets),
@@ -210,9 +211,9 @@ pub trait SystemBars: Send + Sync {
 ///
 /// 桌面不用它：egui-winit 把 winit 报的 `Window::theme()` 填进 `RawInput::system_theme`，
 /// egui 自己就跟着系统走。Android 的 winit 后端 `theme()` 恒为 `None`（0.30 里还是空
-/// 实现），「跟随系统」于是退到 egui 的 `fallback_theme`（默认深色）——系统明明是浅色，
-/// 界面还是深色（真机实测）。Android 侧自己读一次，界面拿它当系统主题（见
-/// `app::LltApp::sync_system_theme`）。
+/// 实现），「跟随系统」于是退到 egui 的兜底主题（默认深色）——系统明明是浅色，
+/// 界面还是深色（真机实测）。Android 侧自己读一次，界面在 `raw_input_hook` 里把它
+/// 补进 `RawInput::system_theme`。
 ///
 /// 值由平台侧缓存（系统切换深浅色时 `onConfigurationChanged` 会报一次），界面每帧问
 /// 一次也只是查一个原子量，不过 JNI。桌面传 `None`。
