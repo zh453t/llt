@@ -29,7 +29,8 @@ use eframe::wgpu;
 /// 平台侧（Android 的 `ime.rs`）也要用 egui 的类型，这里转出去一份。
 pub use eframe::egui;
 
-/// 窗口标题 / 任务列表里的应用名。
+/// 窗口标题 / 任务列表里的默认应用名（中文）；实际标题按 `ui.locale` 取
+/// [`llt_i18n::Key::AppTitle`]，此常量保留给需要中文兜底的调用方。
 pub const APP_TITLE: &str = "路路通时刻表";
 
 /// 默认窗口大小（逻辑点）。Android 上由系统决定尺寸，这个值不生效。
@@ -240,11 +241,66 @@ pub trait SystemTheme: Send + Sync {
     }
 }
 
+/// 系统界面语言探测。
+///
+/// 与 [`SystemTheme`] 同样的道理：egui/eframe 没有系统语言接口，Android 与桌面各自在
+/// 平台侧读一次并缓存；界面只在启动或解析「跟随系统」时问一次，不逐帧过 JNI/注册表。
+pub trait SystemLocale: Send + Sync {
+    /// 系统语言标签（BCP-47 或 `LANG` 形式，如 `zh-CN` / `en_US.UTF-8`）；
+    /// 读不到时返回 `None`，界面回落到旧默认的简体中文。
+    fn language_tag(&self) -> Option<String>;
+}
+
+/// 固定值缓存：桌面启动时算一次，Android 在 `attach` 时读一次。
+struct FixedSystemLocale(Option<String>);
+
+impl SystemLocale for FixedSystemLocale {
+    fn language_tag(&self) -> Option<String> {
+        self.0.clone()
+    }
+}
+
+/// 桌面系统语言标签。
+///
+/// Windows 走 `GetUserDefaultUILanguage`（系统 UI 语言，和开始菜单/设置一致；比 `LANG`
+/// 环境变量可靠，也不需要新增依赖）；其它桌面先读 `LC_ALL` / `LC_MESSAGES` / `LANG`，
+/// 都拿不到时返回 `None`（界面回落中文）。Android 由 `android/` 包自己注入，不走这里。
+fn desktop_language_tag() -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetUserDefaultUILanguage() -> u16;
+        }
+        // SAFETY: Win32 无参查询函数，任何线程都可调用。
+        let langid = unsafe { GetUserDefaultUILanguage() };
+        let primary = langid & 0x03ff;
+        let tag = match primary {
+            0x04 => "zh-CN".to_owned(), // LANG_CHINESE
+            0x09 => "en-US".to_owned(), // LANG_ENGLISH
+            0x11 => "ja-JP".to_owned(), // LANG_JAPANESE
+            other => format!("und-{other:04x}"),
+        };
+        Some(tag)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+            if let Ok(value) = std::env::var(key)
+                && !value.trim().is_empty()
+            {
+                return Some(value);
+            }
+        }
+        None
+    }
+}
+
 /// 平台差异的唯一入口：界面只认这个结构体，不再各自传参。
 ///
 /// 桌面与 Android 的差别全在这里：系统栏缩进、系统输入法、指针类型、数据目录、
-/// 文件选择器、系统栏图标颜色、系统深浅色、返回键。以后再加平台能力（剪贴板等）加字段
-/// 即可，`run_with` 与 `LltApp::new` 不必再改签名。
+/// 文件选择器、系统栏图标颜色、系统深浅色、系统语言、返回键。以后再加平台能力（剪贴板等）
+/// 加字段即可，`run_with` 与 `LltApp::new` 不必再改签名。
 pub struct Platform {
     /// 系统栏（状态栏 / 导航栏 / 刘海 / 软键盘）占的像素；桌面恒为 0。
     pub insets: Insets,
@@ -262,6 +318,8 @@ pub struct Platform {
     pub bars: Option<Arc<dyn SystemBars>>,
     /// 系统深浅色；桌面是 `None`（winit 每帧把系统主题填进 `RawInput`）。
     pub system_theme: Option<Arc<dyn SystemTheme>>,
+    /// 系统界面语言探测；桌面与 Android 都注入，测试可传固定值。
+    pub system_locale: Option<Arc<dyn SystemLocale>>,
     /// 额外字体目录（Android 把内置的中文粗体解到应用目录，放这里；桌面为空）。
     pub font_dirs: Vec<PathBuf>,
     /// 启动时怎么挑渲染后端（桌面按候选顺序探测，Android 交给 wgpu）。
@@ -291,6 +349,7 @@ impl Platform {
             control: None,
             bars: None,
             system_theme: None,
+            system_locale: Some(Arc::new(FixedSystemLocale(desktop_language_tag()))),
             font_dirs: Vec::new(),
             gpu: GpuPick::Probe(DESKTOP_GPU_CANDIDATES),
             active_gpu: String::new(),
@@ -407,8 +466,16 @@ pub fn run_with(
     };
     options.wgpu_options = wgpu_options(backends);
 
+    // 窗口标题在建窗口前就要按配置/系统语言定下来；只读 `ui.locale`，无副作用。
+    let system_tag = platform
+        .system_locale
+        .as_ref()
+        .and_then(|probe| probe.language_tag());
+    let title_locale = config::load_ui_locale(&config_path).resolve(system_tag.as_deref());
+    let title = llt_i18n::text(llt_i18n::Key::AppTitle, title_locale);
+
     eframe::run_native(
-        APP_TITLE,
+        title,
         options,
         Box::new(move |cc| {
             Ok(Box::new(app::LltApp::new(

@@ -1980,6 +1980,7 @@ dependencies = [
  "eframe",
  "egui_extras",
  "jiff",
+ "llt-i18n",
  "lltdata",
  "lltdb",
  "lltnet",
@@ -1999,6 +2000,10 @@ dependencies = [
  "jni 0.21.1",
  "llt-gui",
 ]
+
+[[package]]
+name = "llt-i18n"
+version = "0.5.1"
 
 [[package]]
 name = "lltdata"

@@ -2138,6 +2138,7 @@ dependencies = [
  "egui_inspection",
  "egui_kittest",
  "jiff",
+ "llt-i18n",
  "lltdata",
  "lltdb",
  "lltnet",
@@ -2147,6 +2148,10 @@ dependencies = [
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "llt-i18n"
+version = "0.5.1"
 
 [[package]]
 name = "lltdata"

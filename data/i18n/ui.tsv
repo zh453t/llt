@@ -1,0 +1,32 @@
+key	zh-CN	en	ja	note
+AppTitle	路路通时刻表	Lulutong Timetable	路路通時刻表	窗口标题 / 应用名
+TabOd	站站	Journey	駅間	标签页：站站查询
+TabTrain	车次	Train	列車	标签页：车次查询
+TabStation	车站	Station	駅	标签页：车站查询
+TabSettings	设置	Settings	設定	标签页：设置
+TabOdTitle	站站查询	Journey search	駅間検索	触屏顶栏页名
+TabTrainTitle	车次查询	Train search	列車検索	触屏顶栏页名
+TabStationTitle	车站查询	Station search	駅検索	触屏顶栏页名
+SettingsAppearance	外观	Appearance	外観	设置页栏目 / 小节标题
+SettingsTables	表格	Tables	表	设置页栏目
+SettingsStartup	启动	Startup	起動	设置页栏目 / 小节标题
+SettingsHistory	搜索历史	Search history	検索履歴	设置页栏目 / 小节标题
+SettingsData	数据	Data	データ	设置页栏目 / 小节标题
+SettingsAbout	关于	About	このアプリについて	设置页栏目
+SettingsAboutHeading	配置与关于	Config & About	設定とこのアプリについて	设置页关于小节标题
+Theme	深浅色	Theme	テーマ	设置页外观：深浅色
+FollowSystem	跟随系统	Follow system	システムに合わせる	主题 / 语言：跟随系统
+Light	浅色	Light	ライト	浅色主题
+Dark	深色	Dark	ダーク	深色主题
+InterfaceScale	界面缩放	Interface scale	表示倍率	设置页外观
+TableRowHeight	表格行高	Table row height	表の行の高さ	设置页外观
+RenderBackend	渲染后端	Render backend	描画バックエンド	设置页外观
+Auto	自动	Auto	自動	自动选择渲染后端
+RestartToApply	重启后生效	Takes effect after restart	再起動後に反映	渲染后端切换提示
+Reset	重置	Reset	リセット	百分比设置行复位按钮
+Language	语言	Language	言語	设置页外观：界面语言
+DataLanguage	数据语言	Data language	データの言語	设置页外观：数据库内容显示语言
+FollowInterface	跟随界面	Follow interface	表示言語に合わせる	数据语言：跟随界面
+DataLanguageNote	站名、线路等为本地化显示，缺译时显示中文原名	Place and line names are localized; the original Chinese is shown when a translation is missing.	駅名・路線名などはローカライズして表示し、訳がない場合は中国語の原名を表示します。	数据语言说明
+SwitchToRoute	路线视图	Route view	路線表示	视图切换：去路线视图
+SwitchToTable	表格视图	Table view	表表示	视图切换：去表格视图

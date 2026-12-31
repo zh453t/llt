@@ -8,7 +8,7 @@
       2. cargo fmt --all -- --check
       3. cargo clippy --workspace --all-targets -- -D warnings
       4. cargo test --workspace
-      5. cargo doc -p lltdb -p lltdata -p lltnet --no-deps（RUSTDOCFLAGS=-D warnings）
+      5. cargo doc -p llt-i18n -p lltdb -p lltdata -p lltnet --no-deps（RUSTDOCFLAGS=-D warnings）
 
     测试默认读仓库提交的 fixtures\llt-timetable.sqlite，不依赖本机 out/ 数据；
     想拿完整本机库验证时设 LLT_TEST_DB=<库路径>。
@@ -88,8 +88,8 @@ try {
         try {
             $rustdocFlags = if ($previous) { "$previous -D warnings" } else { '-D warnings' }
             [Environment]::SetEnvironmentVariable('RUSTDOCFLAGS', $rustdocFlags, 'Process')
-            Invoke-Cargo 'cargo doc -p lltdb -p lltdata -p lltnet --no-deps' @(
-                'doc', '-p', 'lltdb', '-p', 'lltdata', '-p', 'lltnet', '--no-deps'
+            Invoke-Cargo 'cargo doc -p llt-i18n -p lltdb -p lltdata -p lltnet --no-deps' @(
+                'doc', '-p', 'llt-i18n', '-p', 'lltdb', '-p', 'lltdata', '-p', 'lltnet', '--no-deps'
             )
         } finally {
             [Environment]::SetEnvironmentVariable('RUSTDOCFLAGS', $previous, 'Process')

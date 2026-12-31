@@ -17,6 +17,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use eframe::egui::{self, FontData, FontFamily};
+use llt_i18n::Locale;
 use memmap2::Mmap;
 
 /// 随包带的字体（Android 解到应用目录，见 `Platform::font_dirs`）。
@@ -24,6 +25,11 @@ use memmap2::Mmap;
 /// 它既是 Android 的粗体（系统里只有常规体），也是符号兜底：系统 CJK 不一定有
 /// `⇌`（交换按钮）这类符号，把它挂在字体链末尾，只在前面的字体都没有该字形时生效。
 const BUNDLED_FONT: &str = "llt-bold.otf";
+
+/// Android 日文粗体子集（P4 随包补齐；现在文件不存在时 `load_face` 返回 `None`，
+/// 粗体退回日文常规体，不会拿简体中文粗体顶替出中文字形）。
+#[cfg(target_os = "android")]
+const BUNDLED_FONT_JA: &str = "llt-bold-jp.otf";
 
 /// 一套中文字体：正文与**同族**粗体成对出现。
 ///
@@ -52,7 +58,7 @@ impl Family {
 /// 只有「装了 Normal 没装 Regular」这种组合才会命中）和 `simhei.ttf`（黑体比雅黑 Bold
 /// 重一档，用来兜底粗体会让整页字重跳）。
 #[cfg(not(target_os = "android"))]
-const FAMILIES: &[Family] = &[
+const FAMILIES_ZH: &[Family] = &[
     Family::pair(
         ("SourceHanSansCN-Regular.otf", None),
         ("SourceHanSansCN-Bold.otf", None),
@@ -96,7 +102,7 @@ const FAMILIES: &[Family] = &[
 /// 一张都对不上时汉字会变成豆腐块。后面几项是给预装可变字重 `NotoSansCJK-VF` 或
 /// 「Noto Sans SC」分体文件的机型留的。
 #[cfg(target_os = "android")]
-const FAMILIES: &[Family] = &[
+const FAMILIES_ZH: &[Family] = &[
     Family::pair(
         ("NotoSansCJK-Regular.ttc", Some("NotoSansCJKsc-Regular")),
         (BUNDLED_FONT, None),
@@ -109,6 +115,55 @@ const FAMILIES: &[Family] = &[
     Family::pair(("NotoSansSC-Regular.otf", None), (BUNDLED_FONT, None)),
 ];
 
+/// 日文字体候选（桌面）：优先日文字形，简体中文作为缺字回退。
+#[cfg(not(target_os = "android"))]
+const FAMILIES_JA: &[Family] = &[
+    Family::pair(
+        ("SourceHanSansJP-Regular.otf", None),
+        ("SourceHanSansJP-Bold.otf", None),
+    ),
+    Family::pair(
+        ("NotoSansCJKjp-Regular.otf", None),
+        ("NotoSansCJKjp-Bold.otf", None),
+    ),
+    Family::pair(
+        ("NotoSansCJK-Regular.ttc", Some("NotoSansCJKjp-Regular")),
+        ("NotoSansCJK-Bold.ttc", Some("NotoSansCJKjp-Bold")),
+    ),
+    Family::pair(
+        ("NotoSansJP-Regular.otf", None),
+        ("NotoSansJP-Bold.otf", None),
+    ),
+    // Windows 10/11 自带的 Yu Gothic UI；粗体与正文用同族（YuGothB.ttc 里的 YuGothic-Bold）。
+    Family::pair(
+        ("YuGothR.ttc", Some("YuGothic-Regular")),
+        ("YuGothB.ttc", Some("YuGothic-Bold")),
+    ),
+];
+
+/// 日文字体候选（Android）：系统 Noto CJK 的 JP face + 日文粗体子集。
+#[cfg(target_os = "android")]
+const FAMILIES_JA: &[Family] = &[
+    Family::pair(
+        ("NotoSansCJK-Regular.ttc", Some("NotoSansCJKjp-Regular")),
+        (BUNDLED_FONT_JA, None),
+    ),
+    Family::pair(
+        ("NotoSansCJK-VF.otf.ttc", Some("NotoSansCJKjp-Regular")),
+        (BUNDLED_FONT_JA, None),
+    ),
+    Family::pair(("NotoSansCJKjp-Regular.otf", None), (BUNDLED_FONT_JA, None)),
+    Family::pair(("NotoSansJP-Regular.otf", None), (BUNDLED_FONT_JA, None)),
+];
+
+/// 按界面语言挑主字族表；英文界面下中文数据仍走简体候选，日文走日文候选。
+fn families_for(locale: Locale) -> &'static [Family] {
+    match locale {
+        Locale::Ja => FAMILIES_JA,
+        Locale::ZhCn | Locale::En => FAMILIES_ZH,
+    }
+}
+
 /// emoji / 图标字体：中文与符号排在它们前面，只有它们都没有的字才轮到 emoji。
 const EMOJI_FONTS: [&str; 3] = ["egui-icons", "NotoEmoji-Regular", "emoji-icon-font"];
 
@@ -119,15 +174,29 @@ pub fn bold_family() -> FontFamily {
     FontFamily::Name(BOLD_FAMILY_NAME.into())
 }
 
-/// 装字体：挑一套中文字体（带同族粗体）与一个符号兜底，拉丁仍用 egui 自带的。
-pub fn install(ctx: &egui::Context, extra_dirs: &[PathBuf]) {
+/// 装字体：按界面语言挑一套 CJK 字族（带同族粗体）与一个符号兜底，拉丁仍用 egui 自带的。
+///
+/// 日文界面另外挂一条简体中文回退：日文字族缺简体字时仍能显示中文原名/未译数据。
+pub fn install(ctx: &egui::Context, extra_dirs: &[PathBuf], locale: Locale) {
     let dirs = search_dirs(extra_dirs);
-    let mut loaded = load(&dirs);
+    let mut loaded = load(&dirs, families_for(locale));
+    let mut fallback = if locale == Locale::Ja {
+        FAMILIES_ZH
+            .iter()
+            .find_map(|family| load_face(&dirs, family.regular))
+    } else {
+        None
+    };
+    // 没装任何日文字体时退回简体字族当主字体，至少不出现豆腐块。
+    if loaded.regular.is_none() {
+        loaded.regular = fallback.take();
+    }
     let mut fonts = egui::FontDefinitions::default();
     let regular = insert_data(&mut fonts, loaded.regular.take());
     let bold = insert_data(&mut fonts, loaded.bold.take());
+    let fallback = insert_data(&mut fonts, fallback);
     let symbol = insert_data(&mut fonts, loaded.symbol.take());
-    ctx.set_fonts(assemble(fonts, regular, bold, symbol));
+    ctx.set_fonts(assemble(fonts, regular, bold, fallback, symbol));
 }
 
 /// 把加载好的字体放进定义表，返回它在 `font_data` 里的键。
@@ -153,11 +222,15 @@ fn assemble(
     mut fonts: egui::FontDefinitions,
     regular: Option<String>,
     bold: Option<String>,
+    fallback: Option<String>,
     symbol: Option<String>,
 ) -> egui::FontDefinitions {
     for family in [FontFamily::Proportional, FontFamily::Monospace] {
+        let chain = fonts.families.entry(family).or_default();
         if let Some(name) = &regular {
-            let chain = fonts.families.entry(family).or_default();
+            insert_before_emoji(chain, name);
+        }
+        if let Some(name) = &fallback {
             insert_before_emoji(chain, name);
         }
     }
@@ -200,11 +273,11 @@ fn push_unique(chain: &mut Vec<String>, name: &str) {
     }
 }
 
-/// 按候选表挑第一套能用的正文（同族粗体优先，其次别族粗体），外加符号兜底。
-fn load(dirs: &[PathBuf]) -> Loaded {
+/// 按候选表挑第一套能用的正文（同族粗体优先，其次同表别族粗体），外加符号兜底。
+fn load(dirs: &[PathBuf], families: &[Family]) -> Loaded {
     let mut regular = None;
     let mut bold = None;
-    for family in FAMILIES {
+    for family in families {
         let Some(face) = load_face(dirs, family.regular) else {
             continue;
         };
@@ -213,9 +286,9 @@ fn load(dirs: &[PathBuf]) -> Loaded {
         break;
     }
     if bold.is_none() {
-        // 这一族只装了常规体（思源黑体常见）：拿别族的粗体顶上，
-        // 宁可字形不同，也不要把整页的加粗全丢掉。
-        bold = FAMILIES
+        // 这一族只装了常规体（思源黑体常见）：拿同一语言表里别族的粗体顶上，
+        // 宁可字形不同，也不要把整页的加粗全丢掉；不跨语言拿简体粗体顶日文。
+        bold = families
             .iter()
             .find_map(|family| load_face(dirs, family.bold));
     }
@@ -511,6 +584,7 @@ mod tests {
             Some("cjk".to_owned()),
             Some("cjk-bold".to_owned()),
             None,
+            None,
         );
         let prop = fonts
             .families
@@ -552,6 +626,7 @@ mod tests {
             Some("cjk".to_owned()),
             None,
             None,
+            None,
         );
         let bold = fonts.families.get(&bold_family()).expect("粗体族");
         assert_eq!(bold.first().map(String::as_str), Some("cjk"));
@@ -565,6 +640,7 @@ mod tests {
             egui::FontDefinitions::default(),
             Some("cjk".to_owned()),
             Some("cjk-bold".to_owned()),
+            None,
             Some("bundled".to_owned()),
         );
         for family in [FontFamily::Proportional, FontFamily::Monospace] {
@@ -590,7 +666,7 @@ mod tests {
     /// 候选表里每一族的正文与粗体必须是两个不同的键，否则会互相覆盖。
     #[test]
     fn each_family_pairs_two_distinct_keys() {
-        for family in FAMILIES {
+        for family in FAMILIES_ZH.iter().chain(FAMILIES_JA) {
             assert_ne!(
                 face_key(family.regular.0, family.regular.1),
                 face_key(family.bold.0, family.bold.1),
@@ -598,5 +674,45 @@ mod tests {
                 family.regular.0
             );
         }
+    }
+
+    /// 日文界面：JP 字族在简体回退之前，符号兜底仍在最后；粗体族也先走 JP 粗体。
+    #[test]
+    fn ja_chain_puts_japanese_before_chinese_fallback() {
+        let fonts = assemble(
+            egui::FontDefinitions::default(),
+            Some("ja".to_owned()),
+            Some("ja-bold".to_owned()),
+            Some("sc".to_owned()),
+            Some("bundled".to_owned()),
+        );
+        let prop = fonts
+            .families
+            .get(&FontFamily::Proportional)
+            .expect("正文族");
+        let ja = position(prop, "ja").expect("没有日文字体");
+        let sc = position(prop, "sc").expect("没有简体回退");
+        assert!(ja < sc, "日文字体应排在简体回退之前：{prop:?}");
+        assert_eq!(prop.last().map(String::as_str), Some("bundled"));
+        let bold = fonts.families.get(&bold_family()).expect("粗体族");
+        assert_eq!(bold.first().map(String::as_str), Some("ja-bold"));
+        assert!(
+            position(bold, "sc").is_some(),
+            "粗体族应接上回退链：{bold:?}"
+        );
+    }
+
+    #[test]
+    fn locale_picks_matching_family_table() {
+        let first = |locale| {
+            let family = &families_for(locale)[0];
+            face_key(family.regular.0, family.regular.1)
+        };
+        assert_eq!(first(Locale::ZhCn), first(Locale::En));
+        assert_ne!(
+            first(Locale::Ja),
+            first(Locale::ZhCn),
+            "日文候选表首位应是日文字族"
+        );
     }
 }

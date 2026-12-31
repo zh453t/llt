@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use eframe::egui;
 use eframe::wgpu;
 use jiff::civil::Date;
+use llt_i18n::Locale;
 use serde::{Deserialize, Serialize};
 
 use crate::history::History;
@@ -74,11 +75,75 @@ pub struct UiSettings {
     pub tab: Tab,
     /// 深浅色偏好（跟随系统 / 浅色 / 深色）。
     pub theme: ThemeChoice,
+    /// 界面语言（跟随系统 / 中文 / English / 日本語）。
+    pub locale: LocaleChoice,
     /// 桌面左侧查询栏（`query_rail`）拖出来的宽度（逻辑点，取整）。
     ///
     /// `None` = 没拖过，按窗口宽度比例（[`crate::theme::RAIL_WIDTH_RATIO`]）自适应；
     /// 有值时只在用户拖动边界时写回，窗口被动收窄的 clamp 不会覆盖它。
     pub rail_width: Option<u16>,
+}
+
+/// 界面语言偏好（落盘为 `system` / `zh-cn` / `en` / `ja`）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LocaleChoice {
+    /// 跟随系统语言；探测不到时回落简体中文。
+    #[default]
+    #[serde(rename = "system")]
+    System,
+    /// 简体中文。
+    #[serde(rename = "zh-cn")]
+    ZhCn,
+    /// English.
+    #[serde(rename = "en")]
+    En,
+    /// 日本語.
+    #[serde(rename = "ja")]
+    Ja,
+}
+
+impl LocaleChoice {
+    /// 按系统语言标签解析成最终界面语言。
+    pub fn resolve(self, system_tag: Option<&str>) -> Locale {
+        match self {
+            Self::System => Locale::from_system_tag(system_tag),
+            Self::ZhCn => Locale::ZhCn,
+            Self::En => Locale::En,
+            Self::Ja => Locale::Ja,
+        }
+    }
+}
+
+/// 数据语言偏好：站名、线路等数据库内容显示成哪种语言。
+///
+/// 目前只是配置与选择入口（P0）；数据译表在后续阶段接入，届时缺译一律回退中文原名。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DataLocaleChoice {
+    /// 跟随当前界面语言。
+    #[default]
+    #[serde(rename = "follow_ui")]
+    FollowUi,
+    /// 始终显示中文原名。
+    #[serde(rename = "zh-cn")]
+    ZhCn,
+    /// English.
+    #[serde(rename = "en")]
+    En,
+    /// 日本語.
+    #[serde(rename = "ja")]
+    Ja,
+}
+
+impl DataLocaleChoice {
+    /// 按当前界面语言解析成最终数据语言。
+    pub fn resolve(self, ui: Locale) -> Locale {
+        match self {
+            Self::FollowUi => ui,
+            Self::ZhCn => Locale::ZhCn,
+            Self::En => Locale::En,
+            Self::Ja => Locale::Ja,
+        }
+    }
 }
 
 /// 外观：一档「界面缩放」，再加一档「表格行高」。
@@ -274,19 +339,22 @@ impl Default for DetailSettings {
     }
 }
 
-/// 数据页的启动行为。
+/// 数据页的启动行为与数据显示语言。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DataSettings {
     /// 启动时静默检查线上数据版本；默认 true（与原有行为一致）。
     /// 关掉只是省一次启动请求，设置页里仍可手动「检查更新」。
     pub check_on_startup: bool,
+    /// 数据库内容（站名、线路等）的显示语言。
+    pub locale: DataLocaleChoice,
 }
 
 impl Default for DataSettings {
     fn default() -> Self {
         Self {
             check_on_startup: true,
+            locale: DataLocaleChoice::default(),
         }
     }
 }
@@ -346,6 +414,29 @@ pub fn load(path: &Path) -> (Settings, Option<String>) {
             )
         }
     }
+}
+
+/// 只读出 `ui.locale`。
+///
+/// 建窗口之前就要用它算本地化后的窗口标题；与 [`load_backend`] 一样**没有副作用**：
+/// 不改名坏文件、不出提示、缺字段用默认值，真正的解析与告警仍由 [`load`] 负责。
+pub fn load_ui_locale(path: &Path) -> LocaleChoice {
+    #[derive(Deserialize, Default)]
+    #[serde(default)]
+    struct UiOnly {
+        locale: LocaleChoice,
+    }
+    #[derive(Deserialize, Default)]
+    #[serde(default)]
+    struct Root {
+        ui: UiOnly,
+    }
+
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Root>(&text).ok())
+        .map(|root| root.ui.locale)
+        .unwrap_or_default()
 }
 
 /// 只读出 `render.backend`。
@@ -462,6 +553,7 @@ mod tests {
             ui: UiSettings {
                 tab: Tab::Station,
                 theme: ThemeChoice::Dark,
+                locale: LocaleChoice::En,
                 rail_width: Some(420),
             },
             train: TrainSettings {
@@ -485,6 +577,7 @@ mod tests {
             },
             data: DataSettings {
                 check_on_startup: false,
+                locale: DataLocaleChoice::Ja,
             },
             columns: ColumnSettings {
                 od: Some(vec![
@@ -577,6 +670,9 @@ mod tests {
         assert!(settings.detail.via_stations_only);
         // 缺 data 段时启动检查保持默认的 true。
         assert!(settings.data.check_on_startup);
+        // 缺 ui / data 段时语言回到跟随系统 / 跟随界面。
+        assert_eq!(settings.ui.locale, LocaleChoice::System);
+        assert_eq!(settings.data.locale, DataLocaleChoice::FollowUi);
         // 缺 ui 段时回到默认的第一页（站站）。
         assert_eq!(settings.ui.tab, Tab::Od);
         // 在线查询默认关闭，老配置文件不会突然联网。
@@ -645,6 +741,58 @@ mod tests {
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains("\"tab\": \"station\""), "{text}");
         assert_eq!(load(&path).0.ui.tab, Tab::Station);
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn locale_fields_round_trip_as_stable_codes() {
+        let dir = tempdir();
+        let path = dir.join(CONFIG_FILE);
+        save(&path, &sample()).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"locale\": \"en\""), "{text}");
+        assert!(text.contains("\"locale\": \"ja\""), "{text}");
+        let (loaded, _) = load(&path);
+        assert_eq!(loaded.ui.locale, LocaleChoice::En);
+        assert_eq!(loaded.data.locale, DataLocaleChoice::Ja);
+
+        fs::write(
+            &path,
+            r#"{ "ui": { "locale": "zh-cn" }, "data": { "locale": "follow_ui" } }"#,
+        )
+        .unwrap();
+        let (loaded, warning) = load(&path);
+        assert!(warning.is_none(), "{warning:?}");
+        assert_eq!(loaded.ui.locale, LocaleChoice::ZhCn);
+        assert_eq!(loaded.data.locale, DataLocaleChoice::FollowUi);
+        assert_eq!(load_ui_locale(&path), LocaleChoice::ZhCn);
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn locale_choices_resolve_system_and_data_fallbacks() {
+        assert_eq!(
+            LocaleChoice::System.resolve(Some("zh_CN.UTF-8")),
+            Locale::ZhCn
+        );
+        assert_eq!(LocaleChoice::System.resolve(Some("en-US")), Locale::En);
+        assert_eq!(LocaleChoice::System.resolve(Some("ja-JP")), Locale::Ja);
+        assert_eq!(LocaleChoice::System.resolve(Some("fr-FR")), Locale::En);
+        assert_eq!(LocaleChoice::System.resolve(None), Locale::ZhCn);
+        assert_eq!(LocaleChoice::Ja.resolve(Some("en-US")), Locale::Ja);
+
+        assert_eq!(DataLocaleChoice::FollowUi.resolve(Locale::Ja), Locale::Ja);
+        assert_eq!(DataLocaleChoice::ZhCn.resolve(Locale::En), Locale::ZhCn);
+        assert_eq!(DataLocaleChoice::En.resolve(Locale::ZhCn), Locale::En);
+    }
+
+    #[test]
+    fn load_ui_locale_is_side_effect_free_for_broken_files() {
+        let dir = tempdir();
+        let path = dir.join(CONFIG_FILE);
+        fs::write(&path, b"{ broken").unwrap();
+        assert_eq!(load_ui_locale(&path), LocaleChoice::System);
+        assert!(path.exists(), "只读标题语言不应把坏文件改名");
         fs::remove_dir_all(dir).ok();
     }
 

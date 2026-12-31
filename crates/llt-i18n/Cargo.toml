@@ -1,0 +1,10 @@
+[package]
+name = "llt-i18n"
+version.workspace = true
+edition.workspace = true
+description = "路路通三语（zh-CN / en / ja）界面文案与数据译表"
+publish = false
+
+[lib]
+name = "llt_i18n"
+path = "src/lib.rs"

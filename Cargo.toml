@@ -1,5 +1,5 @@
 [workspace]
-members = ["cli", "gui", "crates/lltdb", "crates/lltdata", "crates/lltnet"]
+members = ["cli", "gui", "crates/llt-i18n", "crates/lltdb", "crates/lltdata", "crates/lltnet"]
 # Android 的 cdylib 入口是独立包（各自一份 Cargo.lock，只在交叉编译时构建），
 # 不参与工作区的 build/test，桌面构建仍然只产出两个可执行文件。
 exclude = ["android"]
@@ -10,6 +10,7 @@ version = "0.5.1"
 edition = "2024"
 
 [workspace.dependencies]
+llt-i18n = { path = "crates/llt-i18n" }
 lltdb = { path = "crates/lltdb" }
 lltdata = { path = "crates/lltdata" }
 lltnet = { path = "crates/lltnet" }

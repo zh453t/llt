@@ -8,6 +8,7 @@
 | 路径 | 包 | 作用 |
 |---|---|---|
 | `crates/lltdata` | `lltdata` | 数据管线：下载 / 解包 / 解码 / 写库 / 版本比对 |
+| `crates/llt-i18n` | `llt-i18n` | 三语界面文案（`data/i18n/ui.tsv` 生成 `Key`）与系统语言解析；只依赖 std |
 | `crates/lltdb` | `lltdb` | 只读查询层（站站 / 车次 / 车站 / 停站 / 经由 / 交路 / 餐车 / 票价），只依赖 `rusqlite` 与 `jiff` |
 | `crates/lltnet` | `lltnet` | 在线实时票价 / 余票 / 列车状态、车次搜索 / 在线时刻表、站名电报码；只有网络与 DTO，不碰 GUI、不写库 |
 | `cli` | `llt` | 命令行：`build` / `check` / `query` |
@@ -17,7 +18,7 @@
 | `fixtures` | — | 提交的迷你时刻表库（`lltdb` / CLI 测试默认夹具，由 `scripts/data/make_fixture.py` 生成） |
 | `scripts` | — | PowerShell / Python 脚本：`check.ps1`（提交前检查）、`installer`（安装包）、`debug`（GUI 调试 / 场景）、`data`（数据统计 / 夹具生成） |
 
-依赖方向：`llt` / `llt-gui` → `lltdb`、`lltdata`、`lltnet`；`lltdata → lltdb`。
+依赖方向：`llt` / `llt-gui` → `llt-i18n`、`lltdb`、`lltdata`、`lltnet`；`lltdata → lltdb`。
 `lltdb` 只读离线、不碰 GUI / 网络，`lltnet` 只管网络，`lltdata` 不碰 GUI；`gui` 的平台分叉走
 `Platform`（字体例外，见 §5）。
 
@@ -131,8 +132,10 @@ emulator -avd llt -no-window -gpu swiftshader_indirect -no-audio -no-snapshot
 ## 5 代码约定（界面细节见 `gui/AGENTS.md`）
 
 - **界面不分平台**：平台差异只走 `Platform`（`insets` / `ime` / `pointer` / `bars` / `dirs` /
-  `files` / `control` / `font_dirs` / `gpu`），新增能力往这个结构体加字段。唯一例外是字体族：
-  `gui/src/fonts.rs` 用 `cfg(target_os)` 挑候选字体。
+  `files` / `control` / `system_locale` / `font_dirs` / `gpu`），新增能力往这个结构体加字段。
+  唯一例外是字体族：`gui/src/fonts.rs` 用 `cfg(target_os)` 挑候选字体。
+- **多语言**：界面文案从 `llt-i18n` 取（源 `data/i18n/ui.tsv`，三语缺一编译失败）；库层不产出
+  面向用户的整句，状态 / 配置 / 历史继续存 canonical 中文；完整规则随 i18n 后续阶段落到 `docs/i18n.md`。
 - **尺寸与阈值**：控件 / 行高、可点热区、滚动条宽度都从 `theme` 取；宽度阈值集中在
   `WIDE_MIN_WIDTH` / `STACKED_DETAIL_MAX_WIDTH` 等常量，不要写字面量。
 - **缩进用 `MarginF32`**：`egui::Margin` 字段是 `i8`，软键盘 357 点会被截断到 127。

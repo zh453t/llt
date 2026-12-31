@@ -26,6 +26,7 @@ jiff.workspace = true
 memmap2.workspace = true
 pollster.workspace = true
 rusqlite.workspace = true
+llt-i18n.workspace = true
 lltdb.workspace = true
 lltdata.workspace = true
 lltnet.workspace = true

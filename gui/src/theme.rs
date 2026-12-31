@@ -487,6 +487,10 @@ pub const CELL_PAD_X: f32 = 4.0;
 /// 设置页「标签 + 控件」一行里标签列的宽度（短标签，最多四个汉字）。
 pub const SETTING_LABEL_WIDTH: f32 = 88.0;
 
+/// 英文 / 日文界面下设置页标签列的宽度：拉丁标签比两个汉字宽（如 `Data language`），
+/// 沿用 88 点会把标签截成省略号；只在非中文界面使用，中文布局保持不变。
+pub const SETTING_LABEL_WIDTH_INTL: f32 = 120.0;
+
 /// 窄屏两栏排布（设置页「表格」）里的短标签列宽度：两栏各占一半，标签只放两个汉字。
 pub const SETTING_COMPACT_LABEL_WIDTH: f32 = 56.0;
 

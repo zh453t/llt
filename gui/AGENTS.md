@@ -8,7 +8,7 @@
 ## 边界与架构
 
 - **平台差异只走 `Platform`**（`gui/src/lib.rs`）：`insets` / `ime` / `pointer` / `bars` /
-  `system_theme` / `dirs` / `files` / `control` / `font_dirs` / `gpu`。新增能力往结构体加字段，
+  `system_theme` / `system_locale` / `dirs` / `files` / `control` / `font_dirs` / `gpu`。新增能力往结构体加字段，
   不要往 `run_with` / `LltApp::new` 加参数；**界面代码里不许有 `cfg(target_os = "android")`**，
   唯一例外是字体候选 `gui/src/fonts.rs`。Android 外壳只负责组装 `Platform` 与 JNI。
 - **查询语义在 `lltdb`**：开行判定（区间 + 周期）、跨天、同城组、经由、票价都在只读查询层。

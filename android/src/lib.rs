@@ -10,6 +10,7 @@ mod bars;
 mod control;
 mod files;
 mod ime;
+mod locale;
 mod theme;
 
 use std::fs;
@@ -93,6 +94,8 @@ fn android_main(app: AndroidApp) {
     let bars = bars::attach(&app);
     // 系统深浅色：winit 的 Android 后端不报系统主题，自己读一次（见 `theme.rs`）。
     let system_theme = theme::attach(&app);
+    // 系统语言：启动时读一次并缓存，供「跟随系统」解析（见 `locale.rs`）。
+    let system_locale = locale::attach(&app);
     // 文件选择器：导入/导出备份要弹系统的 SAF（见 `files.rs` 与 MainActivity）。
     let picker = files::attach(&app);
 
@@ -110,6 +113,7 @@ fn android_main(app: AndroidApp) {
         control: Some(control::attach(&app)),
         bars: Some(bars),
         system_theme: Some(system_theme),
+        system_locale: Some(system_locale),
         font_dirs: font_dir.into_iter().collect(),
         // 后端交给 wgpu：设备上能有什么（Vulkan / GLES / SwiftShader）由系统决定，
         // 多做一次探测只会多花启动时间。实际启用值由 `run_with` 填入。

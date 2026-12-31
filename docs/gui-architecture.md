@@ -21,20 +21,21 @@
 | `gui/src/config.rs` | `llt-gui.json` 读写、字段与回退、路径解析、配置结构 | 新增持久化设置、改配置 schema |
 | `gui/src/history.rs` | 搜索历史数据模型：每页最近 10 条、MRU 去重、加载清洗 | 改历史保留规则 / 结构 / 清洗口径 |
 | `gui/src/theme.rs` | 字号层级、两档尺寸、颜色、表格/间距/过渡样式、阈值常量 | 调视觉规范或响应式阈值 |
-| `gui/src/fonts.rs` | 字体候选、粗体族、符号兜底（唯一允许 `cfg(target_os)`） | 字体/粗体/跨平台字形 |
+| `gui/src/fonts.rs` | 按界面语言选字体候选（zh/en 用简体、ja 用日文字族 + 简体回退）、粗体族、符号兜底（唯一允许 `cfg(target_os)`） | 字体/粗体/跨平台字形 |
 | `gui/src/files.rs` | 文件选择器桥接（桌面/Android） | 导入导出选文件 |
 | `gui/src/clock.rs` | 可注入的今天/钟点/时间戳/备份时间戳 | 任何需要「现在」的新代码 |
 | `gui/src/test_ui.rs` | `#[cfg(test)]` 无头 kittest Harness（字体、主题、缺字策略） | 新增 kittest 测试辅助 |
 | `gui/examples/inspect_client.rs` | 运行中 GUI 的 inspection 协议客户端：树/点击/输入/尺寸/截图/smoke | 场景脚本调试、扩展 `scenario.ps1` |
 | `android/` | 独立 Cargo 包：NativeActivity、JNI、Kotlin、Gradle、`Platform` 的 Android 组装 | 仅 Android 平台层/打包 |
+| `crates/llt-i18n` | 三语界面文案（`data/i18n/ui.tsv` → `Key` / `text`）与系统语言标签解析 | 新增界面文案、加语言、改系统语言回落 |
 | `crates/lltdb` | 只读 SQLite 查询语义：开行、跨天、同城、经由、票价、直达/中转 | 查询口径与 SQL |
 | `crates/lltnet` | 12306 网络层与 DTO 解析（不碰 GUI/DB） | 接口/解析/错误分类 |
 | `crates/lltdata` | 数据下载、解包、解码、写库、版本判定、备份导出 | 数据管线与 schema |
 | `cli/` | `llt build/check/query` | 命令行行为 |
 | `fixtures/llt-timetable.sqlite` | 测试默认迷你库，由 `scripts/data/make_fixture.py` 生成 | 改测试样例时改生成脚本 |
 
-依赖方向：`llt` / `llt-gui` → `lltdb` / `lltdata` / `lltnet`；`lltdata → lltdb`；
-`lltdb` 只读不碰 GUI/网络，`lltnet` 只碰网络。
+依赖方向：`llt` / `llt-gui` → `llt-i18n` / `lltdb` / `lltdata` / `lltnet`；`lltdata → lltdb`；
+`llt-i18n` 只依赖 std，`lltdb` 只读不碰 GUI/网络，`lltnet` 只碰网络。
 
 ## 状态在哪
 

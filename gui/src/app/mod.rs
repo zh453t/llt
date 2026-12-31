@@ -17,6 +17,7 @@ use crate::online::{OnlineFare, OnlineQueries, OnlineRow};
 use crate::route;
 use crate::train_online::{State as OnlineTrainState, TrainLookup, is_valid_code};
 use crate::{columns, config, fonts, theme};
+use llt_i18n::{Key as TrKey, Locale, text as ui_text};
 use lltdb::date::{date_window, date_ymd, from_ymd, weekday_cn, ymd};
 use lltdb::extras::{DiningCar, Duty, DutySegment, StationSelection, ViaPoint};
 use lltdb::fare::{Fare, FareQuery, yuan};
@@ -125,12 +126,12 @@ const INSET_PROBE_INTERVAL: Duration = Duration::from_millis(150);
 
 /// 标签页的文案与焦点规则。可写入配置的那份定义在 [`config::Tab`]（带 serde + 默认值）。
 impl Tab {
-    fn label(self) -> &'static str {
+    fn label(self, locale: Locale) -> &'static str {
         match self {
-            Tab::Od => "站站",
-            Tab::Train => "车次",
-            Tab::Station => "车站",
-            Tab::Data => "设置",
+            Tab::Od => ui_text(TrKey::TabOd, locale),
+            Tab::Train => ui_text(TrKey::TabTrain, locale),
+            Tab::Station => ui_text(TrKey::TabStation, locale),
+            Tab::Data => ui_text(TrKey::TabSettings, locale),
         }
     }
 }
@@ -245,14 +246,14 @@ impl SettingsSection {
         Self::About,
     ];
 
-    fn label(self) -> &'static str {
+    fn label(self, locale: Locale) -> &'static str {
         match self {
-            Self::Appearance => "外观",
-            Self::Tables => "表格",
-            Self::Startup => "启动",
-            Self::History => "搜索历史",
-            Self::Data => "数据",
-            Self::About => "关于",
+            Self::Appearance => ui_text(TrKey::SettingsAppearance, locale),
+            Self::Tables => ui_text(TrKey::SettingsTables, locale),
+            Self::Startup => ui_text(TrKey::SettingsStartup, locale),
+            Self::History => ui_text(TrKey::SettingsHistory, locale),
+            Self::Data => ui_text(TrKey::SettingsData, locale),
+            Self::About => ui_text(TrKey::SettingsAbout, locale),
         }
     }
 }
@@ -280,10 +281,10 @@ impl OdView {
     }
 
     /// 顶栏按钮上的文案：写的是「点它去哪个视图」，和深浅色按钮同一习惯。
-    fn next_label(self) -> &'static str {
+    fn next_label(self, locale: Locale) -> &'static str {
         match self {
-            OdView::Table => "路线",
-            OdView::Route => "表格",
+            OdView::Table => ui_text(TrKey::SwitchToRoute, locale),
+            OdView::Route => ui_text(TrKey::SwitchToTable, locale),
         }
     }
 }
@@ -574,6 +575,14 @@ pub struct LltApp {
     tab: Tab,
     /// 深浅色偏好（`ThemeChoice`），改了就落盘。
     theme: config::ThemeChoice,
+    /// 已经解析出来的界面语言（每帧文案按它取）。
+    locale: Locale,
+    /// 界面语言偏好（落盘在 `ui.locale`）；`System` 时按 `system_language` 解析。
+    locale_choice: config::LocaleChoice,
+    /// 数据语言偏好（落盘在 `data.locale`）；P0 只保存选择，数据译表在后续阶段接入。
+    data_locale_choice: config::DataLocaleChoice,
+    /// 启动时从平台探到的系统语言标签，缓存一次，改「跟随系统」时不再过 JNI/注册表。
+    system_language: Option<String>,
     /// 界面缩放（1.0 = 100%）：字号、按钮、间距一起放大。
     ui_scale: f32,
     /// 表格行高百分比（90–180），和 `ui_scale` 相乘：行高 = 基准 × 百分比 × 缩放。
@@ -807,7 +816,17 @@ impl LltApp {
         config_path: PathBuf,
         platform: crate::Platform,
     ) -> Self {
-        fonts::install(&cc.egui_ctx, &platform.font_dirs);
+        // 配置读取失败只降级，不阻断启动：返回默认值 + 一句提示。
+        let (settings, config_warning) = config::load(&config_path);
+        // 系统语言只探一次并缓存；没有平台探针（测试 / 特殊构造）时回落中文。
+        let system_language = platform
+            .system_locale
+            .as_ref()
+            .and_then(|probe| probe.language_tag());
+        let locale_choice = settings.ui.locale;
+        let data_locale_choice = settings.data.locale;
+        let locale = locale_choice.resolve(system_language.as_deref());
+        fonts::install(&cc.egui_ctx, &platform.font_dirs, locale);
         theme::install(&cc.egui_ctx, platform.pointer);
         // 输入法上屏发生在别的线程：先把界面句柄交给它，它才催得动帧。
         if let Some(ime) = &platform.ime {
@@ -818,8 +837,6 @@ impl LltApp {
             system_theme.attach_context(&cc.egui_ctx);
         }
 
-        // 配置读取失败只降级，不阻断启动：返回默认值 + 一句提示。
-        let (settings, config_warning) = config::load(&config_path);
         // 在线票价的盘上缓存（`llt-fares.json`）就放在配置旁边；读不到只是没有旧价可用。
         let fares_path = config_path.with_file_name("llt-fares.json");
         // 上次选的深浅色（默认跟随系统）。
@@ -845,6 +862,10 @@ impl LltApp {
             // 上次停留的标签页；第一次启动是第一位（站站）。
             tab: settings.ui.tab,
             theme: settings.ui.theme,
+            locale,
+            locale_choice,
+            data_locale_choice,
+            system_language,
             ui_scale,
             row_percent,
             gpu_backend,
@@ -1186,6 +1207,7 @@ impl LltApp {
             ui: config::UiSettings {
                 tab: self.tab,
                 theme: self.theme,
+                locale: self.locale_choice,
                 rail_width: self.rail_width,
             },
             train: config::TrainSettings {
@@ -1209,6 +1231,7 @@ impl LltApp {
             },
             data: config::DataSettings {
                 check_on_startup: self.check_updates_on_startup,
+                locale: self.data_locale_choice,
             },
             appearance: config::AppearanceSettings {
                 scale_percent: (self.ui_scale * 100.0).round().clamp(80.0, 160.0) as u16,
@@ -2308,7 +2331,7 @@ impl LltApp {
             // 页名与数据版本是一段富文本（同一条基线），不是两个 Label。
             let version = self
                 .data_version
-                .map(|version| format!("数据 {}", date_ymd(version)));
+                .map(|version| llt_i18n::data_version(self.locale, &date_ymd(version)));
             let job = header_text(
                 ui,
                 self.tab_title(),
@@ -2356,11 +2379,15 @@ impl LltApp {
 
         // 一行：品牌 + 数据版本（一段富文本，同一条中心线）+ 右侧主题 / 库名。
         let version = (width > 300.0).then_some(self.data_version).flatten();
-        let meta_text =
-            version.map(|version| (format!("数据 {}", date_ymd(version)), theme::mono_font()));
+        let meta_text = version.map(|version| {
+            (
+                llt_i18n::data_version(self.locale, &date_ymd(version)),
+                theme::mono_font(),
+            )
+        });
         let job = header_text(
             ui,
-            "路路通时刻表",
+            ui_text(TrKey::AppTitle, self.locale),
             title_size,
             meta_text
                 .as_ref()
@@ -2424,10 +2451,10 @@ impl LltApp {
     /// 当前标签页的页名，触摸屏顶栏用。
     fn tab_title(&self) -> &'static str {
         match self.tab {
-            Tab::Od => "站站查询",
-            Tab::Train => "车次查询",
-            Tab::Station => "车站查询",
-            Tab::Data => "设置",
+            Tab::Od => ui_text(TrKey::TabOdTitle, self.locale),
+            Tab::Train => ui_text(TrKey::TabTrainTitle, self.locale),
+            Tab::Station => ui_text(TrKey::TabStationTitle, self.locale),
+            Tab::Data => ui_text(TrKey::TabSettings, self.locale),
         }
     }
 
@@ -2498,7 +2525,9 @@ impl LltApp {
             OdView::Table => "表格视图",
         };
         if ui
-            .add(egui::Button::new(meta(self.od_view.next_label())))
+            .add(egui::Button::new(meta(
+                self.od_view.next_label(self.locale),
+            )))
             .on_hover_text(tip)
             .clicked()
         {
@@ -2514,11 +2543,12 @@ impl LltApp {
         ui.horizontal(|ui| {
             // 标签页之间只靠内边距分隔，避免多余的分隔线。
             ui.spacing_mut().item_spacing.x = 2.0;
+            let locale = self.locale;
             let tabs = [
-                (Tab::Od, "站站"),
-                (Tab::Train, "车次"),
-                (Tab::Station, "车站"),
-                (Tab::Data, "设置"),
+                (Tab::Od, Tab::Od.label(locale)),
+                (Tab::Train, Tab::Train.label(locale)),
+                (Tab::Station, Tab::Station.label(locale)),
+                (Tab::Data, Tab::Data.label(locale)),
             ];
             let entered = self.tab;
             for (tab, label) in tabs {
@@ -2540,11 +2570,12 @@ impl LltApp {
 
     /// 底栏里的标签页：四等分、整块可点（屏幕上最小的点击单位也够大）。
     fn tab_bar_segments(&mut self, ui: &mut Ui) {
+        let locale = self.locale;
         let tabs = [
-            (Tab::Od, "站站"),
-            (Tab::Train, "车次"),
-            (Tab::Station, "车站"),
-            (Tab::Data, "设置"),
+            (Tab::Od, Tab::Od.label(locale)),
+            (Tab::Train, Tab::Train.label(locale)),
+            (Tab::Station, Tab::Station.label(locale)),
+            (Tab::Data, Tab::Data.label(locale)),
         ];
         let entered = self.tab;
         let height = theme::bar_height();
@@ -2576,11 +2607,12 @@ impl LltApp {
     /// 把 851×393 横屏里的结果表从约 450 点拉到 780 点（六列不再被挤）。
     /// 文字都只有两个汉字，窄栏里正好排开。
     fn landscape_rail(&mut self, ui: &mut Ui) {
+        let locale = self.locale;
         let tabs = [
-            (Tab::Od, "站站"),
-            (Tab::Train, "车次"),
-            (Tab::Station, "车站"),
-            (Tab::Data, "设置"),
+            (Tab::Od, Tab::Od.label(locale)),
+            (Tab::Train, Tab::Train.label(locale)),
+            (Tab::Station, Tab::Station.label(locale)),
+            (Tab::Data, Tab::Data.label(locale)),
         ];
         let entered = self.tab;
         let height = theme::bar_height();
@@ -2628,14 +2660,36 @@ impl LltApp {
         ctx.set_theme(choice.preference());
     }
 
+    /// 改界面语言：立刻重算实际语言、必要时换字体并同步窗口标题；落盘走 `persist`。
+    fn set_locale_choice(&mut self, ctx: &egui::Context, choice: config::LocaleChoice) {
+        self.locale_choice = choice;
+        let next = choice.resolve(self.system_language.as_deref());
+        if next != self.locale {
+            self.locale = next;
+            fonts::install(ctx, &self.platform.font_dirs, next);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(
+                ui_text(TrKey::AppTitle, next).to_owned(),
+            ));
+        }
+        ctx.request_repaint();
+    }
+
+    /// 改数据语言偏好（P0 只保存；数据译表接入后按当前选择渲染）。
+    fn set_data_locale_choice(&mut self, choice: config::DataLocaleChoice) {
+        self.data_locale_choice = choice;
+    }
+
     fn theme_button(&mut self, ui: &mut Ui) {
         let dark = ui.visuals().dark_mode;
-        let (label, next) = if dark {
-            ("浅色", config::ThemeChoice::Light)
+        let (key, next) = if dark {
+            (TrKey::Light, config::ThemeChoice::Light)
         } else {
-            ("深色", config::ThemeChoice::Dark)
+            (TrKey::Dark, config::ThemeChoice::Dark)
         };
-        if ui.add(egui::Button::new(meta(label))).clicked() {
+        if ui
+            .add(egui::Button::new(meta(ui_text(key, self.locale))))
+            .clicked()
+        {
             self.set_theme(ui.ctx(), next);
         }
     }
@@ -5525,7 +5579,7 @@ impl LltApp {
                     {
                         self.station_query.trim().to_string()
                     } else {
-                        self.tab.label().to_string()
+                        self.tab.label(self.locale).to_string()
                     };
                     self.return_point = Some(ReturnPoint {
                         tab: self.tab,
@@ -6263,9 +6317,10 @@ impl LltApp {
         let size_key = (width.round() as i32, actual_height.round() as i32);
         let mut close = false;
         let mut clear = false;
+        let locale = self.locale;
         let response = egui::Modal::new(egui::Id::unique((
             "llt-filter-sheet",
-            tab.label(),
+            tab.label(Locale::ZhCn),
             size_key,
         )))
         .frame(frame)
@@ -6279,7 +6334,9 @@ impl LltApp {
                 .show(
                     ui,
                     |ui| {
-                        ui.label(bold(format!("筛选 · {}", tab.label())).size(theme::FONT_SECTION));
+                        ui.label(
+                            bold(format!("筛选 · {}", tab.label(locale))).size(theme::FONT_SECTION),
+                        );
                     },
                     |ui| {
                         if ui
@@ -6855,7 +6912,7 @@ impl LltApp {
                     for item in SettingsSection::ALL {
                         let button = egui::Button::selectable(
                             item == section,
-                            RichText::new(item.label()).size(theme::FONT_BODY),
+                            RichText::new(item.label(self.locale)).size(theme::FONT_BODY),
                         )
                         .min_size(egui::vec2(
                             theme::SETTINGS_NAV_WIDTH,
@@ -6914,7 +6971,7 @@ impl LltApp {
             SettingsSection::History => self.history_settings_ui(ui),
             SettingsSection::Data => {
                 // 数据是设置的一个子章节：复用它的内容，滚动容器由本页统一提供。
-                setting_heading(ui, "数据");
+                setting_heading(ui, ui_text(TrKey::SettingsData, self.locale));
                 self.data.contents(ui, &self.db_path, outcome);
             }
             SettingsSection::About => self.config_about_ui(ui, wide),
@@ -6943,22 +7000,27 @@ impl LltApp {
         ctx.set_zoom_factor(scale);
     }
 
-    /// 「外观」小节：深浅色、界面缩放、表格行高，以及桌面上的渲染后端。
+    /// 「外观」小节：深浅色、界面/数据语言、界面缩放、表格行高，以及桌面上的渲染后端。
     fn appearance_settings_ui(&mut self, ui: &mut Ui) {
-        setting_heading(ui, "外观");
-        let label_width = theme::SETTING_LABEL_WIDTH;
-        ui.horizontal(|ui| {
-            setting_label_cell(ui, "深浅色", label_width);
-            for (choice, label) in [
-                (config::ThemeChoice::System, "跟随系统"),
-                (config::ThemeChoice::Light, "浅色"),
-                (config::ThemeChoice::Dark, "深色"),
+        let loc = self.locale;
+        setting_heading(ui, ui_text(TrKey::SettingsAppearance, loc));
+        let label_width = if loc == Locale::ZhCn {
+            theme::SETTING_LABEL_WIDTH
+        } else {
+            theme::SETTING_LABEL_WIDTH_INTL
+        };
+        ui.horizontal_wrapped(|ui| {
+            setting_label_cell(ui, ui_text(TrKey::Theme, loc), label_width);
+            for (choice, key) in [
+                (config::ThemeChoice::System, TrKey::FollowSystem),
+                (config::ThemeChoice::Light, TrKey::Light),
+                (config::ThemeChoice::Dark, TrKey::Dark),
             ] {
                 // `Button::selectable` 只在选中时画边框，未选中的看起来像正文；
                 // `frame_when_inactive(true)` 让三个选项都长成按钮。
                 if ui
                     .add(
-                        egui::Button::new(setting_label(label))
+                        egui::Button::new(setting_label(ui_text(key, loc)))
                             .selected(self.theme == choice)
                             .frame_when_inactive(true),
                     )
@@ -6969,22 +7031,97 @@ impl LltApp {
             }
         });
         ui.add_space(theme::GAP_XS);
+        ui.horizontal_wrapped(|ui| {
+            setting_label_cell(ui, ui_text(TrKey::Language, loc), label_width);
+            for choice in [
+                config::LocaleChoice::System,
+                config::LocaleChoice::ZhCn,
+                config::LocaleChoice::En,
+                config::LocaleChoice::Ja,
+            ] {
+                let label = match choice {
+                    config::LocaleChoice::System => ui_text(TrKey::FollowSystem, loc),
+                    config::LocaleChoice::ZhCn => Locale::ZhCn.native_name(),
+                    config::LocaleChoice::En => Locale::En.native_name(),
+                    config::LocaleChoice::Ja => Locale::Ja.native_name(),
+                };
+                if ui
+                    .add(
+                        egui::Button::new(setting_label(label))
+                            .selected(self.locale_choice == choice)
+                            .frame_when_inactive(true),
+                    )
+                    .clicked()
+                {
+                    self.set_locale_choice(ui.ctx(), choice);
+                }
+            }
+        });
+        ui.add_space(theme::GAP_XS);
+        ui.horizontal_wrapped(|ui| {
+            setting_label_cell(ui, ui_text(TrKey::DataLanguage, loc), label_width);
+            for choice in [
+                config::DataLocaleChoice::FollowUi,
+                config::DataLocaleChoice::ZhCn,
+                config::DataLocaleChoice::En,
+                config::DataLocaleChoice::Ja,
+            ] {
+                let label = match choice {
+                    config::DataLocaleChoice::FollowUi => ui_text(TrKey::FollowInterface, loc),
+                    config::DataLocaleChoice::ZhCn => Locale::ZhCn.native_name(),
+                    config::DataLocaleChoice::En => Locale::En.native_name(),
+                    config::DataLocaleChoice::Ja => Locale::Ja.native_name(),
+                };
+                if ui
+                    .add(
+                        egui::Button::new(setting_label(label))
+                            .selected(self.data_locale_choice == choice)
+                            .frame_when_inactive(true),
+                    )
+                    .clicked()
+                {
+                    self.set_data_locale_choice(choice);
+                }
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            setting_label_cell(ui, "", label_width);
+            ui.label(
+                RichText::new(ui_text(TrKey::DataLanguageNote, loc))
+                    .size(theme::FONT_HINT)
+                    .weak(),
+            );
+        });
+        ui.add_space(theme::GAP_XS);
         let scale = (self.ui_scale * 100.0).round() as u16;
-        if let Some(percent) = percent_setting_row(ui, "界面缩放", label_width, scale, 80, 160)
-        {
+        if let Some(percent) = percent_setting_row(
+            ui,
+            ui_text(TrKey::InterfaceScale, loc),
+            label_width,
+            scale,
+            80,
+            160,
+            loc,
+        ) {
             self.set_ui_scale(ui.ctx(), f32::from(percent) / 100.0);
         }
-        if let Some(percent) =
-            percent_setting_row(ui, "表格行高", label_width, self.row_percent, 90, 180)
-        {
+        if let Some(percent) = percent_setting_row(
+            ui,
+            ui_text(TrKey::TableRowHeight, loc),
+            label_width,
+            self.row_percent,
+            90,
+            180,
+            loc,
+        ) {
             self.set_row_percent(percent);
         }
         if self.platform.gpu.allows_backend_choice() {
             ui.add_space(theme::GAP_XS);
             ui.horizontal_wrapped(|ui| {
-                setting_label_cell(ui, "渲染后端", label_width);
+                setting_label_cell(ui, ui_text(TrKey::RenderBackend, loc), label_width);
                 for (choice, label) in [
-                    (config::GpuBackend::Auto, "自动"),
+                    (config::GpuBackend::Auto, ui_text(TrKey::Auto, loc)),
                     (config::GpuBackend::Dx12, "DX12"),
                     (config::GpuBackend::Vulkan, "Vulkan"),
                     (config::GpuBackend::Gl, "OpenGL"),
@@ -7002,10 +7139,10 @@ impl LltApp {
                 }
             });
             if self.gpu_backend != self.gpu_backend_at_start {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     setting_label_cell(ui, "", label_width);
                     ui.label(
-                        RichText::new("重启后生效")
+                        RichText::new(ui_text(TrKey::RestartToApply, loc))
                             .size(theme::FONT_BODY)
                             .color(theme::accent(ui)),
                     );
@@ -7022,7 +7159,7 @@ impl LltApp {
 
     /// 「表格」小节：四张表的列清单入口 + 一键恢复默认列与列宽。
     fn table_settings_ui(&mut self, ui: &mut Ui, wide: bool) {
-        setting_heading(ui, "表格");
+        setting_heading(ui, ui_text(TrKey::SettingsTables, self.locale));
         let label_width = if wide {
             theme::SETTING_LABEL_WIDTH
         } else {
@@ -7193,7 +7330,7 @@ impl LltApp {
 
     /// 「启动」小节：启动时是否自动检查线上数据版本。
     fn startup_settings_ui(&mut self, ui: &mut Ui) {
-        setting_heading(ui, "启动");
+        setting_heading(ui, ui_text(TrKey::SettingsStartup, self.locale));
         ui.checkbox(
             &mut self.check_updates_on_startup,
             setting_label("启动时检查数据更新"),
@@ -7202,7 +7339,7 @@ impl LltApp {
 
     /// 「搜索历史」小节：显示各页条数，并提供带确认的一键清空。
     fn history_settings_ui(&mut self, ui: &mut Ui) {
-        setting_heading(ui, "搜索历史");
+        setting_heading(ui, ui_text(TrKey::SettingsHistory, self.locale));
         let label_width = theme::SETTING_LABEL_WIDTH;
         ui.horizontal(|ui| {
             setting_label_cell(ui, "已记录", label_width);
@@ -7236,7 +7373,7 @@ impl LltApp {
     /// 宽屏按标签列逐行排；窄屏把版本与渲染合成一行，复制按钮并到路径标签行，
     /// 整块少占两三行。
     fn config_about_ui(&mut self, ui: &mut Ui, wide: bool) {
-        setting_heading(ui, "配置与关于");
+        setting_heading(ui, ui_text(TrKey::SettingsAboutHeading, self.locale));
         let backend = if self.platform.active_gpu.is_empty() {
             "未知".to_owned()
         } else {
@@ -8175,6 +8312,7 @@ fn percent_setting_row(
     value: u16,
     min: u16,
     max: u16,
+    locale: Locale,
 ) -> Option<u16> {
     const STEP: u16 = 5;
     let mut changed = None;
@@ -8196,7 +8334,10 @@ fn percent_setting_row(
         {
             changed = Some((value + STEP).min(max));
         }
-        if ui.button(setting_label("重置")).clicked() {
+        if ui
+            .button(setting_label(ui_text(TrKey::Reset, locale)))
+            .clicked()
+        {
             changed = Some(100);
         }
     });
