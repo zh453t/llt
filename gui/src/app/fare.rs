@@ -100,7 +100,9 @@ impl SeatMask {
         let bit = match (self.high_speed, slot) {
             (true, FareSlot::Hard) => 32,
             (true, FareSlot::Soft) => 16,
-            (true, FareSlot::HardSleeper) => 64,
+            // D 字头 CR200J 的硬卧沿用普速位 4（实测 D14 的掩码 44 = 32 + 8 + 4），
+            // 不能只认动车组的 64；64 保留给旧口径。
+            (true, FareSlot::HardSleeper) => 4 | 64,
             (true, FareSlot::SoftSleeper) => 8,
             (false, FareSlot::Hard) => 1,
             (false, FareSlot::Soft) => 2,
@@ -1215,5 +1217,46 @@ mod tests {
         // 普速新字头 V/N 仍按旧位读。
         assert!(SeatMask::for_train("V1234", 0x0001).shows(FareSlot::Hard));
         assert!(SeatMask::for_train("N1234", 0x0002).shows(FareSlot::Soft));
+    }
+
+    /// D 字头 CR200J（如 D14）：掩码 44 混用动车座席位 32 与普速卧铺位 4 / 8，
+    /// 硬卧不能被当成只有 64 而隐藏。
+    #[test]
+    fn d_prefix_hard_sleeper_accepts_legacy_mask_bit() {
+        let mask = SeatMask::for_train("D14", 44);
+        assert!(mask.shows(FareSlot::Hard));
+        assert!(!mask.shows(FareSlot::Soft));
+        assert!(mask.shows(FareSlot::HardSleeper));
+        assert!(mask.shows(FareSlot::SoftSleeper));
+
+        // 普通动车组（二等 + 一等）仍没有卧铺列。
+        let emu = SeatMask::for_train("D3041", 48);
+        assert!(!emu.shows(FareSlot::HardSleeper));
+        assert!(!emu.shows(FareSlot::SoftSleeper));
+
+        // 实际在线数据：D14 的二等座 / 硬卧 / 软卧都要列出来。
+        let row = offer_row(
+            "D14",
+            &[
+                (SeatClass::Yw, 4120),
+                (SeatClass::Rw, 5220),
+                (SeatClass::Ze, 2750),
+            ],
+            &[
+                (SeatClass::Yw, "有"),
+                (SeatClass::Rw, "16"),
+                (SeatClass::Ze, "有"),
+            ],
+        );
+        let details = online_seat_details(&row, "D14", 44);
+        assert_eq!(
+            details
+                .iter()
+                .map(|detail| detail.label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["二等座", "硬卧", "软卧"]
+        );
+        assert_eq!(details[1].price.as_deref(), Some("￥412"));
+        assert_eq!(details[1].ticket.as_deref(), Some("有票"));
     }
 }
