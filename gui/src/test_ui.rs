@@ -23,7 +23,7 @@ pub(crate) fn ui_harness<'a, State: 'a>(
         .with_size(size)
         .with_context_setup(|ctx| {
             fonts::install(ctx, &[], Locale::ZhCn);
-            i18n::install(ctx, Locale::ZhCn);
+            i18n::install(ctx, Locale::ZhCn, Locale::ZhCn);
             theme::install(ctx, theme::Pointer::Mouse);
         })
         // 缺字显示成豆腐而不是 panic：不依赖测试机装了哪套中文字体。

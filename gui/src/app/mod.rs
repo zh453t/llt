@@ -124,6 +124,15 @@ const INSET_PROBE_INTERVAL: Duration = Duration::from_millis(150);
 // 后者字段是 `i8`，手机上软键盘能有 350 多点高，换算时会被截断到 127，
 // 底栏就停在键盘后面不动。`MarginF32` 还自带 `Rect - MarginF32` 与 `sum()`。
 
+/// 界面或数据任一侧需要日文字形时都装日文字族（日文数据 + 英文界面也能正确显示汉字）。
+fn font_locale(locale: Locale, data_locale: Locale) -> Locale {
+    if locale == Locale::Ja || data_locale == Locale::Ja {
+        Locale::Ja
+    } else {
+        locale
+    }
+}
+
 /// 标签页的文案与焦点规则。可写入配置的那份定义在 [`config::Tab`]（带 serde + 默认值）。
 impl Tab {
     fn label(self, locale: Locale) -> &'static str {
@@ -610,9 +619,11 @@ pub struct LltApp {
     theme: config::ThemeChoice,
     /// 已经解析出来的界面语言（每帧文案按它取）。
     locale: Locale,
+    /// 已经解析出来的数据语言（站名 / 线路 / 车种等内容的显示语言）。
+    data_locale: Locale,
     /// 界面语言偏好（落盘在 `ui.locale`）；`System` 时按 `system_language` 解析。
     locale_choice: config::LocaleChoice,
-    /// 数据语言偏好（落盘在 `data.locale`）；P0 只保存选择，数据译表在后续阶段接入。
+    /// 数据语言偏好（落盘在 `data.locale`）。
     data_locale_choice: config::DataLocaleChoice,
     /// 启动时从平台探到的系统语言标签，缓存一次，改「跟随系统」时不再过 JNI/注册表。
     system_language: Option<String>,
@@ -718,6 +729,9 @@ pub struct LltApp {
     /// 直接向 12306 查在线车次。
     od_from_stations: Vec<String>,
     od_to_stations: Vec<String>,
+    /// 站站查询解析出的 canonical 出发 / 到达标题（组名或站名），用于历史与提示。
+    od_from_resolved: Option<String>,
+    od_to_resolved: Option<String>,
     od_truncated: bool,
     /// 站站查询的提示 / 报错（站名未解析、出发到达同城、无直达车次等）。
     ///
@@ -861,8 +875,13 @@ impl LltApp {
         let locale_choice = settings.ui.locale;
         let data_locale_choice = settings.data.locale;
         let locale = locale_choice.resolve(system_language.as_deref());
-        fonts::install(&cc.egui_ctx, &platform.font_dirs, locale);
-        i18n::install(&cc.egui_ctx, locale);
+        let data_locale = data_locale_choice.resolve(locale);
+        fonts::install(
+            &cc.egui_ctx,
+            &platform.font_dirs,
+            font_locale(locale, data_locale),
+        );
+        i18n::install(&cc.egui_ctx, locale, data_locale);
         theme::install(&cc.egui_ctx, platform.pointer);
         // 输入法上屏发生在别的线程：先把界面句柄交给它，它才催得动帧。
         if let Some(ime) = &platform.ime {
@@ -899,6 +918,7 @@ impl LltApp {
             tab: settings.ui.tab,
             theme: settings.ui.theme,
             locale,
+            data_locale,
             locale_choice,
             data_locale_choice,
             system_language,
@@ -981,6 +1001,8 @@ impl LltApp {
             route_state: route::RouteState::default(),
             od_from_stations: Vec::new(),
             od_to_stations: Vec::new(),
+            od_from_resolved: None,
+            od_to_resolved: None,
             od_truncated: false,
             od_message: None,
             selected: None,
@@ -1380,12 +1402,18 @@ impl LltApp {
             Tab::Station => self
                 .station_board_for
                 .as_ref()
-                .map(|_| HistoryEntry::Station(normalize_station(&self.station_query))),
-            // 站站页只记两站都已解析且不是同一同城组的站对。
+                .map(|title| HistoryEntry::Station(title.clone())),
+            // 站站页只记两站都已解析且不是同一同城组的站对；记 canonical 名，切语言历史仍有效。
             Tab::Od => self.od_plan_query.as_ref().map(|_| {
                 HistoryEntry::Od(OdQuery {
-                    from: normalize_station(&self.od_from),
-                    to: normalize_station(&self.od_to),
+                    from: self
+                        .od_from_resolved
+                        .clone()
+                        .unwrap_or_else(|| normalize_station(&self.od_from)),
+                    to: self
+                        .od_to_resolved
+                        .clone()
+                        .unwrap_or_else(|| normalize_station(&self.od_to)),
                 })
             }),
             Tab::Data => None,
@@ -1663,7 +1691,7 @@ impl LltApp {
         let mut exact_station = None;
 
         if let Some(db) = &self.db {
-            match db.station_suggestions(&query, STATION_SUGGESTIONS) {
+            match db.station_suggestions_in(&query, self.data_locale, STATION_SUGGESTIONS) {
                 Ok(rows) => suggestions = rows,
                 Err(err) => {
                     error = Some(
@@ -1673,7 +1701,7 @@ impl LltApp {
                 }
             }
             if self.station_fuzzy {
-                match db.same_city_selection(&query) {
+                match db.same_city_selection_in(&query, self.data_locale) {
                     Ok(selection) => fuzzy_selection = selection,
                     Err(err) => {
                         error = Some(
@@ -1683,7 +1711,7 @@ impl LltApp {
                     }
                 }
             } else {
-                match db.find_station(&query) {
+                match db.find_station_in(&query) {
                     Ok(Some(name)) => match db.station_index(&name) {
                         Ok(Some(index)) => exact_station = Some((name, index)),
                         Ok(None) => {}
@@ -1784,6 +1812,8 @@ impl LltApp {
         self.od_plan_query = None;
         self.od_from_stations.clear();
         self.od_to_stations.clear();
+        self.od_from_resolved = None;
+        self.od_to_resolved = None;
         self.od_truncated = false;
         self.od_message = None;
         self.od_missing = None;
@@ -1809,7 +1839,7 @@ impl LltApp {
         if to.is_empty() {
             self.od_missing = Some(OdField::From);
             if let Some(db) = &self.db {
-                match db.station_suggestions(&from, 8) {
+                match db.station_suggestions_in(&from, self.data_locale, 8) {
                     Ok(rows) => self.od_suggestions = rows,
                     Err(err) => {
                         self.error = Some(
@@ -1828,7 +1858,7 @@ impl LltApp {
         let mut from_selection = None;
         let mut to_selection = None;
         if self.od_fuzzy {
-            match db.same_city_selection(&from) {
+            match db.same_city_selection_in(&from, self.data_locale) {
                 Ok(selection) => from_selection = selection,
                 Err(err) => {
                     error = Some(
@@ -1837,7 +1867,7 @@ impl LltApp {
                     )
                 }
             }
-            match db.same_city_selection(&to) {
+            match db.same_city_selection_in(&to, self.data_locale) {
                 Ok(selection) => to_selection = selection,
                 Err(err) => {
                     error = Some(
@@ -1847,7 +1877,7 @@ impl LltApp {
                 }
             }
         } else {
-            match db.find_station(&from) {
+            match db.find_station_in(&from) {
                 Ok(Some(name)) => match db.station_index(&name) {
                     Ok(Some(index)) => {
                         from_selection = Some(StationSelection::single(index, name));
@@ -1868,7 +1898,7 @@ impl LltApp {
                     )
                 }
             }
-            match db.find_station(&to) {
+            match db.find_station_in(&to) {
                 Ok(Some(name)) => match db.station_index(&name) {
                     Ok(Some(index)) => {
                         to_selection = Some(StationSelection::single(index, name));
@@ -1906,7 +1936,7 @@ impl LltApp {
             } else {
                 ui_text(TrKey::AppOdStationNotFound, self.locale).replace("{query}", query)
             });
-            match db.station_suggestions(query, 8) {
+            match db.station_suggestions_in(query, self.data_locale, 8) {
                 Ok(rows) => self.od_suggestions = rows,
                 Err(err) => {
                     self.error = Some(
@@ -1922,6 +1952,8 @@ impl LltApp {
         };
         let from_title = from_selection.title;
         let to_title = to_selection.title;
+        self.od_from_resolved = Some(from_title.clone());
+        self.od_to_resolved = Some(to_title.clone());
         self.od_from_stations = from_selection
             .stations
             .iter()
@@ -1964,8 +1996,11 @@ impl LltApp {
                 if self.od_results.is_empty() {
                     self.od_message = Some(
                         ui_text(TrKey::AppOdNoDirect, self.locale)
-                            .replace("{from}", &from_title)
-                            .replace("{to}", &to_title),
+                            .replace(
+                                "{from}",
+                                llt_i18n::data::place(self.data_locale, &from_title),
+                            )
+                            .replace("{to}", llt_i18n::data::place(self.data_locale, &to_title)),
                     );
                 }
             }
@@ -2022,7 +2057,7 @@ impl LltApp {
         if raw == self.route_state.custom.suggestions_for {
             return;
         }
-        let suggestions = route::custom_suggestions(self.db.as_ref(), &raw);
+        let suggestions = route::custom_suggestions(self.db.as_ref(), &raw, self.data_locale);
         self.route_state.custom.suggestions = suggestions;
         self.route_state.custom.suggestions_for = raw;
     }
@@ -2044,10 +2079,9 @@ impl LltApp {
             self.route_state.custom.resolved_multi = false;
             None
         } else {
-            let resolved = self
-                .db
-                .as_ref()
-                .and_then(|db| resolve_custom_station(db, &station_query, self.locale));
+            let resolved = self.db.as_ref().and_then(|db| {
+                resolve_custom_station(db, &station_query, self.locale, self.data_locale)
+            });
             let Some((indices, label, multi)) = resolved else {
                 self.route_state.custom.resolved = None;
                 self.route_state.custom.resolved_multi = false;
@@ -2127,16 +2161,25 @@ impl LltApp {
         }
         let station_query = normalize_station(&self.route_state.custom.station);
         if station_query.is_empty() {
-            let from = self.od_from.trim();
-            let to = self.od_to.trim();
+            let place = |name: &str| llt_i18n::data::place(self.data_locale, name).to_owned();
+            let from = self
+                .od_from_resolved
+                .as_deref()
+                .map(place)
+                .unwrap_or_else(|| place(self.od_from.trim()));
+            let to = self
+                .od_to_resolved
+                .as_deref()
+                .map(place)
+                .unwrap_or_else(|| place(self.od_to.trim()));
             return if self.custom_is_default() {
                 ui_text(TrKey::AppNoOdPlanDefault, self.locale)
-                    .replace("{from}", from)
-                    .replace("{to}", to)
+                    .replace("{from}", &from)
+                    .replace("{to}", &to)
             } else {
                 ui_text(TrKey::AppNoOdPlanCustom, self.locale)
-                    .replace("{from}", from)
-                    .replace("{to}", to)
+                    .replace("{from}", &from)
+                    .replace("{to}", &to)
             };
         }
         let station = self
@@ -2803,10 +2846,16 @@ impl LltApp {
     fn set_locale_choice(&mut self, ctx: &egui::Context, choice: config::LocaleChoice) {
         self.locale_choice = choice;
         let next = choice.resolve(self.system_language.as_deref());
-        if next != self.locale {
-            self.locale = next;
-            fonts::install(ctx, &self.platform.font_dirs, next);
-            i18n::install(ctx, next);
+        let next_data = self.data_locale_choice.resolve(next);
+        let locale_changed = next != self.locale;
+        let changed = locale_changed || next_data != self.data_locale;
+        self.locale = next;
+        self.data_locale = next_data;
+        if changed {
+            fonts::install(ctx, &self.platform.font_dirs, font_locale(next, next_data));
+            i18n::install(ctx, next, next_data);
+        }
+        if locale_changed {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(
                 ui_text(TrKey::AppTitle, next).to_owned(),
             ));
@@ -2814,9 +2863,20 @@ impl LltApp {
         ctx.request_repaint();
     }
 
-    /// 改数据语言偏好（P0 只保存；数据译表接入后按当前选择渲染）。
-    fn set_data_locale_choice(&mut self, choice: config::DataLocaleChoice) {
+    /// 改数据语言：只影响站名 / 线路 / 车种等内容的显示，界面语言不变；落盘走 `persist`。
+    fn set_data_locale_choice(&mut self, ctx: &egui::Context, choice: config::DataLocaleChoice) {
         self.data_locale_choice = choice;
+        let next = choice.resolve(self.locale);
+        if next != self.data_locale {
+            self.data_locale = next;
+            fonts::install(
+                ctx,
+                &self.platform.font_dirs,
+                font_locale(self.locale, next),
+            );
+            i18n::install(ctx, self.locale, next);
+        }
+        ctx.request_repaint();
     }
 
     fn theme_button(&mut self, ui: &mut Ui) {
@@ -3196,9 +3256,7 @@ impl LltApp {
                 match column {
                     Col::Status => status_cell(ui, running),
                     Col::Code => train_code_cell(ui, &train.code, Some(window.as_str())),
-                    Col::Kind => {
-                        ui.add(egui::Label::new(&train.kind).truncate());
-                    }
+                    Col::Kind => kind_cell(ui, &train.kind),
                     Col::Route => route_cell(ui, &train.first, &train.last),
                     Col::Km => right_label(ui, format!("{} km", train.total_km)),
                     Col::Days => right_label(
@@ -3253,7 +3311,7 @@ impl LltApp {
                     i18n::tr(ui.ctx(), TrKey::AppTrainOnlineLoading),
                 ),
                 OnlineTrainState::Failed(error) => {
-                    let error = error.to_owned();
+                    let error = error.message(i18n::locale(ui.ctx()));
                     // 先画失去借用的那一半：`train_online` 已经是 `&mut`，可以重试。
                     online_train_failed_ui(ui, &error, || train_online.retry());
                 }
@@ -3316,9 +3374,7 @@ impl LltApp {
                     code,
                     Some(i18n::tr(ui.ctx(), TrKey::AppOnlineTimetable)),
                 ),
-                Col::Kind => {
-                    ui.add(egui::Label::new(kind).truncate());
-                }
+                Col::Kind => kind_cell(ui, kind),
                 Col::Route => route_cell(ui, first, last),
                 // 在线接口没有里程。
                 Col::Km => right_label(ui, "-"),
@@ -3372,10 +3428,12 @@ impl LltApp {
                 i18n::tr(ui.ctx(), TrKey::ColumnsStation),
                 theme::rail_label_width(i18n::locale(ui.ctx())),
             );
+            let data_locale = i18n::data_locale(ui.ctx());
             for option in &self.station_options {
                 let selected = self.station_selected.contains(&option.index);
+                let name = llt_i18n::data::place(data_locale, &option.name);
                 if ui
-                    .selectable_label(selected, RichText::new(&option.name).size(theme::FONT_META))
+                    .selectable_label(selected, RichText::new(name).size(theme::FONT_META))
                     .clicked()
                 {
                     toggle = Some(option.index);
@@ -3500,12 +3558,13 @@ impl LltApp {
             .as_ref()
             .filter(|_| !bar)
             .map(|title| {
+                let title = llt_i18n::data::place(i18n::data_locale(ui.ctx()), title);
                 if self.station_options.len() > 1 {
                     i18n::tr(ui.ctx(), TrKey::AppStationCount)
                         .replace("{title}", title)
                         .replace("{count}", &self.station_selected.len().to_string())
                 } else {
-                    title.clone()
+                    title.to_owned()
                 }
             });
         // 和另两页同格式：输入 → 历史 → 日期（星期 + 今天）→ 模糊 → 清空 → 摘要。
@@ -3863,9 +3922,10 @@ impl LltApp {
             |ui, column, index| {
                 let stop = rows[index];
                 let running = index < running_count;
+                let data_locale = i18n::data_locale(ui.ctx());
                 let route = i18n::tr(ui.ctx(), TrKey::AppStationRoute)
-                    .replace("{first}", &stop.first)
-                    .replace("{last}", &stop.last)
+                    .replace("{first}", llt_i18n::data::place(data_locale, &stop.first))
+                    .replace("{last}", llt_i18n::data::place(data_locale, &stop.last))
                     .replace("{code}", &stop.code);
                 // 车站页的查询日是**到站日**（按「当日在本站有车」归类）：到达不再标
                 // 「+N 天」，只有跨零点的发车（23:57 到、00:08 发）才是第二天。
@@ -3888,9 +3948,7 @@ impl LltApp {
                             .replace("{day}", &stop.arrive_day().to_string()),
                     ),
                     Col::Km => right_label(ui, format!("{} km", stop.km)),
-                    Col::Kind => {
-                        ui.add(egui::Label::new(&stop.kind).truncate());
-                    }
+                    Col::Kind => kind_cell(ui, &stop.kind),
                     Col::Route => route_cell(ui, &stop.first, &stop.last),
                 }
             },
@@ -5192,6 +5250,7 @@ impl LltApp {
         selected: &mut Option<String>,
     ) -> bool {
         let mut changed = false;
+        let data_locale = i18n::data_locale(ui.ctx());
         form_label_cell(ui, label, theme::rail_label_width(i18n::locale(ui.ctx())));
         if ui
             .selectable_label(
@@ -5206,9 +5265,10 @@ impl LltApp {
         for option in options {
             let active = selected.as_deref() == Some(option.as_str());
             let enabled = available.contains(option);
+            let shown = llt_i18n::data::place(data_locale, option);
             let response = ui.add_enabled(
                 enabled,
-                egui::Button::selectable(active, RichText::new(option).size(theme::FONT_META)),
+                egui::Button::selectable(active, RichText::new(shown).size(theme::FONT_META)),
             );
             if response.clicked() {
                 *selected = Some(option.clone());
@@ -5216,7 +5276,7 @@ impl LltApp {
             }
             if !enabled {
                 response.on_disabled_hover_text(
-                    i18n::tr(ui.ctx(), TrKey::AppNoDirectToOption).replace("{option}", option),
+                    i18n::tr(ui.ctx(), TrKey::AppNoDirectToOption).replace("{option}", shown),
                 );
             }
         }
@@ -5338,7 +5398,7 @@ impl LltApp {
         lookup.sync_now(ui.ctx(), &code, date);
         match lookup.state(&code, date) {
             OnlineTrainState::Failed(error) => {
-                let error = error.to_owned();
+                let error = error.message(i18n::locale(ui.ctx()));
                 online_detail_failed_ui(ui, &code, &error, || lookup.retry());
             }
             _ => {
@@ -5872,7 +5932,11 @@ impl LltApp {
                 if let Some(detail) = &self.detail {
                     let label = if self.tab == Tab::Station && !self.station_query.trim().is_empty()
                     {
-                        self.station_query.trim().to_string()
+                        let canonical = self
+                            .station_board_for
+                            .as_deref()
+                            .unwrap_or(self.station_query.trim());
+                        llt_i18n::data::place(self.data_locale, canonical).to_owned()
                     } else {
                         self.tab.label(self.locale).to_string()
                     };
@@ -7349,13 +7413,8 @@ impl LltApp {
     fn appearance_settings_ui(&mut self, ui: &mut Ui) {
         let loc = self.locale;
         setting_heading(ui, ui_text(TrKey::SettingsAppearance, loc));
-        let label_width = if loc == Locale::ZhCn {
-            theme::SETTING_LABEL_WIDTH
-        } else {
-            theme::SETTING_LABEL_WIDTH_INTL
-        };
-        ui.horizontal_wrapped(|ui| {
-            setting_label_cell(ui, ui_text(TrKey::Theme, loc), label_width);
+        let label_width = theme::setting_label_width(loc);
+        setting_wrapped_row(ui, ui_text(TrKey::Theme, loc), label_width, |ui| {
             for (choice, key) in [
                 (config::ThemeChoice::System, TrKey::FollowSystem),
                 (config::ThemeChoice::Light, TrKey::Light),
@@ -7376,8 +7435,7 @@ impl LltApp {
             }
         });
         ui.add_space(theme::GAP_XS);
-        ui.horizontal_wrapped(|ui| {
-            setting_label_cell(ui, ui_text(TrKey::Language, loc), label_width);
+        setting_wrapped_row(ui, ui_text(TrKey::Language, loc), label_width, |ui| {
             for choice in [
                 config::LocaleChoice::System,
                 config::LocaleChoice::ZhCn,
@@ -7403,8 +7461,7 @@ impl LltApp {
             }
         });
         ui.add_space(theme::GAP_XS);
-        ui.horizontal_wrapped(|ui| {
-            setting_label_cell(ui, ui_text(TrKey::DataLanguage, loc), label_width);
+        setting_wrapped_row(ui, ui_text(TrKey::DataLanguage, loc), label_width, |ui| {
             for choice in [
                 config::DataLocaleChoice::FollowUi,
                 config::DataLocaleChoice::ZhCn,
@@ -7425,12 +7482,12 @@ impl LltApp {
                     )
                     .clicked()
                 {
-                    self.set_data_locale_choice(choice);
+                    self.set_data_locale_choice(ui.ctx(), choice);
                 }
             }
         });
-        ui.horizontal_wrapped(|ui| {
-            setting_label_cell(ui, "", label_width);
+        ui.add_space(theme::GAP_XS);
+        setting_wrapped_row(ui, "", label_width, |ui| {
             ui.label(
                 RichText::new(ui_text(TrKey::DataLanguageNote, loc))
                     .size(theme::FONT_HINT)
@@ -7463,8 +7520,7 @@ impl LltApp {
         }
         if self.platform.gpu.allows_backend_choice() {
             ui.add_space(theme::GAP_XS);
-            ui.horizontal_wrapped(|ui| {
-                setting_label_cell(ui, ui_text(TrKey::RenderBackend, loc), label_width);
+            setting_wrapped_row(ui, ui_text(TrKey::RenderBackend, loc), label_width, |ui| {
                 for (choice, label) in [
                     (config::GpuBackend::Auto, ui_text(TrKey::Auto, loc)),
                     (config::GpuBackend::Dx12, "DX12"),
@@ -7484,8 +7540,7 @@ impl LltApp {
                 }
             });
             if self.gpu_backend != self.gpu_backend_at_start {
-                ui.horizontal_wrapped(|ui| {
-                    setting_label_cell(ui, "", label_width);
+                setting_wrapped_row(ui, "", label_width, |ui| {
                     ui.label(
                         RichText::new(ui_text(TrKey::RestartToApply, loc))
                             .size(theme::FONT_BODY)
@@ -7506,7 +7561,7 @@ impl LltApp {
     fn table_settings_ui(&mut self, ui: &mut Ui, wide: bool) {
         setting_heading(ui, ui_text(TrKey::SettingsTables, self.locale));
         let label_width = if wide {
-            theme::SETTING_LABEL_WIDTH
+            theme::setting_label_width(self.locale)
         } else {
             theme::SETTING_COMPACT_LABEL_WIDTH
         };
@@ -7690,7 +7745,7 @@ impl LltApp {
     /// 「搜索历史」小节：显示各页条数，并提供带确认的一键清空。
     fn history_settings_ui(&mut self, ui: &mut Ui) {
         setting_heading(ui, ui_text(TrKey::SettingsHistory, self.locale));
-        let label_width = theme::SETTING_LABEL_WIDTH;
+        let label_width = theme::setting_label_width(self.locale);
         ui.horizontal(|ui| {
             setting_label_cell(ui, ui_text(TrKey::AppRecorded, self.locale), label_width);
             ui.label(setting_label(
@@ -7881,11 +7936,11 @@ enum HistoryEntry {
 }
 
 impl HistoryEntry {
-    fn label(&self, locale: Locale) -> String {
+    fn label(&self, _locale: Locale, data_locale: Locale) -> String {
         match self {
             Self::Train(code) => code.clone(),
-            Self::Station(name) => name.clone(),
-            Self::Od(query) => query.label(locale),
+            Self::Station(name) => llt_i18n::data::place_with_original(data_locale, name),
+            Self::Od(query) => query.label(data_locale),
         }
     }
 
@@ -8328,14 +8383,19 @@ fn resolve_custom_station(
     db: &Db,
     query: &str,
     locale: Locale,
+    data_locale: Locale,
 ) -> Option<(Vec<i64>, String, bool)> {
-    let selection = db.same_city_selection(query).ok()??;
-    if let Some(index) = db.station_index(query).ok().flatten()
+    let selection = db.same_city_selection_in(query, data_locale).ok()??;
+    let canonical = db.find_station_in(query).ok().flatten();
+    if let Some(canonical) = canonical.as_deref()
+        && let Some(index) = db.station_index(canonical).ok().flatten()
         && selection.title != query
+        && canonical != selection.title
     {
         return Some((
             vec![index],
-            ui_text(TrKey::AppSingleStation, locale).replace("{name}", query),
+            ui_text(TrKey::AppSingleStation, locale)
+                .replace("{name}", llt_i18n::data::place(data_locale, canonical)),
             false,
         ));
     }
@@ -8348,31 +8408,29 @@ fn resolve_custom_station(
         return None;
     }
     if indices.len() == 1 {
-        let name = &selection.stations[0].name;
+        let name = llt_i18n::data::place(data_locale, &selection.stations[0].name);
         return Some((
             indices,
             ui_text(TrKey::AppSingleStation, locale).replace("{name}", name),
             false,
         ));
     }
-    let sep = match locale {
-        Locale::En => ", ",
-        _ => "、",
-    };
+    let sep = llt_i18n::ui::list_separator(data_locale);
     let mut preview = selection
         .stations
         .iter()
         .take(2)
-        .map(|choice| choice.name.as_str())
+        .map(|choice| llt_i18n::data::place(data_locale, &choice.name))
         .collect::<Vec<_>>()
         .join(sep);
     if selection.stations.len() > 2 {
         preview = ui_text(TrKey::AppStationListPreviewMore, locale).replace("{preview}", &preview);
     }
+    let title = llt_i18n::data::place(data_locale, &selection.title);
     Some((
         indices,
         ui_text(TrKey::AppStationListPreview, locale)
-            .replace("{title}", &selection.title)
+            .replace("{title}", title)
             .replace("{count}", &selection.stations.len().to_string())
             .replace("{preview}", &preview),
         true,
@@ -8672,6 +8730,19 @@ fn setting_meta_label_cell(ui: &mut Ui, text: &str, width: f32) {
     label_ui.add(egui::Label::new(meta(text).weak()).truncate());
 }
 
+/// 设置页「标签 + 一组可换行控件」：标签仍占左侧固定列，控件在右侧列内换行。
+///
+/// 直接对整行用 `horizontal_wrapped` 时，折到第二行的按钮会退回到页边、
+/// 跑到标签下面；把可换行的控件放进右侧竖列后，第二行仍与第一行控件左对齐。
+fn setting_wrapped_row(ui: &mut Ui, label: &str, label_width: f32, add: impl FnOnce(&mut Ui)) {
+    ui.horizontal_top(|ui| {
+        setting_label_cell(ui, label, label_width);
+        ui.vertical(|ui| {
+            ui.horizontal_wrapped(add);
+        });
+    });
+}
+
 /// 设置页「标签 + 控件」一行里的标签格：固定宽度，右一列的控件才能对得齐。
 fn setting_label_cell(ui: &mut Ui, text: &str, width: f32) {
     let height = ui.spacing().interact_size.y;
@@ -8872,7 +8943,11 @@ pub(crate) fn candidates_popup(
                         let selected = index == highlight;
                         // 整行可点、整行高亮：`frame_when_inactive(selected)` 让未选中的
                         // 行平时不画框，悬停/选中才有底色。
-                        let row = egui::Button::new(RichText::new(station).size(theme::FONT_BODY))
+                        let shown = llt_i18n::data::place_with_original(
+                            i18n::data_locale(ui.ctx()),
+                            station,
+                        );
+                        let row = egui::Button::new(RichText::new(shown).size(theme::FONT_BODY))
                             .selected(selected)
                             .frame_when_inactive(selected)
                             .min_size(egui::vec2(ui.available_width(), row_height));
@@ -9021,8 +9096,10 @@ fn history_button_ui(
                     for (index, entry) in items.iter().enumerate() {
                         let selected = index == highlight;
                         let row = egui::Button::new(
-                            RichText::new(entry.label(i18n::locale(ui.ctx())))
-                                .size(theme::FONT_BODY),
+                            RichText::new(
+                                entry.label(i18n::locale(ui.ctx()), i18n::data_locale(ui.ctx())),
+                            )
+                            .size(theme::FONT_BODY),
                         )
                         .selected(selected)
                         .frame_when_inactive(selected)

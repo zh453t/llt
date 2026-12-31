@@ -144,7 +144,8 @@ impl StopRowPlan {
             } else {
                 egui::FontId::proportional(theme::FONT_BODY)
             };
-            let needed = text_width(ui, &stop.station, name_font) + badge.width(ui);
+            let needed =
+                text_width(ui, localized_station(ui, &stop.station), name_font) + badge.width(ui);
             if needed > station_width {
                 inline[index] = false;
                 heights[index] = band + marker_line;
@@ -264,13 +265,14 @@ pub(super) fn stops_table_ui(
                                     Col::Station => {
                                         let is_terminal =
                                             stop.seq == 1 || Some(stop.seq) == last_seq;
+                                        let station = localized_station(ui, &stop.station);
                                         let text = if is_terminal {
-                                            bold(&stop.station)
+                                            bold(station)
                                         } else {
-                                            RichText::new(&stop.station)
+                                            RichText::new(station)
                                         };
                                         let tip = i18n::tr(ui.ctx(), TrKey::StopsDwellTip)
-                                            .replace("{station}", &stop.station)
+                                            .replace("{station}", station)
                                             .replace("{dwell}", &stop.dwell_min.to_string());
                                         // 车次切换 / 调向都只做车站名旁的小标记：
                                         // 不新增列，表格宽度与列配置都不变。
@@ -538,6 +540,38 @@ pub(super) mod stops_table_tests {
         assert!(has("05:56"), "首站出发时刻仍应显示");
         assert!(has("06:30"), "末站到达时刻仍应显示");
         assert!(!has("06:35"), "末站出发时刻应隐去");
+    }
+
+    /// 停站表按数据语言显示站名，但点击回传的仍是 canonical 站名。
+    #[test]
+    fn station_names_follow_data_locale() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx, theme::Pointer::Mouse);
+        i18n::install(&ctx, Locale::En, Locale::En);
+        let stops = vec![stop(1, "北京南", "05:50"), stop(2, "上海虹桥", "06:30")];
+        let mut output = ctx.run_ui(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(520.0, 200.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        stops_table_ui(ui, &stops, None, 520.0);
+                    },
+                );
+            });
+        });
+        output.textures_delta.clear();
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            collect_text(&clipped.shape, &mut texts);
+        }
+        let has = |value: &str| texts.iter().any(|text| text.galley.text() == value);
+        assert!(has("Beijing South"), "英文数据语言应显示 Beijing South");
+        assert!(
+            has("Shanghai Hongqiao"),
+            "英文数据语言应显示 Shanghai Hongqiao"
+        );
+        assert!(!has("北京南"), "显示层不应再出现中文原名");
     }
 
     /// 站名与时刻必须落在同一条水平线上。并排分支以前套 `ui.horizontal`，它按

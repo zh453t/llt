@@ -789,6 +789,7 @@ pub(super) fn od_cell(
 ) {
     use columns::OdColumn as Col;
     let locale = i18n::locale(ui.ctx());
+    let data_locale = i18n::data_locale(ui.ctx());
     let mask = od_seat_mask(hit);
     let fare_view =
         FareView::from_parts(fare, online.row.map(|row| &row.fare), online.stale_at, mask);
@@ -798,18 +799,22 @@ pub(super) fn od_cell(
         Col::Code => {
             // 车次列显示**出发站**的车次（多车次号时如 Z322/Z323 会随上车站变），
             // 全程全名放进悬停提示。
+            let from_station = llt_i18n::data::place(data_locale, &hit.from_station);
+            let to_station = llt_i18n::data::place(data_locale, &hit.to_station);
+            let first = llt_i18n::data::place(data_locale, &hit.first);
+            let last = llt_i18n::data::place(data_locale, &hit.last);
             let mut tip = format!(
                 "{}\n{}",
                 ui_text(TrKey::FareCodeTipFirst, locale)
-                    .replace("{from}", &hit.from_station)
-                    .replace("{to}", &hit.to_station)
+                    .replace("{from}", from_station)
+                    .replace("{to}", to_station)
                     .replace(
                         "{duration}",
                         &llt_i18n::ui::duration(locale, hit.duration_min())
                     ),
                 ui_text(TrKey::FareCodeTipWhole, locale)
-                    .replace("{first}", &hit.first)
-                    .replace("{last}", &hit.last),
+                    .replace("{first}", first)
+                    .replace("{last}", last),
             );
             if hit.display_train != hit.code {
                 tip.push('\n');
@@ -864,11 +869,11 @@ pub(super) fn od_cell(
                 right_label(ui, format!("{} km", hit.km()));
             }
         }
-        Col::Kind => {
-            ui.add(egui::Label::new(&hit.kind).truncate());
-        }
+        Col::Kind => kind_cell(ui, &hit.kind),
         Col::Segment => {
-            let text = format!("{} → {}", hit.from_station, hit.to_station);
+            let text = localized_route_text(ui, &hit.from_station, &hit.to_station);
+            let first = llt_i18n::data::place(data_locale, &hit.first);
+            let last = llt_i18n::data::place(data_locale, &hit.last);
             ui.add(
                 egui::Label::new(text.as_str())
                     .truncate()
@@ -877,8 +882,8 @@ pub(super) fn od_cell(
             .on_hover_text(format!(
                 "{text}\n{}",
                 ui_text(TrKey::FareCodeTipWhole, locale)
-                    .replace("{first}", &hit.first)
-                    .replace("{last}", &hit.last),
+                    .replace("{first}", first)
+                    .replace("{last}", last),
             ));
         }
         Col::Date => {

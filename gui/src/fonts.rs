@@ -26,8 +26,8 @@ use memmap2::Mmap;
 /// `⇌`（交换按钮）这类符号，把它挂在字体链末尾，只在前面的字体都没有该字形时生效。
 const BUNDLED_FONT: &str = "llt-bold.otf";
 
-/// Android 日文粗体子集（P4 随包补齐；现在文件不存在时 `load_face` 返回 `None`，
-/// 粗体退回日文常规体，不会拿简体中文粗体顶替出中文字形）。
+/// Android 日文粗体子集（Noto Sans CJK JP Bold 子集，随 APK 解到 `files/fonts/`；
+/// 缺失时 `load_face` 返回 `None`，粗体退回日文常规体，不会拿简体中文粗体顶替出中文字形）。
 #[cfg(target_os = "android")]
 const BUNDLED_FONT_JA: &str = "llt-bold-jp.otf";
 

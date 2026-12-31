@@ -921,10 +921,11 @@ impl DataPage {
                         text: ui_text(TrKey::DataCancelled, locale).to_owned(),
                     });
                 }
-                FileEvent::Failed(err) => {
+                FileEvent::Failed { code, detail } => {
+                    let locale = i18n::locale(ctx);
                     self.notice = Some(Notice {
                         ok: false,
-                        text: err,
+                        text: code.message(locale, &detail),
                     });
                 }
             }

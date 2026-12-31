@@ -56,7 +56,7 @@ pub(super) fn header_ui(
     stop_columns: ColumnTable<'_, columns::StopColumn>,
     screen: egui::Vec2,
 ) {
-    let route = format!("{} → {}", detail.summary.first, detail.summary.last);
+    let route = localized_route_text(ui, &detail.summary.first, &detail.summary.last);
     // 标题块的高度：单行取车次那一行，双行取两行之和；再按行高（= 右侧按钮高）
     // 上下各留一半，让文字与按钮在垂直方向对齐。
     let line_height = |id: egui::FontId| ui.ctx().fonts_mut(|fonts| fonts.row_height(&id));

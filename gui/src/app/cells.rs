@@ -95,14 +95,37 @@ pub(super) fn right_value_cell(ui: &mut Ui, text: impl Into<String>, tip: Option
     });
 }
 
-/// 站名一格：窄列用省略号收尾，悬停看全名。
+/// 按当前数据语言显示一个站名；返回借用原文 / 静态译文的字符串，调用方仍用原名做逻辑。
+pub(super) fn localized_station<'a>(ui: &Ui, name: &'a str) -> &'a str {
+    llt_i18n::data::place(i18n::data_locale(ui.ctx()), name)
+}
+
+/// 按当前数据语言显示「出发 → 到达」。
+pub(super) fn localized_route_text(ui: &Ui, first: &str, last: &str) -> String {
+    let locale = i18n::data_locale(ui.ctx());
+    format!(
+        "{} → {}",
+        llt_i18n::data::place(locale, first),
+        llt_i18n::data::place(locale, last)
+    )
+}
+
+/// 车种类别一格：按数据语言显示，未收录回退原文。
+pub(super) fn kind_cell(ui: &mut Ui, kind: &str) {
+    let locale = i18n::data_locale(ui.ctx());
+    let text = llt_i18n::data::train_type(locale, kind);
+    ui.add(egui::Label::new(text).truncate());
+}
+
+/// 站名一格：窄列用省略号收尾，悬停看全名（按当前数据语言显示）。
 pub(super) fn station_name_cell(ui: &mut Ui, name: &str) {
+    let display = localized_station(ui, name).to_owned();
     ui.add(
-        egui::Label::new(name)
+        egui::Label::new(display.as_str())
             .truncate()
             .show_tooltip_when_elided(false),
     )
-    .on_hover_text(name);
+    .on_hover_text(display);
 }
 
 /// 列表表头下方的细线：给表头一个明确的下边界，避免表头“浮”在数据行上。
@@ -131,9 +154,9 @@ pub(super) fn train_code_cell(ui: &mut Ui, code: &str, extra: Option<&str>) {
     };
 }
 
-/// 始发 / 终到合并显示；窄列用省略号，悬停看全文。
+/// 始发 / 终到合并显示（站名按数据语言显示）；窄列用省略号，悬停看全文。
 pub(super) fn route_cell(ui: &mut Ui, first: &str, last: &str) {
-    let text = format!("{first} → {last}");
+    let text = localized_route_text(ui, first, last);
     ui.add(
         egui::Label::new(text.as_str())
             .truncate()

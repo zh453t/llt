@@ -27,6 +27,7 @@ pub(super) fn via_table_ui(
 ) {
     let stop_names: std::collections::HashSet<&str> =
         stops.iter().map(|stop| stop.station.as_str()).collect();
+    let data_locale = i18n::data_locale(ui.ctx());
 
     // 过滤后仍然按原始顺序显示，换线判断基于「上一行显示的点」，
     // 这样隐藏线路所之后，新线路的首个可见站依然会被标出来。
@@ -101,7 +102,8 @@ pub(super) fn via_table_ui(
 
                 row.col(|ui| {
                     cell_pad(ui, |ui| {
-                        let text = RichText::new(&point.station);
+                        let station = llt_i18n::data::place(data_locale, &point.station);
+                        let text = RichText::new(station);
                         let text = if !point.is_station {
                             text.weak().italics()
                         } else if is_stop {
@@ -128,11 +130,17 @@ pub(super) fn via_table_ui(
                 row.col(|ui| {
                     cell_pad(ui, |ui| {
                         let warn = ui.visuals().warn_fg_color;
+                        let line_text = llt_i18n::data::line_display_text(data_locale, &point.line);
+                        let shown_line = line_text.as_str();
                         let tip = if changed {
-                            i18n::tr(ui.ctx(), TrKey::ViaEnterLine)
-                                .replace("{lines}", &new_lines.join(" / "))
+                            let lines = new_lines
+                                .iter()
+                                .map(|line| llt_i18n::data::line(data_locale, line))
+                                .collect::<Vec<_>>()
+                                .join(" / ");
+                            i18n::tr(ui.ctx(), TrKey::ViaEnterLine).replace("{lines}", &lines)
                         } else {
-                            point.line.clone()
+                            line_text.clone()
                         };
                         // 跨线站的线路名写作 `A/B`（共用本站）。不截成「A/…」，而是按 `/`
                         // 拆开、每条线占一行——手机与桌面读法一致，行高由下面的循环按段数放大。
@@ -146,6 +154,7 @@ pub(super) fn via_table_ui(
                                 .split('/')
                                 .map(str::trim)
                                 .filter(|segment| !segment.is_empty())
+                                .map(|segment| llt_i18n::data::line(data_locale, segment))
                                 .collect::<Vec<_>>()
                                 .join("\n");
                             let mut text = RichText::new(joined);
@@ -155,9 +164,9 @@ pub(super) fn via_table_ui(
                             ui.add(egui::Label::new(text)).on_hover_text(tip);
                         } else {
                             let text = if changed {
-                                RichText::new(&point.line).color(warn)
+                                RichText::new(shown_line).color(warn)
                             } else {
-                                RichText::new(&point.line)
+                                RichText::new(shown_line)
                             };
                             ui.add(
                                 egui::Label::new(text)
@@ -287,7 +296,7 @@ pub(super) fn via_head_width(ui: &Ui, detail: &TrainDetail, compact: bool, touch
             egui::FontId::new(theme::FONT_SECTION, fonts::bold_family()),
         ) + theme::GAP_S;
         width += text_width(ui, &detail.summary.code, code) + theme::GAP_XS;
-        let route = format!("{} → {}", detail.summary.first, detail.summary.last);
+        let route = localized_route_text(ui, &detail.summary.first, &detail.summary.last);
         width += text_width(ui, &route, theme::meta_font());
     }
     width
@@ -399,7 +408,7 @@ pub(super) fn via_page_content_ui(
     // 图例三项加起来一百多点宽，抬头右半本来就空着，单独占一行只是把表格
     // 往下压一行（32 点行高 + 7 点行距）；宽度不够（手机竖屏）时它才另起一行，
     // 那一行也按「一行小字」取高，不再按控件高兜底。
-    let route = format!("{} → {}", detail.summary.first, detail.summary.last);
+    let route = localized_route_text(ui, &detail.summary.first, &detail.summary.last);
     let legend_width = via_legend_width(ui);
     // 「只看车站」固定在右端：先按它的预留宽度判断图例能否并进抬头这一行。
     let reserve = 104.0;

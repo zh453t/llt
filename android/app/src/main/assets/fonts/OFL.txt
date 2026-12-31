@@ -1,3 +1,10 @@
+Fonts in this directory:
+  llt-bold.otf    — subset of Noto Sans SC Bold
+  llt-bold-jp.otf — subset of Noto Sans CJK JP Bold
+Copyright (c) 2014-2021 Adobe (http://www.adobe.com/).
+Noto is a trademark of Google Inc.
+Both subsets are distributed under the SIL Open Font License 1.1 below.
+
 This Font Software is licensed under the SIL Open Font License,
 Version 1.1.
 

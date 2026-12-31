@@ -366,7 +366,7 @@ fn parse_args(args: Vec<String>) -> Result<Parsed> {
             wait = Duration::from_millis(value.parse().context("--wait 要毫秒数")?);
         } else if arg.starts_with("--") {
             // 选项值：`--out DIR` 或裸开关 `--exact` / `--all`
-            let takes_value = matches!(arg.as_str(), "--grep" | "--out" | "--scale");
+            let takes_value = matches!(arg.as_str(), "--grep" | "--out" | "--scale" | "--locale");
             let value = takes_value.then(|| iter.next()).flatten();
             flags.push((arg, value));
         } else {
@@ -492,32 +492,85 @@ fn run() -> Result<()> {
                 .and_then(|value| value)
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from("out/agent/smoke"));
-            smoke(&mut client, &out)?;
+            let locale = parsed
+                .flag("--locale")
+                .and_then(|value| value)
+                .unwrap_or("zh-cn");
+            smoke(&mut client, &out, SmokeText::for_locale(locale))?;
         }
         other => bail!("不认识的命令：{other}"),
     }
     Ok(())
 }
 
+/// 冒烟场景断言用到的界面文案（按界面语言取 `ui.tsv` 里的对应值）。
+struct SmokeText {
+    tabs: [&'static str; 4],
+    placeholders: [&'static str; 2],
+    route_view: &'static str,
+    depart_after: &'static str,
+    link_prefix: &'static str,
+    link_contains: &'static str,
+    run_plan: &'static str,
+    close: &'static str,
+}
+
+impl SmokeText {
+    fn for_locale(locale: &str) -> Self {
+        match locale {
+            "en" => Self {
+                tabs: ["Journey", "Train", "Station", "Settings"],
+                placeholders: ["From", "To"],
+                route_view: "Route",
+                depart_after: "Depart after",
+                link_prefix: "Open ",
+                link_contains: "train details",
+                run_plan: "Running calendar",
+                close: "Close",
+            },
+            "ja" => Self {
+                tabs: ["駅間", "列車", "駅", "設定"],
+                placeholders: ["出発駅", "到着駅"],
+                route_view: "路線",
+                depart_after: "出発はこれ以降",
+                link_prefix: "",
+                link_contains: "列車詳細を開く",
+                run_plan: "運転計画",
+                close: "閉じる",
+            },
+            _ => Self {
+                tabs: ["站站", "车次", "车站", "设置"],
+                placeholders: ["出发站", "到达站"],
+                route_view: "路线",
+                depart_after: "出发晚于",
+                link_prefix: "打开 ",
+                link_contains: "车次详情",
+                run_plan: "开行计划",
+                close: "关闭",
+            },
+        }
+    }
+}
+
 /// 冒烟场景：站站查询 → 结果 / 路线切换 → 打开车次详情，逐步断言界面树并截图。
 ///
 /// 依赖 `scripts/debug/scenario.ps1` 给的确定性环境：固定日期 / 钟点、全新配置、
 /// 焦点在站站页。断言只看界面树里的文字和截图是否落盘，不改任何业务状态文件。
-fn smoke(client: &mut Client, out: &Path) -> Result<()> {
+fn smoke(client: &mut Client, out: &Path, text: SmokeText) -> Result<()> {
     fs::create_dir_all(out).with_context(|| format!("建输出目录失败：{}", out.display()))?;
 
     // 1. 首屏：站站页与查询框都在。
     let tree = client.tree()?;
-    for needle in ["站站", "车次", "车站", "设置", "出发站", "到达站"] {
+    for needle in text.tabs.iter().chain(text.placeholders.iter()).copied() {
         tree.assert_text(needle)
             .with_context(|| format!("首屏缺少「{needle}」"))?;
     }
     client.screenshot(&out.join("01-od-empty.png"), 1.0)?;
 
-    // 2. 查北京南 → 上海虹桥。
-    client.click_placeholder("出发站")?;
+    // 2. 查北京南 → 上海虹桥（输入保留 canonical 中文；显示语言由数据语言决定）。
+    client.click_placeholder(text.placeholders[0])?;
     client.type_text("北京南")?;
-    client.click_placeholder("到达站")?;
+    client.click_placeholder(text.placeholders[1])?;
     client.type_text("上海虹桥")?;
     let tree = client.tree()?;
     tree.assert_text("北京南")
@@ -539,9 +592,10 @@ fn smoke(client: &mut Client, out: &Path) -> Result<()> {
 
     // 3. 切路线视图：卡片上有「路线」相关文字（路线视图按钮写的是下一视图，
     //    所以先点「路线」）。
-    client.click_text("路线", true, true)?;
+    client.click_text(text.route_view, true, true)?;
     let tree = client.tree()?;
-    tree.assert_text("出发晚于").context("路线视图没有参数区")?;
+    tree.assert_text(text.depart_after)
+        .context("路线视图没有参数区")?;
     client.screenshot(&out.join("03-od-route.png"), 1.0)?;
 
     // 4. 点卡片上的车次链接打开详情。路线卡片可能很多，取最靠上的一条（应在首屏内）。
@@ -551,8 +605,10 @@ fn smoke(client: &mut Client, out: &Path) -> Result<()> {
         .iter()
         .map(|(_, node)| node)
         .filter(|node| {
-            let text = TreeSnapshot::text(node);
-            text.starts_with("打开 ") && text.contains("车次详情") && node.bounds().is_some()
+            let node_text = TreeSnapshot::text(node);
+            node_text.starts_with(text.link_prefix)
+                && node_text.contains(text.link_contains)
+                && node.bounds().is_some()
         })
         .min_by_key(|node| node.bounds().map_or(i64::MAX, |r| r.y0 as i64))
         .ok_or_else(|| anyhow!("路线视图里找不到可点的车次链接"))?;
@@ -562,9 +618,9 @@ fn smoke(client: &mut Client, out: &Path) -> Result<()> {
         ((bounds.y0 + bounds.y1) * 0.5) as f32,
     ))?;
     let tree = client.tree()?;
-    tree.assert_text("开行计划")
+    tree.assert_text(text.run_plan)
         .context("打开车次详情后没有开行计划月历")?;
-    tree.assert_text("关闭")
+    tree.assert_text(text.close)
         .context("打开车次详情后没有关闭按钮")?;
     client.screenshot(&out.join("04-detail.png"), 1.0)?;
 

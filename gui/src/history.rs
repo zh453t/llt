@@ -21,11 +21,15 @@ pub struct OdQuery {
 }
 
 impl OdQuery {
-    /// 列表里怎么显示这一条：`北京南 → 上海虹桥`。
+    /// 列表里怎么显示这一条：`北京南 → 上海虹桥`（`locale` 是数据语言）。
     ///
-    /// 分隔符 `→` 三语通用；站名本地化接入后在这里按 `locale` 转换。
-    pub fn label(&self, _locale: Locale) -> String {
-        format!("{} → {}", self.from, self.to)
+    /// 分隔符 `→` 三语通用；内部存的始终是 canonical 中文站名，只在这里替换显示。
+    pub fn label(&self, locale: Locale) -> String {
+        format!(
+            "{} → {}",
+            llt_i18n::data::place(locale, &self.from),
+            llt_i18n::data::place(locale, &self.to)
+        )
     }
 }
 
@@ -194,6 +198,13 @@ mod tests {
         assert_eq!(history.od.len(), 2);
         assert_eq!(history.od[0].label(Locale::ZhCn), "北京南 → 上海虹桥");
         assert_eq!(history.od[1].label(Locale::ZhCn), "上海虹桥 → 北京南");
+        // 切数据语言只改显示，不改变历史里存的 canonical 站名。
+        assert_eq!(
+            history.od[0].label(Locale::En),
+            "Beijing South → Shanghai Hongqiao"
+        );
+        assert_eq!(history.od[0].from, "北京南");
+        assert_eq!(history.od[0].to, "上海虹桥");
     }
 
     #[test]

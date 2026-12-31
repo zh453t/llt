@@ -144,7 +144,7 @@ public final class MainActivity extends NativeActivity {
             try {
                 startActivityForResult(intent, REQUEST_IMPORT);
             } catch (Exception e) {
-                nativeBackupFailed("没有可用的文件选择器：" + e.getMessage());
+                nativeBackupFailed("no_picker", message(e));
             }
         });
     }
@@ -173,7 +173,7 @@ public final class MainActivity extends NativeActivity {
             try {
                 startActivityForResult(intent, REQUEST_EXPORT);
             } catch (Exception e) {
-                nativeBackupFailed("没有可用的文件选择器：" + e.getMessage());
+                nativeBackupFailed("no_picker", message(e));
             }
         });
     }
@@ -203,22 +203,30 @@ public final class MainActivity extends NativeActivity {
     private void copyInto(Uri source) {
         String dir = pendingImportDir;
         if (dir == null) {
-            nativeBackupFailed("没有指定导入目录");
+            nativeBackupFailed("no_import_dir", "");
             return;
         }
         File dest = new File(dir, safeName(displayName(source), "backup.sqlite"));
-        try (InputStream in = getContentResolver().openInputStream(source);
+        InputStream in;
+        try {
+            in = getContentResolver().openInputStream(source);
+        } catch (Exception e) {
+            nativeBackupFailed("open_failed", message(e));
+            return;
+        }
+        if (in == null) {
+            nativeBackupFailed("open_failed", "");
+            return;
+        }
+        try (InputStream input = in;
              OutputStream out = new FileOutputStream(dest)) {
-            if (in == null) {
-                throw new IllegalStateException("无法打开所选文件");
-            }
-            copy(in, out);
+            copy(input, out);
             nativeImportReady(dest.getAbsolutePath());
         } catch (Exception e) {
             // 失败时别把半个文件留在导入目录里，否则下次扫描会把它列出来。
             //noinspection ResultOfMethodCallIgnored
             dest.delete();
-            nativeBackupFailed("导入失败：" + message(e));
+            nativeBackupFailed("import_failed", message(e));
         }
     }
 
@@ -226,18 +234,26 @@ public final class MainActivity extends NativeActivity {
         String source = pendingExportSource;
         String name = pendingExportName;
         if (source == null) {
-            nativeBackupFailed("没有指定要导出的数据库");
+            nativeBackupFailed("no_export_source", "");
+            return;
+        }
+        OutputStream out;
+        try {
+            out = getContentResolver().openOutputStream(target, "wt");
+        } catch (Exception e) {
+            nativeBackupFailed("write_failed", message(e));
+            return;
+        }
+        if (out == null) {
+            nativeBackupFailed("write_failed", "");
             return;
         }
         try (InputStream in = new java.io.FileInputStream(source);
-             OutputStream out = getContentResolver().openOutputStream(target, "wt")) {
-            if (out == null) {
-                throw new IllegalStateException("无法写入所选位置");
-            }
-            copy(in, out);
+             OutputStream output = out) {
+            copy(in, output);
             nativeExportDone(displayName(target) != null ? displayName(target) : name);
         } catch (Exception e) {
-            nativeBackupFailed("导出失败：" + message(e));
+            nativeBackupFailed("export_failed", message(e));
         }
     }
 
@@ -290,7 +306,7 @@ public final class MainActivity extends NativeActivity {
     /** 用户取消。 */
     private static native void nativeBackupCancelled();
 
-    private static native void nativeBackupFailed(String message);
+    private static native void nativeBackupFailed(String code, String detail);
 
     /** 系统深浅色变了（{@code dark=true} 表示系统切到了深色）。 */
     private static native void nativeThemeChanged(boolean dark);

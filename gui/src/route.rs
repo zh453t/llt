@@ -438,14 +438,15 @@ impl CustomState {
     }
 
     /// 触摸端入口上的一行条件摘要；没有定制条件时返回空串。
-    pub(crate) fn active_summary(&self, locale: Locale) -> String {
+    pub(crate) fn active_summary(&self, locale: Locale, data_locale: Locale) -> String {
         let mut parts = Vec::new();
-        let station = crate::app::normalize_station(&self.station);
+        let station_raw = crate::app::normalize_station(&self.station);
+        let station = llt_i18n::data::place(data_locale, &station_raw);
         if !station.is_empty() {
             parts.push(if self.resolved_multi && !self.same_city {
-                ui_text(TrKey::RouteSameStation, locale).replace("{station}", &station)
+                ui_text(TrKey::RouteSameStation, locale).replace("{station}", station)
             } else {
-                station
+                station.to_owned()
             });
         }
         if !self.classes.is_empty() {
@@ -1416,12 +1417,17 @@ fn primary_row_ui(ui: &mut Ui, primary: &Primary<'_>, selected: bool) -> Option<
             ui.spacing_mut().item_spacing = egui::vec2(theme::GAP_S, theme::GAP_XS);
             let transfer = primary.is_transfer();
             let last = route.legs.last().unwrap_or(first);
+            let data_locale = i18n::data_locale(ui.ctx());
             let (depart, arrive, arrive_min, station_text, metric) = if transfer {
                 (
                     first.depart.as_str(),
                     first.arrive.as_str(),
                     first.arrive_min,
-                    format!("{} → {}", first.from_station, first.to_station),
+                    format!(
+                        "{} → {}",
+                        llt_i18n::data::place(data_locale, &first.from_station),
+                        llt_i18n::data::place(data_locale, &first.to_station)
+                    ),
                     i18n::tr(ui.ctx(), TrKey::RouteFirstLeg).replace(
                         "{duration}",
                         &llt_i18n::ui::duration(i18n::locale(ui.ctx()), first.duration_min),
@@ -1432,7 +1438,11 @@ fn primary_row_ui(ui: &mut Ui, primary: &Primary<'_>, selected: bool) -> Option<
                     first.depart.as_str(),
                     last.arrive.as_str(),
                     route.arrive_min(),
-                    format!("{} → {}", first.from_station, last.to_station),
+                    format!(
+                        "{} → {}",
+                        llt_i18n::data::place(data_locale, &first.from_station),
+                        llt_i18n::data::place(data_locale, &last.to_station)
+                    ),
                     i18n::tr(ui.ctx(), TrKey::RouteTotalDuration).replace(
                         "{duration}",
                         &llt_i18n::ui::duration(i18n::locale(ui.ctx()), route.total_min()),
@@ -1489,7 +1499,10 @@ fn primary_row_ui(ui: &mut Ui, primary: &Primary<'_>, selected: bool) -> Option<
         response.on_hover_text(
             i18n::tr(ui.ctx(), TrKey::RouteViewConnectionsTip)
                 .replace("{train}", &first.train)
-                .replace("{station}", &first.to_station),
+                .replace(
+                    "{station}",
+                    llt_i18n::data::place(i18n::data_locale(ui.ctx()), &first.to_station),
+                ),
         )
     } else {
         response.on_hover_text(
@@ -1804,7 +1817,9 @@ pub(crate) fn custom_entry_buttons(ui: &mut Ui, state: &mut RouteState) {
     let label = if !touch && open {
         ui_text(TrKey::RouteReturnToRoutes, locale).to_owned()
     } else if touch && open {
-        let summary = state.custom.active_summary(locale);
+        let summary = state
+            .custom
+            .active_summary(locale, i18n::data_locale(ui.ctx()));
         if summary.is_empty() {
             ui_text(TrKey::RouteCustomConditions, locale).to_owned()
         } else {
@@ -1978,7 +1993,7 @@ pub(crate) struct CustomChange {
 }
 
 /// 换乘站候选：同城组名在前、车站名在后，按输入内容现查。
-pub(crate) fn custom_suggestions(db: Option<&Db>, raw: &str) -> Vec<String> {
+pub(crate) fn custom_suggestions(db: Option<&Db>, raw: &str, locale: Locale) -> Vec<String> {
     let Some(db) = db else {
         return Vec::new();
     };
@@ -1987,10 +2002,10 @@ pub(crate) fn custom_suggestions(db: Option<&Db>, raw: &str) -> Vec<String> {
         return Vec::new();
     }
     let mut suggestions = Vec::new();
-    if let Ok(cities) = db.city_suggestions(query, 4) {
+    if let Ok(cities) = db.city_suggestions_in(query, locale, 4) {
         suggestions.extend(cities);
     }
-    if let Ok(stations) = db.station_suggestions(query, 8) {
+    if let Ok(stations) = db.station_suggestions_in(query, locale, 8) {
         for name in stations {
             if !suggestions.contains(&name) {
                 suggestions.push(name);
@@ -2061,7 +2076,11 @@ pub(crate) fn custom_form_ui(
                 ui.spacing_mut().button_padding = theme::chip_padding();
                 ui.spacing_mut().item_spacing.x = theme::GAP_XS;
                 ui.horizontal_wrapped(|ui| {
-                    for chip in custom_summary_chips(custom, crate::i18n::locale(ui.ctx())) {
+                    for chip in custom_summary_chips(
+                        custom,
+                        crate::i18n::locale(ui.ctx()),
+                        crate::i18n::data_locale(ui.ctx()),
+                    ) {
                         if ui.add(egui::Button::new(meta(chip))).clicked() {
                             custom.form_open = true;
                         }
@@ -2179,7 +2198,7 @@ fn custom_station_input_ui(
         custom.resolved = None;
         custom.resolved_multi = false;
         custom.message = None;
-        custom.suggestions = custom_suggestions(db, &custom.station);
+        custom.suggestions = custom_suggestions(db, &custom.station, i18n::data_locale(ui.ctx()));
         custom.suggestions_for = custom.station.clone();
         change.changed = true;
         change.station_changed = true;
@@ -2345,9 +2364,9 @@ fn custom_min_wait_fields_ui(
 }
 
 /// 折叠态的定制条件摘要：每一颗 chip 点下去都展开表单。
-fn custom_summary_chips(custom: &CustomState, locale: Locale) -> Vec<String> {
+fn custom_summary_chips(custom: &CustomState, locale: Locale, data_locale: Locale) -> Vec<String> {
     let mut chips = Vec::new();
-    let station = custom.station.trim();
+    let station = llt_i18n::data::place(data_locale, custom.station.trim());
     if station.is_empty() {
         chips.push(ui_text(TrKey::RouteTransferAny, locale).to_owned());
     } else if custom.resolved_multi && custom.same_city {
@@ -2659,8 +2678,9 @@ fn fare_total_ui(ui: &mut Ui, route: &Route, online: Option<OnlineView<'_>>) {
 /// 拼在同一个等宽 label 里，窄窗换行时不会与时刻拆开。
 fn station_ui(ui: &mut Ui, station: &str, time: &str, minute: i64, base: i64) {
     let clock = timed_text(time, minute, base);
+    let shown = llt_i18n::data::place(i18n::data_locale(ui.ctx()), station);
     ui.horizontal(|ui| {
-        ui.label(bold(station));
+        ui.label(bold(shown));
         ui.spacing_mut().item_spacing.x = theme::GAP_XS;
         ui.label(theme::mono(clock));
     });
@@ -2994,8 +3014,9 @@ fn stops_ui(ui: &mut Ui, leg: &Leg, state: &mut RouteState, db: Option<&Db>) {
             }
             // 站名不许内部折行：`horizontal_wrapped` 判放不下时才会把整站挪到下一行，
             // 否则末一个站会被拆成「昆山 / 南」两半（egui 的换行能在汉字中间断）。
+            let station = llt_i18n::data::place(i18n::data_locale(ui.ctx()), &stop.station);
             ui.add(
-                egui::Label::new(RichText::new(&stop.station).size(theme::FONT_BODY))
+                egui::Label::new(RichText::new(station).size(theme::FONT_BODY))
                     .wrap_mode(egui::TextWrapMode::Extend),
             );
         }
@@ -4644,7 +4665,7 @@ mod tests {
         let mut custom = CustomState::default();
         assert!(!custom.has_conditions(), "默认条件等价于自动路线");
         assert!(
-            custom.active_summary(Locale::ZhCn).is_empty(),
+            custom.active_summary(Locale::ZhCn, Locale::ZhCn).is_empty(),
             "默认没有条件摘要"
         );
 
@@ -4653,13 +4674,13 @@ mod tests {
         custom.min_wait_min = 30;
         assert!(custom.has_conditions(), "设了条件后区别于自动路线");
         assert_eq!(
-            custom.active_summary(Locale::ZhCn),
+            custom.active_summary(Locale::ZhCn, Locale::ZhCn),
             "北京南 · 高速 · ≥30分",
             "摘要列出生效的条件"
         );
         custom.reset_conditions();
         assert!(!custom.has_conditions(), "清除条件后恢复默认");
-        assert!(custom.active_summary(Locale::ZhCn).is_empty());
+        assert!(custom.active_summary(Locale::ZhCn, Locale::ZhCn).is_empty());
     }
 
     #[test]

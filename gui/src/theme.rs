@@ -567,6 +567,15 @@ pub const SETTING_COMPACT_LABEL_WIDTH: f32 = 56.0;
 
 /// 设置页信息行（应用版本 / 当前渲染 / 配置文件）的灰色小字标签列宽。
 pub const SETTING_META_LABEL_WIDTH: f32 = 64.0;
+/// 当前界面语言下设置页「标签 + 控件」行的标签列宽。
+pub fn setting_label_width(locale: Locale) -> f32 {
+    if locale == Locale::ZhCn {
+        SETTING_LABEL_WIDTH
+    } else {
+        SETTING_LABEL_WIDTH_INTL
+    }
+}
+
 /// 英文 / 日文界面下设置页信息行的标签列宽：`App version` / `Config file` 比中文标签宽。
 pub const SETTING_META_LABEL_WIDTH_INTL: f32 = 104.0;
 

@@ -30,10 +30,13 @@ use jni::sys::jint;
 /// `true`：把键盘高度算进底部缩进，整个界面收缩到键盘上方（键盘一弹一收，列表位置会跳）。
 const SHRINK_FOR_IME: bool = false;
 
-/// 随 APK 带的中文粗体子集：系统 /system/fonts 里只有 NotoSansCJK-Regular，
+/// 随 APK 带的粗体子集：系统 /system/fonts 里只有 NotoSansCJK-Regular，
 /// 没有粗体字形，界面里所有「粗体」都会退化成普通字重。
-const FONT_ASSET: &str = "fonts/llt-bold.otf";
-const FONT_FILE: &str = "llt-bold.otf";
+/// 中文与日文各一份（同目录，`fonts.rs` 按当前字族取对应文件名）。
+const FONT_ASSETS: [(&str, &str); 2] = [
+    ("fonts/llt-bold.otf", "llt-bold.otf"),
+    ("fonts/llt-bold-jp.otf", "llt-bold-jp.otf"),
+];
 
 /// 私有目录里的文件名。
 const DB_FILE: &str = "llt-timetable.sqlite";
@@ -126,28 +129,29 @@ fn android_main(app: AndroidApp) {
     }
 }
 
-/// 把 APK 里的粗体子集解到 `files/fonts/`（大小不一致时才重写）。
+/// 把 APK 里的中 / 日粗体子集解到 `files/fonts/`（大小不一致时才重写）。
 fn install_font(app: &AndroidApp, dir: &Path) -> io::Result<PathBuf> {
     let target_dir = dir.join("fonts");
-    let target = target_dir.join(FONT_FILE);
-    let mut asset = open_asset(app, FONT_ASSET)?;
-    let wanted = asset.length() as u64;
-    if fs::metadata(&target).map(|meta| meta.len()).ok() == Some(wanted) {
-        return Ok(target_dir);
-    }
-
     fs::create_dir_all(&target_dir)?;
-    let tmp = target.with_extension("otf.tmp");
-    let copied = (|| -> io::Result<()> {
-        let mut out = fs::File::create(&tmp)?;
-        io::copy(&mut asset, &mut out)?;
-        out.sync_all()
-    })();
-    if let Err(err) = copied {
-        let _ = fs::remove_file(&tmp);
-        return Err(err);
+    for (asset_name, file_name) in FONT_ASSETS {
+        let target = target_dir.join(file_name);
+        let mut asset = open_asset(app, asset_name)?;
+        let wanted = asset.length() as u64;
+        if fs::metadata(&target).map(|meta| meta.len()).ok() == Some(wanted) {
+            continue;
+        }
+        let tmp = target_dir.join(format!("{file_name}.tmp"));
+        let copied = (|| -> io::Result<()> {
+            let mut out = fs::File::create(&tmp)?;
+            io::copy(&mut asset, &mut out)?;
+            out.sync_all()
+        })();
+        if let Err(err) = copied {
+            let _ = fs::remove_file(&tmp);
+            return Err(err);
+        }
+        fs::rename(&tmp, &target)?;
     }
-    fs::rename(&tmp, &target)?;
     Ok(target_dir)
 }
 

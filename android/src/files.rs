@@ -16,7 +16,7 @@ use jni::objects::{JObject, JString, JValue};
 use jni::{JNIEnv, JavaVM, NativeMethod};
 
 use llt_gui::egui;
-use llt_gui::files::{FileEvent, FilePicker};
+use llt_gui::files::{FileErrorCode, FileEvent, FilePicker};
 
 /// 用户选中的结果，等界面来取。
 static EVENTS: Mutex<Vec<FileEvent>> = Mutex::new(Vec::new());
@@ -59,12 +59,24 @@ extern "system" fn native_backup_cancelled(_env: JNIEnv, _this: JObject) {
     push(FileEvent::Cancelled);
 }
 
-extern "system" fn native_backup_failed(mut env: JNIEnv, _this: JObject, message: JString) {
-    let text = env
-        .get_string(&message)
+extern "system" fn native_backup_failed(
+    mut env: JNIEnv,
+    _this: JObject,
+    code: JString,
+    detail: JString,
+) {
+    let code = env
+        .get_string(&code)
         .map(String::from)
-        .unwrap_or_else(|_| "文件选择失败".to_owned());
-    push(FileEvent::Failed(text));
+        .unwrap_or_default();
+    let detail = env
+        .get_string(&detail)
+        .map(String::from)
+        .unwrap_or_default();
+    push(FileEvent::Failed {
+        code: FileErrorCode::parse(&code),
+        detail,
+    });
 }
 
 /// 把原生方法注册到 `MainActivity` 上，返回给界面用的选择器。
@@ -91,7 +103,7 @@ pub fn attach(app: &AndroidApp) -> Option<Arc<Picker>> {
         },
         NativeMethod {
             name: "nativeBackupFailed".into(),
-            sig: "(Ljava/lang/String;)V".into(),
+            sig: "(Ljava/lang/String;Ljava/lang/String;)V".into(),
             fn_ptr: native_backup_failed as *mut c_void,
         },
     ];
@@ -119,14 +131,20 @@ impl FilePicker for Picker {
     fn request_import(&self, dest_dir: &Path) {
         let dir = dest_dir.display().to_string();
         if let Err(err) = call_activity("requestImportBackup", &[dir.as_str()]) {
-            push(FileEvent::Failed(format!("无法打开文件选择器：{err}")));
+            push(FileEvent::Failed {
+                code: FileErrorCode::OpenPickerFailed,
+                detail: err.to_string(),
+            });
         }
     }
 
     fn request_export(&self, source: &Path, suggested_name: &str) {
         let source = source.display().to_string();
         if let Err(err) = call_activity("requestExportBackup", &[source.as_str(), suggested_name]) {
-            push(FileEvent::Failed(format!("无法打开保存对话框：{err}")));
+            push(FileEvent::Failed {
+                code: FileErrorCode::OpenSaveDialogFailed,
+                detail: err.to_string(),
+            });
         }
     }
 

@@ -10,7 +10,10 @@ pub(super) fn online_query_line(ui: &mut Ui, code: &str, date: Date, timetable: 
         .replace("{count}", &timetable.stops.len().to_string());
     if !timetable.class_name.is_empty() {
         summary.push_str(" · ");
-        summary.push_str(&timetable.class_name);
+        summary.push_str(llt_i18n::data::train_type(
+            i18n::data_locale(ui.ctx()),
+            &timetable.class_name,
+        ));
     }
     // 和计数行同高：它占的就是原来 `● N ○ M` 那一行。
     ui.scope(|ui| {
@@ -357,18 +360,21 @@ pub(super) fn duty_box_ui(
                         *link = Some(DetailLink::Train(code));
                     }
                     if let Some(run) = runs.get(&(duty.id, segment.seq)) {
+                        let data_locale = i18n::data_locale(ui.ctx());
+                        let from = llt_i18n::data::place(data_locale, &run.from);
+                        let to = llt_i18n::data::place(data_locale, &run.to);
                         ui.label(
                             meta(format!(
                                 "({} {} → {} {})",
-                                run.from, run.from_time, run.to, run.to_time
+                                from, run.from_time, to, run.to_time
                             ))
                             .weak(),
                         )
                         .on_hover_text(
                             i18n::tr(ui.ctx(), TrKey::DetailDutyRunHover)
-                                .replace("{from}", &run.from)
+                                .replace("{from}", from)
                                 .replace("{from_time}", &run.from_time)
-                                .replace("{to}", &run.to)
+                                .replace("{to}", to)
                                 .replace("{to_time}", &run.to_time),
                         );
                     }
@@ -626,27 +632,31 @@ pub(super) fn extras_ui(
         .map(|duty| duty.company.trim())
         .find(|company| !company.is_empty());
 
+    let data_locale = i18n::data_locale(ui.ctx());
     detail_row(ui, i18n::tr(ui.ctx(), TrKey::DetailFormationLabel), |ui| {
         match formation {
             Some(formation) => {
-                ui.add(egui::Label::new(RichText::new(formation).size(theme::FONT_BODY)).wrap())
-                    .on_hover_text(formation);
+                let shown = llt_i18n::data::formation(data_locale, formation);
+                ui.add(egui::Label::new(RichText::new(shown).size(theme::FONT_BODY)).wrap())
+                    .on_hover_text(shown);
             }
             // 没有编组信息时退回车次类别，保证这一行总有内容。
             None => {
-                ui.label(RichText::new(&train.kind).size(theme::FONT_BODY));
+                let kind = llt_i18n::data::train_type(data_locale, &train.kind);
+                ui.label(RichText::new(kind).size(theme::FONT_BODY));
             }
         }
     });
     if let Some(company) = company {
         detail_row(ui, i18n::tr(ui.ctx(), TrKey::DetailOperatorLabel), |ui| {
-            ui.label(RichText::new(company).size(theme::FONT_BODY));
+            let shown = llt_i18n::data::company(data_locale, company);
+            ui.label(RichText::new(shown).size(theme::FONT_BODY));
         });
     }
 
     if !dining.is_empty() {
-        let cars: Vec<&str> = dining.iter().map(|car| car.coach.trim()).collect();
-        let text = cars.join("、");
+        let cars: Vec<String> = dining.iter().map(|car| car.display(data_locale)).collect();
+        let text = cars.join(llt_i18n::ui::list_separator(data_locale));
         detail_row(ui, i18n::tr(ui.ctx(), TrKey::DetailDiningLabel), |ui| {
             ui.add(
                 egui::Label::new(RichText::new(&text).size(theme::FONT_BODY))

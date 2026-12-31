@@ -55,6 +55,24 @@ impl Key {
     }
 }
 
+/// 在线车次查询失败：网络层错误保留分类，本地故障已经按当时语言给出文案。
+pub enum LookupError {
+    /// `lltnet` 返回的可本地化错误。
+    Net(lltnet::Error),
+    /// 本地故障（worker 退出等）。
+    Local(String),
+}
+
+impl LookupError {
+    /// 按当前界面语言给出文案。
+    pub fn message(&self, locale: llt_i18n::Locale) -> String {
+        match self {
+            Self::Net(error) => error.message(locale),
+            Self::Local(message) => message.clone(),
+        }
+    }
+}
+
 /// 某个查询条件当前的在线状态。
 pub enum State<'a> {
     /// 没在查这个条件（本地已命中，或还没轮到它）。
@@ -64,7 +82,7 @@ pub enum State<'a> {
     /// 拿到了在线时刻表。
     Ready(&'a TrainTimetable),
     /// 查询失败（网络错误、12306 没有这趟车、当日不开行都是这一档）。
-    Failed(&'a str),
+    Failed(&'a LookupError),
 }
 
 struct Pending {
@@ -81,7 +99,7 @@ struct Job {
 struct Msg {
     generation: u64,
     key: Key,
-    result: Result<TrainTimetable, String>,
+    result: Result<TrainTimetable, LookupError>,
 }
 
 /// 车次在线兜底：单 worker + 单结果。
@@ -95,7 +113,7 @@ pub struct TrainLookup {
     /// 等防抖的条件。
     pending: Option<Pending>,
     /// `asked` 的结果；条件一换就清掉，避免把上一趟车的时刻表挂在新车次上。
-    result: Option<Result<TrainTimetable, String>>,
+    result: Option<Result<TrainTimetable, LookupError>>,
 }
 
 impl TrainLookup {
@@ -201,11 +219,9 @@ impl TrainLookup {
             self.tx = None;
             self.rx = None;
             self.asked = Some(key);
-            self.result = Some(Err(crate::i18n::tr(
-                ctx,
-                llt_i18n::Key::TrainOnlineWorkerExited,
-            )
-            .to_owned()));
+            self.result = Some(Err(LookupError::Local(
+                crate::i18n::tr(ctx, llt_i18n::Key::TrainOnlineWorkerExited).to_owned(),
+            )));
         }
     }
 
@@ -229,7 +245,7 @@ impl TrainLookup {
     }
 
     /// 收一条结果：世代或条件对不上就丢掉（用户在等的已经不是它了）。
-    fn accept(&mut self, generation: u64, key: Key, result: Result<TrainTimetable, String>) {
+    fn accept(&mut self, generation: u64, key: Key, result: Result<TrainTimetable, LookupError>) {
         if generation != self.generation {
             return;
         }
@@ -276,8 +292,7 @@ impl TrainLookup {
             while let Ok(job) = job_rx.recv() {
                 let result = client
                     .timetable(&job.key.code, job.key.date)
-                    // P1-LIB: lltnet::Error 迁移到 Key 后改用 llt_i18n::text(error.key(), locale) 或按错误变体拼装
-                    .map_err(|error| error.to_string());
+                    .map_err(LookupError::Net);
                 if msg_tx
                     .send(Msg {
                         generation: job.generation,
@@ -403,9 +418,17 @@ mod tests {
         let mut lookup = TrainLookup::default();
         let asked = key();
         lookup.asked = Some(asked.clone());
-        lookup.accept(0, asked, Err("12306 昨日没有".to_owned()));
+        lookup.accept(
+            0,
+            asked,
+            Err(LookupError::Net(lltnet::Error::Api(
+                "12306 昨日没有".to_owned(),
+            ))),
+        );
         match lookup.state("V3472", Date::new(2026, 12, 10).unwrap()) {
-            State::Failed(error) => assert!(error.contains("12306")),
+            State::Failed(error) => {
+                assert!(error.message(llt_i18n::Locale::ZhCn).contains("12306"));
+            }
             _ => panic!("失败要留在界面上（下面给重试）"),
         }
         // 「重试」把条件挪回队列，结果清空，下一次 `sync` 立刻发。

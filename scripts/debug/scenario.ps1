@@ -21,6 +21,12 @@
 .PARAMETER Width
     -Height 逻辑点尺寸；启动后通过 inspection 协议 Resize，不依赖 Win32 窗口缩放。
 
+.PARAMETER Locale
+    界面语言（system / zh-cn / en / ja）；不填沿用默认跟随系统。
+
+.PARAMETER DataLocale
+    数据语言（follow_ui / zh-cn / en / ja）；不填沿用默认跟随界面。
+
 .PARAMETER Today
     固定「今天」（YYYY-MM-DD），默认 2026-11-08。
 
@@ -52,6 +58,10 @@ param(
     [string]$Scenario = 'smoke',
     [ValidateSet('light', 'dark')]
     [string]$Theme = 'light',
+    [ValidateSet('system', 'zh-cn', 'en', 'ja')]
+    [string]$Locale,
+    [ValidateSet('follow_ui', 'zh-cn', 'en', 'ja')]
+    [string]$DataLocale,
     [int]$Width = 1280,
     [int]$Height = 800,
     [string]$OutDir,
@@ -156,7 +166,11 @@ $configPath = Join-Path $outDir 'llt-gui.json'
 $faresPath = Join-Path $outDir 'llt-fares.json'
 Remove-Item -LiteralPath $faresPath -ErrorAction SilentlyContinue
 # 每次全新配置：固定主题与起始页，别继承上一次运行留下的查询词 / 列宽 / 日期。
-$configJson = @{ ui = @{ tab = 'od'; theme = $Theme } } | ConvertTo-Json -Compress
+$uiConfig = @{ tab = 'od'; theme = $Theme }
+if ($Locale) { $uiConfig.locale = $Locale }
+$config = @{ ui = $uiConfig }
+if ($DataLocale) { $config.data = @{ locale = $DataLocale } }
+$configJson = $config | ConvertTo-Json -Compress -Depth 4
 [IO.File]::WriteAllText($configPath, $configJson, [Text.UTF8Encoding]::new($false))
 
 $cargoTarget = if ($env:CARGO_TARGET_DIR) {
@@ -225,7 +239,9 @@ try {
 
     Invoke-Client @('--addr', $addr, '--wait', '20000', 'wait')
     Invoke-Client @('--addr', $addr, 'resize', "$Width", "$Height")
-    Invoke-Client @('--addr', $addr, '--wait', '5000', $Scenario, '--out', $outDir)
+    $smokeArgs = @('--addr', $addr, '--wait', '5000', $Scenario, '--out', $outDir)
+    if ($Locale -and $Locale -ne 'system') { $smokeArgs += @('--locale', $Locale) }
+    Invoke-Client $smokeArgs
 
     $ok = $true
     Write-Host "==> 场景 $Scenario 通过"
