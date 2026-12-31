@@ -63,6 +63,16 @@ pub enum GpuPick {
     Auto,
 }
 
+impl GpuPick {
+    /// 用户能不能在设置页里挑一个固定后端。
+    ///
+    /// 桌面按候选探测，值得让人钉死某一个（例如显存占用小的 GL）；Android 交给系统，
+    /// 不提供这项选择。
+    pub fn allows_backend_choice(self) -> bool {
+        matches!(self, Self::Probe(_))
+    }
+}
+
 /// 桌面探测后端的顺序：DX12 → Vulkan → GL。
 ///
 /// DX12 放最前：Windows 上默认可用，还能退到 WARP 软件光栅；更重要的是避开 Intel
@@ -387,7 +397,14 @@ pub fn run_with(
     // 所以先单独把 `render.backend` 读出来（`load_backend` 无副作用，也不出提示）。
     let pinned = config::load_backend(&config_path).pinned();
     let backends = resolve_backends(pinned, platform.gpu);
-    platform.active_gpu = backend_label(backends);
+    // Android 交给系统 / wgpu 自动挑后端时，`backends` 是整组默认集合（列出来像一串
+    // 互不相干的 API）；只在真实启用了一个后端（桌面探测/固定，或显式配置）时报名字。
+    let explicit = pinned.is_some() || wgpu::Backends::from_env().is_some();
+    platform.active_gpu = if platform.gpu.allows_backend_choice() || explicit {
+        backend_label(backends)
+    } else {
+        "自动".to_owned()
+    };
     options.wgpu_options = wgpu_options(backends);
 
     eframe::run_native(

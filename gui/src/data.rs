@@ -411,8 +411,6 @@ impl DataPage {
             ui.add_space(theme::GAP_M);
             self.backup_list_ui(ui, db_path, outcome);
         }
-        ui.add_space(theme::GAP_M);
-        self.notes_ui(ui);
     }
 
     // ------------------------------------------------------------ 分区
@@ -575,10 +573,21 @@ impl DataPage {
             }
         });
         if self.picker.is_none() {
-            ui.label(theme::mono(format!(
-                "导入目录：{}",
-                self.dirs.import.display()
-            )));
+            if self.dirs.import == self.dirs.export {
+                ui.label(theme::mono(format!(
+                    "备份目录：{}",
+                    self.dirs.import.display()
+                )));
+            } else {
+                ui.label(theme::mono(format!(
+                    "导入目录：{}",
+                    self.dirs.import.display()
+                )));
+                ui.label(theme::mono(format!(
+                    "导出目录：{}",
+                    self.dirs.export.display()
+                )));
+            }
         }
 
         if let Some(path) = self.pending_import.clone() {
@@ -633,18 +642,6 @@ impl DataPage {
         if let Some(path) = pick {
             self.pending_import = Some(path);
         }
-    }
-
-    fn notes_ui(&mut self, ui: &mut Ui) {
-        heading(ui, "说明");
-        match self.picker {
-            Some(_) => ui.label(meta("导出的是解密的 sql 数据库，导入前会自动备份当前库。")),
-            None => ui.label(meta(format!(
-                "备份写在 {}，拷回这里即可导入。",
-                self.dirs.export.display()
-            ))),
-        };
-        ui.label(meta("更新需要约 90 MB 临时空间。").weak());
     }
 
     // ------------------------------------------------------------ 动作

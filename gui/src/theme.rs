@@ -479,11 +479,20 @@ pub const CELL_GAP_X: f32 = 0.0;
 /// 各列的宽度（`columns::spec`）里已经把这两份算进去了，所以加内边距不会挤掉文字。
 pub const CELL_PAD_X: f32 = 4.0;
 
-/// 设置页「标签 + 控件」一行里标签列的宽度。
-///
-/// 要放下「表格行高（相对）」这种带括号的八字符标签，以及「深浅色」「界面缩放」。
-/// 宽了浪费，窄了标签会被挤成省略号。
-pub const SETTING_LABEL_WIDTH_WIDE: f32 = 122.0;
+/// 设置页「标签 + 控件」一行里标签列的宽度（短标签，最多四个汉字）。
+pub const SETTING_LABEL_WIDTH: f32 = 88.0;
+
+/// 窄屏两栏排布（设置页「表格」）里的短标签列宽度：两栏各占一半，标签只放两个汉字。
+pub const SETTING_COMPACT_LABEL_WIDTH: f32 = 56.0;
+
+/// 设置页信息行（应用版本 / 当前渲染 / 配置文件）的灰色小字标签列宽。
+pub const SETTING_META_LABEL_WIDTH: f32 = 64.0;
+
+/// 宽屏设置页左侧栏目导航的宽度。
+pub const SETTINGS_NAV_WIDTH: f32 = 160.0;
+
+/// 宽屏设置页右侧内容区的最大宽度：控件靠左排，窗口再宽也不把一行拉散。
+pub const SETTINGS_CONTENT_MAX_WIDTH: f32 = 720.0;
 
 /// 「数据」页里「标签 + 值」那一列的标签宽度（数据 / 结构 / 构建于 / 大小 / 位置）。
 ///

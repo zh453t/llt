@@ -223,6 +223,40 @@ enum OdField {
     To,
 }
 
+/// 设置页的栏目（宽屏导航与窄屏顺序共用同一份清单）。
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum SettingsSection {
+    #[default]
+    Appearance,
+    Tables,
+    Startup,
+    History,
+    Data,
+    About,
+}
+
+impl SettingsSection {
+    const ALL: [Self; 6] = [
+        Self::Appearance,
+        Self::Tables,
+        Self::Startup,
+        Self::History,
+        Self::Data,
+        Self::About,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Appearance => "外观",
+            Self::Tables => "表格",
+            Self::Startup => "启动",
+            Self::History => "搜索历史",
+            Self::Data => "数据",
+            Self::About => "关于",
+        }
+    }
+}
+
 /// 站站页的两个视图：直达车次表格（默认）与「路线」。
 ///
 /// 两者的查询条件完全相同（`od_from` / `od_to` / `dates.od`），区别只在结果区画什么：
@@ -544,6 +578,10 @@ pub struct LltApp {
     ui_scale: f32,
     /// 表格行高百分比（90–180），和 `ui_scale` 相乘：行高 = 基准 × 百分比 × 缩放。
     row_percent: u16,
+    /// 配置里的渲染后端（`render.backend`），改了下次启动生效。
+    gpu_backend: config::GpuBackend,
+    /// 启动时读到的渲染后端：和 `gpu_backend` 不同时提示「重启后生效」。
+    gpu_backend_at_start: config::GpuBackend,
     /// 刚调用过 `set_zoom_factor`、等 egui 在帧末生效的目标值。
     pending_zoom: Option<f32>,
     /// 三个查询页各自的查询日期（互不影响，各自落盘）。
@@ -792,6 +830,7 @@ impl LltApp {
         // 表格行高：只动行距，字号与控件不跟（缩放已经在上面乘进 egui 了）。
         let row_percent = settings.appearance.row_percent();
         theme::set_row_percent(row_percent);
+        let gpu_backend = settings.render.backend;
         let data_page = crate::data::DataPage::new(platform.dirs.clone(), platform.files.clone());
         let history = settings.history.clone();
         let mut app = Self {
@@ -808,6 +847,8 @@ impl LltApp {
             theme: settings.ui.theme,
             ui_scale,
             row_percent,
+            gpu_backend,
+            gpu_backend_at_start: gpu_backend,
             pending_zoom: Some(ui_scale),
             dates: Dates {
                 od: startup_date(settings.od.date),
@@ -1192,8 +1233,9 @@ impl LltApp {
                     .map(|picked| columns::keys(picked, columns::StopColumn::key)),
                 widths: self.column_widths.clone(),
             },
-            // 后端只在启动时用一次，界面上没有入口：原样带回去，不要让一次落盘把它抹成 `auto`。
-            render: self.persisted.render.clone(),
+            render: config::RenderSettings {
+                backend: self.gpu_backend,
+            },
             history: self.history.clone(),
         }
     }
@@ -6797,29 +6839,86 @@ impl LltApp {
         }
     }
 
-    /// 「设置」页：外观 + 表格 + 启动 + 数据 + 配置与关于（子章节）。
+    /// 「设置」页：宽屏左侧栏目导航 + 右侧单栏内容，窄屏仍是单列整页滚动。
     fn settings_ui(&mut self, ui: &mut Ui) {
         let mut outcome = crate::data::DataOutcome::default();
-        egui::ScrollArea::vertical()
-            .id_salt("settings_scroll")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                // 设置页条目多，纵向间距比别处再紧一档（8 → 4）。
-                ui.spacing_mut().item_spacing.y = theme::GAP_XS;
-                self.appearance_settings_ui(ui);
-                settings_section_divider(ui);
-                self.table_settings_ui(ui);
-                settings_section_divider(ui);
-                self.startup_settings_ui(ui);
-                settings_section_divider(ui);
-                self.history_settings_ui(ui);
-                settings_section_divider(ui);
-                // 数据是设置的一个子章节：复用它的内容，但滚动容器由本页统一提供。
-                self.data.contents(ui, &self.db_path, &mut outcome);
-                settings_section_divider(ui);
-                self.config_about_ui(ui);
+        let wide = ui.available_width() >= theme::WIDE_MIN_WIDTH;
+        if wide {
+            let section_id = egui::Id::unique("settings_section");
+            let mut section = ui
+                .data(|data| data.get_temp::<SettingsSection>(section_id))
+                .unwrap_or_default();
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(theme::SETTINGS_NAV_WIDTH);
+                    ui.spacing_mut().item_spacing.y = theme::GAP_XS;
+                    for item in SettingsSection::ALL {
+                        let button = egui::Button::selectable(
+                            item == section,
+                            RichText::new(item.label()).size(theme::FONT_BODY),
+                        )
+                        .min_size(egui::vec2(
+                            theme::SETTINGS_NAV_WIDTH,
+                            theme::control_height(),
+                        ));
+                        if ui.add(button).clicked() {
+                            section = item;
+                        }
+                    }
+                    ui.data_mut(|data| data.insert_temp(section_id, section));
+                });
+                ui.add_space(theme::GAP_M);
+                egui::ScrollArea::vertical()
+                    .id_salt("settings_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        // 外层是 horizontal_top；ScrollArea 内部会沿用父布局，必须显式改回竖排。
+                        ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                            ui.set_max_width(
+                                theme::SETTINGS_CONTENT_MAX_WIDTH.min(ui.available_width()),
+                            );
+                            ui.spacing_mut().item_spacing.y = theme::GAP_XS;
+                            self.settings_section_ui(ui, section, &mut outcome, true);
+                        });
+                    });
             });
+        } else {
+            egui::ScrollArea::vertical()
+                .id_salt("settings_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = theme::GAP_XS;
+                    for (index, section) in SettingsSection::ALL.into_iter().enumerate() {
+                        if index > 0 {
+                            settings_section_divider(ui);
+                        }
+                        self.settings_section_ui(ui, section, &mut outcome, false);
+                    }
+                });
+        }
         self.apply_data_outcome(outcome);
+    }
+
+    /// 画一个设置栏目；宽屏导航选中它、窄屏按顺序逐段画。
+    fn settings_section_ui(
+        &mut self,
+        ui: &mut Ui,
+        section: SettingsSection,
+        outcome: &mut crate::data::DataOutcome,
+        wide: bool,
+    ) {
+        match section {
+            SettingsSection::Appearance => self.appearance_settings_ui(ui),
+            SettingsSection::Tables => self.table_settings_ui(ui, wide),
+            SettingsSection::Startup => self.startup_settings_ui(ui),
+            SettingsSection::History => self.history_settings_ui(ui),
+            SettingsSection::Data => {
+                // 数据是设置的一个子章节：复用它的内容，滚动容器由本页统一提供。
+                setting_heading(ui, "数据");
+                self.data.contents(ui, &self.db_path, outcome);
+            }
+            SettingsSection::About => self.config_about_ui(ui, wide),
+        }
     }
 
     /// 等 egui 把 `set_zoom_factor` 应用完；之后把键盘（Ctrl +/-/0）改的缩放读回来。
@@ -6844,10 +6943,10 @@ impl LltApp {
         ctx.set_zoom_factor(scale);
     }
 
-    /// 「外观」小节：深浅色、界面缩放（字号、按钮、间距一起变）与表格行高（只动行距）。
+    /// 「外观」小节：深浅色、界面缩放、表格行高，以及桌面上的渲染后端。
     fn appearance_settings_ui(&mut self, ui: &mut Ui) {
         setting_heading(ui, "外观");
-        let label_width = theme::SETTING_LABEL_WIDTH_WIDE;
+        let label_width = theme::SETTING_LABEL_WIDTH;
         ui.horizontal(|ui| {
             setting_label_cell(ui, "深浅色", label_width);
             for (choice, label) in [
@@ -6875,16 +6974,43 @@ impl LltApp {
         {
             self.set_ui_scale(ui.ctx(), f32::from(percent) / 100.0);
         }
-        ui.label(meta("字号、按钮和间距一起缩放；Ctrl + / Ctrl - / Ctrl 0 也能调。").weak());
-        if let Some(percent) = percent_setting_row(
-            ui,
-            "表格行高（相对）",
-            label_width,
-            self.row_percent,
-            90,
-            180,
-        ) {
+        if let Some(percent) =
+            percent_setting_row(ui, "表格行高", label_width, self.row_percent, 90, 180)
+        {
             self.set_row_percent(percent);
+        }
+        if self.platform.gpu.allows_backend_choice() {
+            ui.add_space(theme::GAP_XS);
+            ui.horizontal_wrapped(|ui| {
+                setting_label_cell(ui, "渲染后端", label_width);
+                for (choice, label) in [
+                    (config::GpuBackend::Auto, "自动"),
+                    (config::GpuBackend::Dx12, "DX12"),
+                    (config::GpuBackend::Vulkan, "Vulkan"),
+                    (config::GpuBackend::Gl, "OpenGL"),
+                ] {
+                    if ui
+                        .add(
+                            egui::Button::new(setting_label(label))
+                                .selected(self.gpu_backend == choice)
+                                .frame_when_inactive(true),
+                        )
+                        .clicked()
+                    {
+                        self.gpu_backend = choice;
+                    }
+                }
+            });
+            if self.gpu_backend != self.gpu_backend_at_start {
+                ui.horizontal(|ui| {
+                    setting_label_cell(ui, "", label_width);
+                    ui.label(
+                        RichText::new("重启后生效")
+                            .size(theme::FONT_BODY)
+                            .color(theme::accent(ui)),
+                    );
+                });
+            }
         }
     }
 
@@ -6894,10 +7020,144 @@ impl LltApp {
         self.row_percent = theme::row_percent();
     }
 
-    /// 「表格」小节：一键把四张表的自定义列与列宽恢复默认。
-    fn table_settings_ui(&mut self, ui: &mut Ui) {
+    /// 「表格」小节：四张表的列清单入口 + 一键恢复默认列与列宽。
+    fn table_settings_ui(&mut self, ui: &mut Ui, wide: bool) {
         setting_heading(ui, "表格");
-        ui.add_space(theme::GAP_XS);
+        let label_width = if wide {
+            theme::SETTING_LABEL_WIDTH
+        } else {
+            theme::SETTING_COMPACT_LABEL_WIDTH
+        };
+        let screen = ui.ctx().content_rect().size();
+        let width = screen.x;
+        let od_auto = self.od_auto_columns(width);
+        let train_auto = columns::TrainColumn::auto(width);
+        let station_auto = columns::StationColumn::auto(width, self.station_selected.len() > 1);
+        let stop_auto = columns::StopColumn::auto(width);
+        if wide {
+            settings_column_picker_row(
+                ui,
+                "站站",
+                label_width,
+                ColumnTable {
+                    salt: "od_results",
+                    title: "站站",
+                    picked: &mut self.od_columns,
+                    auto: od_auto,
+                },
+                columns::OdColumn::ALL,
+                columns::OdColumn::spec,
+                screen,
+            );
+            settings_column_picker_row(
+                ui,
+                "车次",
+                label_width,
+                ColumnTable {
+                    salt: "train_results",
+                    title: "车次",
+                    picked: &mut self.train_columns,
+                    auto: train_auto,
+                },
+                columns::TrainColumn::ALL,
+                columns::TrainColumn::spec,
+                screen,
+            );
+            settings_column_picker_row(
+                ui,
+                "车站",
+                label_width,
+                ColumnTable {
+                    salt: "station_board",
+                    title: "车站",
+                    picked: &mut self.station_columns,
+                    auto: station_auto,
+                },
+                columns::StationColumn::ALL,
+                columns::StationColumn::spec,
+                screen,
+            );
+            settings_column_picker_row(
+                ui,
+                "停站",
+                label_width,
+                ColumnTable {
+                    salt: "train_stops",
+                    title: "停站",
+                    picked: &mut self.stop_columns,
+                    auto: stop_auto,
+                },
+                columns::StopColumn::ALL,
+                columns::StopColumn::spec,
+                screen,
+            );
+        } else {
+            // 手机 / 窄屏：四项排成两栏两行，省掉一半纵向高度。
+            ui.columns(2, |columns| {
+                let (left_cols, right_cols) = columns.split_at_mut(1);
+                let left = &mut left_cols[0];
+                let right = &mut right_cols[0];
+                settings_column_picker_row(
+                    left,
+                    "站站",
+                    label_width,
+                    ColumnTable {
+                        salt: "od_results",
+                        title: "站站",
+                        picked: &mut self.od_columns,
+                        auto: od_auto,
+                    },
+                    columns::OdColumn::ALL,
+                    columns::OdColumn::spec,
+                    screen,
+                );
+                settings_column_picker_row(
+                    right,
+                    "车次",
+                    label_width,
+                    ColumnTable {
+                        salt: "train_results",
+                        title: "车次",
+                        picked: &mut self.train_columns,
+                        auto: train_auto,
+                    },
+                    columns::TrainColumn::ALL,
+                    columns::TrainColumn::spec,
+                    screen,
+                );
+                left.add_space(theme::GAP_XS);
+                right.add_space(theme::GAP_XS);
+                settings_column_picker_row(
+                    left,
+                    "车站",
+                    label_width,
+                    ColumnTable {
+                        salt: "station_board",
+                        title: "车站",
+                        picked: &mut self.station_columns,
+                        auto: station_auto,
+                    },
+                    columns::StationColumn::ALL,
+                    columns::StationColumn::spec,
+                    screen,
+                );
+                settings_column_picker_row(
+                    right,
+                    "停站",
+                    label_width,
+                    ColumnTable {
+                        salt: "train_stops",
+                        title: "停站",
+                        picked: &mut self.stop_columns,
+                        auto: stop_auto,
+                    },
+                    columns::StopColumn::ALL,
+                    columns::StopColumn::spec,
+                    screen,
+                );
+            });
+        }
+        ui.add_space(theme::GAP_S);
         let confirmed = confirm_action(
             ui,
             egui::Id::unique("settings_reset_tables"),
@@ -6908,10 +7168,6 @@ impl LltApp {
         if confirmed {
             self.reset_table_columns(ui.ctx());
         }
-        ui.label(
-            meta("站站 / 车次 / 车站结果表与详情停站表的列显隐、顺序与列宽一并恢复为按窗口宽度自动。")
-                .weak(),
-        );
     }
 
     /// 清掉四张表的自定义列、列序与列宽（工作副本 + 落盘快照）。
@@ -6938,27 +7194,19 @@ impl LltApp {
     /// 「启动」小节：启动时是否自动检查线上数据版本。
     fn startup_settings_ui(&mut self, ui: &mut Ui) {
         setting_heading(ui, "启动");
-        let label_width = theme::SETTING_LABEL_WIDTH_WIDE;
-        ui.horizontal(|ui| {
-            setting_label_cell(ui, "启动时", label_width);
-            ui.checkbox(
-                &mut self.check_updates_on_startup,
-                setting_label("检查数据更新"),
-            );
-        });
-        ui.label(
-            meta("开启时每次启动只请求线上版本号（约 2 KB）；关闭后仍可在下方「更新」里手动检查。")
-                .weak(),
+        ui.checkbox(
+            &mut self.check_updates_on_startup,
+            setting_label("启动时检查数据更新"),
         );
     }
 
     /// 「搜索历史」小节：显示各页条数，并提供带确认的一键清空。
     fn history_settings_ui(&mut self, ui: &mut Ui) {
         setting_heading(ui, "搜索历史");
-        let label_width = theme::SETTING_LABEL_WIDTH_WIDE;
+        let label_width = theme::SETTING_LABEL_WIDTH;
         ui.horizontal(|ui| {
             setting_label_cell(ui, "已记录", label_width);
-            ui.label(meta(format!(
+            ui.label(setting_label(format!(
                 "车次 {} · 车站 {} · 站站 {}",
                 self.history.train.len(),
                 self.history.station.len(),
@@ -6966,7 +7214,6 @@ impl LltApp {
             )));
         });
         if self.history.is_empty() {
-            ui.label(meta("还没有搜索历史；完成一次查询后会自动记住。").weak());
             return;
         }
         ui.add_space(theme::GAP_XS);
@@ -6982,34 +7229,30 @@ impl LltApp {
             self.history_pending = None;
             self.history_pending_at = None;
         }
-        ui.label(
-            meta("每页最多保留 10 条，重复查询会提到最前；点查询行旁的「历史」可直接重查。").weak(),
-        );
     }
 
-    /// 「配置与关于」小节：应用版本、渲染后端、配置文件路径与恢复默认外观/表格。
-    fn config_about_ui(&mut self, ui: &mut Ui) {
+    /// 「关于」小节：应用版本、当前渲染后端、配置文件路径与恢复默认设置。
+    ///
+    /// 宽屏按标签列逐行排；窄屏把版本与渲染合成一行，复制按钮并到路径标签行，
+    /// 整块少占两三行。
+    fn config_about_ui(&mut self, ui: &mut Ui, wide: bool) {
         setting_heading(ui, "配置与关于");
-        let label_width = theme::SETTING_LABEL_WIDTH_WIDE;
-        setting_info_row(
-            ui,
-            "应用版本",
-            env!("CARGO_PKG_VERSION").to_owned(),
-            label_width,
-        );
         let backend = if self.platform.active_gpu.is_empty() {
             "未知".to_owned()
         } else {
             self.platform.active_gpu.clone()
         };
-        setting_info_row(ui, "渲染后端", backend, label_width);
-        settings_config_path_ui(ui, &self.config_path, label_width);
-        ui.add_space(theme::GAP_XS);
+        let version = env!("CARGO_PKG_VERSION");
+        let info_label_width = theme::SETTING_META_LABEL_WIDTH;
+        setting_info_row(ui, "应用版本", version.to_owned(), info_label_width);
+        setting_info_row(ui, "当前渲染", backend, info_label_width);
+        settings_config_path_ui(ui, &self.config_path, info_label_width, !wide);
+        ui.add_space(if wide { theme::GAP_S } else { theme::GAP_XS });
         let confirmed = confirm_action(
             ui,
             egui::Id::unique("settings_reset_defaults"),
             "恢复默认设置",
-            "确认恢复默认外观、行高、表格列与启动项？查询词与数据库不受影响。",
+            "确认恢复默认外观、渲染后端、表格列与启动项？查询词、数据库与搜索历史不受影响。",
             "确认恢复",
         );
         if confirmed {
@@ -7017,11 +7260,13 @@ impl LltApp {
         }
     }
 
-    /// 恢复设置页能改的外观 / 表格 / 启动项（不动查询词与数据库）。
+    /// 恢复设置页能改的外观 / 表格 / 启动项（不动查询词、搜索历史与数据库）。
     fn reset_display_settings(&mut self, ctx: &egui::Context) {
         self.set_theme(ctx, config::ThemeChoice::System);
         self.set_ui_scale(ctx, 1.0);
         self.set_row_percent(100);
+        self.gpu_backend = config::GpuBackend::Auto;
+        self.rail_width = None;
         self.check_updates_on_startup = true;
         self.reset_table_columns(ctx);
     }
@@ -7776,36 +8021,86 @@ fn settings_section_divider(ui: &mut Ui) {
     ui.add_space(theme::GAP_S);
 }
 
-/// 设置页「标签 + 值」一行（版本、渲染后端等）。
-fn setting_info_row(ui: &mut Ui, label: &str, value: String, label_width: f32) {
+/// 设置页「表格」里的一个列设置入口：标签 + 「列设置」按钮。
+fn settings_column_picker_row<C>(
+    ui: &mut Ui,
+    label: &str,
+    label_width: f32,
+    table: ColumnTable<'_, C>,
+    all: &[C],
+    spec: fn(C) -> columns::Spec<C>,
+    screen: egui::Vec2,
+) where
+    C: Copy + PartialEq + Send + Sync + 'static + ColumnGroup,
+{
     ui.horizontal(|ui| {
         setting_label_cell(ui, label, label_width);
+        column_picker(ui, table, all, spec, screen);
+    });
+}
+
+/// 设置页「标签 + 值」一行（版本、渲染后端等）：标签用灰色小字，与数据页信息行一致。
+fn setting_info_row(ui: &mut Ui, label: &str, value: String, label_width: f32) {
+    ui.horizontal(|ui| {
+        setting_meta_label_cell(ui, label, label_width);
         ui.label(theme::mono(value));
     });
 }
 
 /// 设置页「配置文件」一行：路径可换行，旁边给复制按钮，点击后短时回显「已复制」。
-fn settings_config_path_ui(ui: &mut Ui, path: &std::path::Path, label_width: f32) {
+///
+/// `compact` 时按钮并到「配置文件」标签行右侧，路径独占下一行。
+fn settings_config_path_ui(ui: &mut Ui, path: &std::path::Path, label_width: f32, compact: bool) {
     let path_text = path.display().to_string();
     let copy_id = egui::Id::unique("settings_copy_config_path");
     let copied_at = ui.data(|data| data.get_temp::<Instant>(copy_id));
     let recently = copied_at.is_some_and(|at| at.elapsed() < Duration::from_secs(2));
-    ui.horizontal_top(|ui| {
-        setting_label_cell(ui, "配置文件", label_width);
-        ui.vertical(|ui| {
-            ui.add(egui::Label::new(theme::mono(path_text.clone())).wrap());
-            let label = if recently {
-                "已复制"
-            } else {
-                "复制路径"
-            };
-            if ui.add(egui::Button::new(meta(label))).clicked() {
-                ui.ctx().copy_text(path_text.clone());
-                ui.data_mut(|data| data.insert_temp(copy_id, Instant::now()));
-                ui.ctx().request_repaint_after(Duration::from_secs(2));
-            }
+    let label = if recently {
+        "已复制"
+    } else {
+        "复制路径"
+    };
+    let copy = |ui: &mut Ui| {
+        if ui.add(egui::Button::new(setting_label(label))).clicked() {
+            ui.ctx().copy_text(path_text.clone());
+            ui.data_mut(|data| data.insert_temp(copy_id, Instant::now()));
+            ui.ctx().request_repaint_after(Duration::from_secs(2));
+        }
+    };
+    if compact {
+        ui.horizontal(|ui| {
+            setting_meta_label_cell(ui, "配置文件", label_width);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                copy(ui);
+                ui.add(egui::Label::new(theme::mono(compact_path_text(path))).truncate())
+                    .on_hover_text(path_text.clone());
+            });
         });
-    });
+    } else {
+        ui.horizontal_top(|ui| {
+            setting_meta_label_cell(ui, "配置文件", label_width);
+            ui.vertical(|ui| {
+                ui.add(egui::Label::new(theme::mono(path_text.clone())).wrap());
+                copy(ui);
+            });
+        });
+    }
+}
+
+/// 窄屏「配置文件」只显示末两级（`…/files/llt-gui.json`），完整路径在悬停提示和复制里。
+fn compact_path_text(path: &std::path::Path) -> String {
+    let parts: Vec<String> = path
+        .components()
+        .rev()
+        .take(2)
+        .map(|component| component.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    if path.components().count() > 2 && parts.len() == 2 {
+        let sep = std::path::MAIN_SEPARATOR;
+        format!("…{sep}{}{sep}{}", parts[1], parts[0])
+    } else {
+        path.display().to_string()
+    }
 }
 
 /// 设置页破坏性操作的两步确认：先点按钮进入确认态，再点确认才返回 `true`。
@@ -7831,7 +8126,7 @@ fn confirm_action(
         if ui.add(egui::Button::new(bold(confirm_label))).clicked() {
             confirmed = true;
         }
-        if ui.add(egui::Button::new(meta("取消"))).clicked() {
+        if ui.add(egui::Button::new(setting_label("取消"))).clicked() {
             ui.data_mut(|data| data.remove_temp::<bool>(id));
         }
     });
@@ -7839,6 +8134,18 @@ fn confirm_action(
         ui.data_mut(|data| data.remove_temp::<bool>(id));
     }
     confirmed
+}
+
+/// 设置页信息行的灰色小字标签格：与 [`setting_label_cell`] 同一套占位方式。
+fn setting_meta_label_cell(ui: &mut Ui, text: &str, width: f32) {
+    let height = ui.spacing().interact_size.y;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    let mut label_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    label_ui.add(egui::Label::new(meta(text).weak()).truncate());
 }
 
 /// 设置页「标签 + 控件」一行里的标签格：固定宽度，右一列的控件才能对得齐。
@@ -7889,7 +8196,7 @@ fn percent_setting_row(
         {
             changed = Some((value + STEP).min(max));
         }
-        if ui.button(meta("重置")).clicked() {
+        if ui.button(setting_label("重置")).clicked() {
             changed = Some(100);
         }
     });
