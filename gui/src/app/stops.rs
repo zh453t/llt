@@ -282,7 +282,7 @@ pub(super) fn stops_table_ui(
                                         if plan.inline[index] {
                                             // 并排：站名占掉标记之外的宽度（放得下才走这里）。
                                             // 不用 `ui.horizontal`：它按 `interact_size.y`（触摸 37 点）
-                                            // 定高，比停站表行高（30 点）高；多出来的部分被 egui 往下推，
+                                            // 定高，比停站表行高（28 点）高；多出来的部分被 egui 往下推，
                                             // 站名就沉到格子下缘（见 gui/AGENTS.md）。这里和换行分支
                                             // 一样按 `plan.band` 显式定高，站名与时刻才在同一条水平线上。
                                             if marks.is_empty() {
@@ -535,7 +535,7 @@ pub(super) mod stops_table_tests {
     }
 
     /// 站名与时刻必须落在同一条水平线上。并排分支以前套 `ui.horizontal`，它按
-    /// `interact_size.y`（触摸 37 点）定高、比停站表行高（30 点）高，多出来的
+    /// `interact_size.y`（触摸 37 点）定高、比停站表行高（28 点）高，多出来的
     /// 部分被 egui 往下推，站名就沉到格子下缘。两种指针各量一次，防再犯。
     #[test]
     fn station_and_time_centers_align() {

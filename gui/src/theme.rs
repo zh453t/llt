@@ -35,16 +35,20 @@ const CONTROL_HEIGHT_MOUSE: f32 = 32.0;
 const CONTROL_HEIGHT_TOUCH: f32 = 37.0;
 /// 鼠标下的结果列表行高。
 const LIST_ROW_HEIGHT_MOUSE: f32 = 30.0;
-const LIST_ROW_HEIGHT_TOUCH: f32 = 32.0;
+/// 触摸端的表格行列不再比鼠标高一档：手机屏幕矮，省下的高度让结果表多露一行。
+///
+/// 字号（[`FONT_BODY`] 15 点）、控件高度（[`CONTROL_HEIGHT_TOUCH`] 37 点）与
+/// 点击热区都不跟着缩，留给手指的空间仍在。
+const LIST_ROW_HEIGHT_TOUCH: f32 = 30.0;
 /// 鼠标下的列表表头高度。
 const LIST_HEADER_HEIGHT_MOUSE: f32 = 32.0;
-const LIST_HEADER_HEIGHT_TOUCH: f32 = 34.0;
+const LIST_HEADER_HEIGHT_TOUCH: f32 = 32.0;
 /// 鼠标下的详情（停站表 / 经由表）行高。
 const DETAIL_ROW_HEIGHT_MOUSE: f32 = 28.0;
-const DETAIL_ROW_HEIGHT_TOUCH: f32 = 30.0;
+const DETAIL_ROW_HEIGHT_TOUCH: f32 = 28.0;
 /// 详情表格表头高度。
 const DETAIL_HEADER_HEIGHT_MOUSE: f32 = 28.0;
-const DETAIL_HEADER_HEIGHT_TOUCH: f32 = 30.0;
+const DETAIL_HEADER_HEIGHT_TOUCH: f32 = 28.0;
 
 // ---------------------------------------------------------------- 指针类型
 
@@ -343,11 +347,12 @@ pub fn resize_grab_radius() -> f32 {
 
 /// 可点文字（站名、车次号）的命中区在字形外再扩多少。
 ///
-/// 触摸时按手指放宽：上下各 8 点仍在行高之内，不会串到相邻行。
+/// 触摸时按手指放宽；表格行高收到与鼠标同档后上下留 7 点，命中区加行距仍小于
+/// 一行间距（正文行高约 21.6 + 2×7 = 35.6 < 28 + 8），不会串到相邻行。
 pub fn link_hot_pad() -> Vec2 {
     match pointer() {
         Pointer::Mouse => Vec2::new(2.0, 4.0),
-        Pointer::Touch => Vec2::new(6.0, 8.0),
+        Pointer::Touch => Vec2::new(6.0, 7.0),
     }
 }
 
@@ -502,10 +507,11 @@ pub const INFO_LABEL_WIDTH: f32 = 56.0;
 /// 面板内边距（左/右, 上/下）。触摸时上下收一点，把高度让给内容。
 pub const PANEL_MARGIN_X: i8 = 12;
 pub const PANEL_MARGIN_Y: i8 = 8;
-const PANEL_MARGIN_TOUCH_Y: i8 = 6;
-/// 详情面板内边距。
+const PANEL_MARGIN_TOUCH_Y: i8 = 5;
+/// 详情面板内边距：触摸时再收一点，手机详情页的表格多露出内容。
 pub const DETAIL_MARGIN_X: i8 = 12;
 pub const DETAIL_MARGIN_Y: i8 = 10;
+const DETAIL_MARGIN_TOUCH_Y: i8 = 8;
 
 // ---------------------------------------------------------------- 颜色
 
@@ -539,8 +545,12 @@ pub fn bar_frame(ui: &egui::Ui) -> egui::Frame {
 
 /// 详情面板的内边距与底色。
 pub fn detail_frame(ui: &egui::Ui) -> egui::Frame {
+    let margin_y = match pointer() {
+        Pointer::Mouse => DETAIL_MARGIN_Y,
+        Pointer::Touch => DETAIL_MARGIN_TOUCH_Y,
+    };
     egui::Frame::new()
-        .inner_margin(Margin::symmetric(DETAIL_MARGIN_X, DETAIL_MARGIN_Y))
+        .inner_margin(Margin::symmetric(DETAIL_MARGIN_X, margin_y))
         .fill(ui.visuals().panel_fill)
 }
 
@@ -803,6 +813,22 @@ mod tests {
             assert_eq!(list_header_total() - list_header_height(), gap);
             assert_eq!(detail_header_total() - detail_header_height(), gap);
         }
+    }
+
+    #[test]
+    fn touch_table_baseline_is_compact_without_shrinking_controls_or_text() {
+        // 手机端的表格行列与鼠标同档（不再高一档），但字号、控件与行间距不缩。
+        assert_eq!(LIST_ROW_HEIGHT_TOUCH, LIST_ROW_HEIGHT_MOUSE);
+        assert_eq!(LIST_HEADER_HEIGHT_TOUCH, LIST_HEADER_HEIGHT_MOUSE);
+        assert_eq!(DETAIL_ROW_HEIGHT_TOUCH, DETAIL_ROW_HEIGHT_MOUSE);
+        assert_eq!(DETAIL_HEADER_HEIGHT_TOUCH, DETAIL_HEADER_HEIGHT_MOUSE);
+        assert_eq!(FONT_BODY, 15.0);
+        assert_eq!(CONTROL_HEIGHT_TOUCH, 37.0);
+        // 最紧的触摸详情行在 90% 表格行高下仍高于「一行正文 + 最小留白」。
+        assert!(
+            row_height(DETAIL_ROW_HEIGHT_TOUCH, 90) >= BODY_LINE_HEIGHT + MIN_ROW_PAD,
+            "触摸详情行高 90% 不应压到正文"
+        );
     }
 
     #[test]

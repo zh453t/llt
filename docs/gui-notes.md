@@ -90,8 +90,9 @@
   Android 后端不报系统主题，不补这一格「跟随系统」就一直停在深色。
 - **不要用 `cfg(target_os = "android")` 在界面里分叉**；需要平台信息就走 `Platform`。
 - **尺寸随指针类型取值**：`theme::control_height()` / `list_row_height()` /
-  `detail_row_height()` / `link_hot_pad()` / `scroll_bar_width()`。鼠标 30/28/26、
-  触摸 44/42/38；新增控件高度时用这些函数，不要写死数字。
+  `detail_row_height()` / `link_hot_pad()` / `scroll_bar_width()`。鼠标控件 32 /
+  列表行 30 / 详情行 28，触摸控件 37、表格行列与鼠标同档（30 / 28），正文 15 点不缩；
+  新增控件高度时用这些函数，不要写死数字。
 - **触摸屏的详情是整页**（`detail_page_ui` 直接复用竖排分支，不要改成 `Modal`：模态按内容
   自动长高，会和「按行取整」的停站表互相喂，长按页面会一路往上跑）。触屏的经由页也是整页
   （`via_touch_page_ui` 由 `body` 直接替换详情，不叠 `Modal`；返回键先收它再收详情）。
