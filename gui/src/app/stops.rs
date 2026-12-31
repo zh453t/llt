@@ -50,14 +50,14 @@ impl StopBadges {
             // 橙色：和站名的深蓝链接分开，语义同经由页的「换线」。
             items.push((
                 format!("→{train}"),
-                format!("从本站起车次改为 {train}"),
+                i18n::tr(ui.ctx(), TrKey::StopsSwitchedTrainTip).replace("{train}", train),
                 ui.visuals().warn_fg_color,
             ));
         }
         if self.turn {
             items.push((
-                "调向".to_owned(),
-                "列车在本站调向（换向运行）".to_owned(),
+                i18n::tr(ui.ctx(), TrKey::StopsTurnBadge).to_owned(),
+                i18n::tr(ui.ctx(), TrKey::StopsTurnTip).to_owned(),
                 theme::turn_color(ui.visuals().dark_mode),
             ));
         }
@@ -72,7 +72,8 @@ impl StopBadges {
             width += text_width(ui, &format!("→{train}"), font.clone()) + theme::GAP_XS;
         }
         if self.turn {
-            width += text_width(ui, "调向", font) + theme::GAP_XS;
+            width +=
+                text_width(ui, i18n::tr(ui.ctx(), TrKey::StopsTurnBadge), font) + theme::GAP_XS;
         }
         width
     }
@@ -268,11 +269,9 @@ pub(super) fn stops_table_ui(
                                         } else {
                                             RichText::new(&stop.station)
                                         };
-                                        let tip = format!(
-                                            "{} · 停留 {} 分
-点击查看该站的时刻表",
-                                            stop.station, stop.dwell_min
-                                        );
+                                        let tip = i18n::tr(ui.ctx(), TrKey::StopsDwellTip)
+                                            .replace("{station}", &stop.station)
+                                            .replace("{dwell}", &stop.dwell_min.to_string());
                                         // 车次切换 / 调向都只做车站名旁的小标记：
                                         // 不新增列，表格宽度与列配置都不变。
                                         let marks = badges[index]
@@ -375,9 +374,16 @@ pub(super) fn stops_table_ui(
                                         }
                                     }
                                     // 始发/终到没有停留：`---` 比「0 分」少一点误会。
-                                    Col::Dwell => right_label(ui, dwell_text(stop.dwell_min)),
+                                    Col::Dwell => right_label(
+                                        ui,
+                                        dwell_text(stop.dwell_min, i18n::locale(ui.ctx())),
+                                    ),
                                     Col::Km => right_label(ui, format!("{} km", stop.km)),
-                                    Col::Day => right_label(ui, format!("第 {} 天", stop.day)),
+                                    Col::Day => right_label(
+                                        ui,
+                                        i18n::tr(ui.ctx(), TrKey::StopsDayText)
+                                            .replace("{day}", &stop.day.to_string()),
+                                    ),
                                     Col::Speed => right_label(
                                         ui,
                                         cumulative_speed_text(index, stop, origin_depart),
@@ -416,9 +422,9 @@ pub(super) fn stops_table_ui(
 }
 
 /// 停留时长：始发/终到站没有意义，显示 `---`。
-pub(super) fn dwell_text(dwell_min: i64) -> String {
+pub(super) fn dwell_text(dwell_min: i64, locale: Locale) -> String {
     if dwell_min > 0 {
-        format!("{dwell_min} 分")
+        ui_text(TrKey::StopsDwellMinutes, locale).replace("{minutes}", &dwell_min.to_string())
     } else {
         "---".to_owned()
     }

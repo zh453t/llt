@@ -7,7 +7,7 @@ use eframe::egui;
 use egui_kittest::Harness;
 use llt_i18n::Locale;
 
-use crate::{fonts, theme};
+use crate::{fonts, i18n, theme};
 
 /// 建一个离屏 Harness：固定尺寸、鼠标指针、应用主题与字体。
 ///
@@ -23,6 +23,7 @@ pub(crate) fn ui_harness<'a, State: 'a>(
         .with_size(size)
         .with_context_setup(|ctx| {
             fonts::install(ctx, &[], Locale::ZhCn);
+            i18n::install(ctx, Locale::ZhCn);
             theme::install(ctx, theme::Pointer::Mouse);
         })
         // 缺字显示成豆腐而不是 panic：不依赖测试机装了哪套中文字体。

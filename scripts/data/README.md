@@ -38,7 +38,7 @@ py scripts/data/make_fixture.py --out out/tmp.sqlite  # 写到别处看看
 
 从 12306「公布票价」接口（`otn/leftTicketPrice/queryAllPublicPrice`）同步官方公布票价到
 `llt-timetable.sqlite` 的 `public_fares` 表；`lltdb::Db::fare` 优先返回它（来源标
-`12306 公布票价`），没同步到的区间仍回落到路路通估算。来源调研见
+`12306 公布票价`），没同步到的区间仍回落到 LLT 估算。来源调研见
 [`docs/fare-sources.md`](../../docs/fare-sources.md)。
 
 ```powershell

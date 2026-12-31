@@ -62,6 +62,7 @@ mod train;
 use std::time::Duration;
 
 use jiff::civil::Date;
+use llt_i18n::{Key, Locale, text};
 
 pub use error::{Error, Result};
 pub use price::{TrainPrices, format_tenths, parse_tenths, parse_train_prices};
@@ -69,8 +70,8 @@ pub use seat::{FareSlot, SeatClass};
 pub use station::{StationCodes, parse_station_js};
 pub use status::{TrainStatus, parse_train_status};
 pub use ticket::{
-    OnlineTicket, TicketAvailability, TicketBoard, parse_left_ticket_path, parse_left_tickets,
-    parse_rotated_ticket_path, parse_yp_info_new,
+    OnlineTicket, TicketAction, TicketAvailability, TicketBoard, parse_left_ticket_path,
+    parse_left_tickets, parse_rotated_ticket_path, parse_yp_info_new,
 };
 pub use train::{
     OnlineStop, TrainMatch, TrainTimetable, base_code, code_matches, parse_clock, parse_duration,
@@ -156,7 +157,7 @@ impl Client {
         date: Date,
     ) -> Result<TicketBoard> {
         if from_telecode.is_empty() || to_telecode.is_empty() {
-            return Err(Error::Config("车站电报码不能为空".to_owned()));
+            return Err(config_error(Key::LibErrorConfigMissingTelecode));
         }
         let base = self.config.base_url.trim_end_matches('/');
         let init_url = format!("{base}/otn/leftTicket/init");
@@ -222,10 +223,10 @@ impl Client {
     ) -> Result<TrainStatus> {
         let code = code.trim();
         if code.is_empty() {
-            return Err(Error::Config("车次号不能为空".to_owned()));
+            return Err(config_error(Key::LibErrorConfigMissingTrainCode));
         }
         if from_telecode.is_empty() || to_telecode.is_empty() {
-            return Err(Error::Config("车站电报码不能为空".to_owned()));
+            return Err(config_error(Key::LibErrorConfigMissingTelecode));
         }
         let day = compact_date(date);
         let url = self.config.train_status_url.clone();
@@ -279,17 +280,17 @@ impl Client {
     ) -> Result<TrainPrices> {
         let train_no = train_no.trim();
         if train_no.is_empty() {
-            return Err(Error::Config("内部车次号不能为空".to_owned()));
+            return Err(config_error(Key::LibErrorConfigMissingTrainNo));
         }
         let from_station_no = from_station_no.trim();
         let to_station_no = to_station_no.trim();
         if from_station_no.is_empty() || to_station_no.is_empty() {
-            return Err(Error::Config("上 / 下车站序号不能为空".to_owned()));
+            return Err(config_error(Key::LibErrorConfigMissingStationNo));
         }
         // `seat_types` 是接口侧的「哪些席别需要报价」，缺了它就只回空表。
         let seat_types = seat_types.trim();
         if seat_types.is_empty() {
-            return Err(Error::Config("可售席别代码不能为空".to_owned()));
+            return Err(config_error(Key::LibErrorConfigMissingSeatTypes));
         }
         let base = self.config.base_url.trim_end_matches('/');
         let url = format!("{base}/otn/leftTicket/queryTicketPrice");
@@ -328,7 +329,7 @@ impl Client {
     /// 用 12306 内部车次号拉整趟停站（[`Client::timetable`] 的内部步骤）。
     fn timetable_by_train_no(&self, train_no: &str, date: Date) -> Result<TrainTimetable> {
         if train_no.trim().is_empty() {
-            return Err(Error::Config("车次号不能为空".to_owned()));
+            return Err(config_error(Key::LibErrorConfigMissingTrainCode));
         }
         let base = self.config.base_url.trim_end_matches('/');
         let url = format!("{base}/otn/queryTrainInfo/query");
@@ -373,7 +374,9 @@ impl Client {
                 Err(error) => last_error = Some(error),
             }
         }
-        Err(last_error.unwrap_or_else(|| Error::Http("请求未执行".to_owned())))
+        Err(last_error.unwrap_or_else(|| {
+            Error::Http(text(Key::LibErrorRequestNotExecuted, Locale::ZhCn).to_owned())
+        }))
     }
 
     /// 带重试的表单 POST，响应体原样返回。
@@ -397,7 +400,9 @@ impl Client {
                 Err(error) => last_error = Some(error),
             }
         }
-        Err(last_error.unwrap_or_else(|| Error::Http("请求未执行".to_owned())))
+        Err(last_error.unwrap_or_else(|| {
+            Error::Http(text(Key::LibErrorRequestNotExecuted, Locale::ZhCn).to_owned())
+        }))
     }
 }
 
@@ -434,7 +439,7 @@ const REJECTION_PAGE: &str = "mormhweb/logFiles/error.html";
 fn html_error(fetched: &http::Fetched) -> Option<Error> {
     if fetched.uri.contains(REJECTION_PAGE) {
         return Some(Error::Rejected(
-            "查询日期可能超出预售期，或请求被 12306 拦下".to_owned(),
+            text(Key::LibErrorRejectedReason, Locale::ZhCn).to_owned(),
         ));
     }
     let body = fetched.body.trim_start_matches('\u{feff}').trim_start();
@@ -442,8 +447,13 @@ fn html_error(fetched: &http::Fetched) -> Option<Error> {
         return None;
     }
     Some(Error::Api(
-        "12306 返回了网页而不是接口数据，查询路径可能已变化".to_owned(),
+        text(Key::LibErrorHtmlResponse, Locale::ZhCn).to_owned(),
     ))
+}
+
+/// 配置类错误的规范中文兜底（取自 `Lib*` 模板）。
+fn config_error(key: Key) -> Error {
+    Error::Config(text(key, Locale::ZhCn).to_owned())
 }
 
 /// 把响应里的若干条 `Set-Cookie` 拼成一个 `Cookie` 请求头。

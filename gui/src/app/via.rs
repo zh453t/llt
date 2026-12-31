@@ -61,10 +61,22 @@ pub(super) fn via_table_ui(
 
     table
         .header(theme::detail_header_height(), |mut header| {
-            header.col(|ui| cell_pad(ui, |ui| table_head(ui, "站点")));
-            header.col(|ui| cell_pad(ui, |ui| table_head(ui, "线路")));
+            header.col(|ui| {
+                cell_pad(ui, |ui| {
+                    table_head(ui, i18n::tr(ui.ctx(), TrKey::ViaHeaderStation))
+                })
+            });
+            header.col(|ui| {
+                cell_pad(ui, |ui| {
+                    table_head(ui, i18n::tr(ui.ctx(), TrKey::ViaHeaderLine))
+                })
+            });
             if show_km {
-                header.col(|ui| cell_pad(ui, |ui| table_head_right(ui, "里程")));
+                header.col(|ui| {
+                    cell_pad(ui, |ui| {
+                        table_head_right(ui, i18n::tr(ui.ctx(), TrKey::ViaHeaderKm))
+                    })
+                });
             }
         })
         .body(|body| {
@@ -104,12 +116,12 @@ pub(super) fn via_table_ui(
                         )
                         .on_hover_text(if point.is_station {
                             if is_stop {
-                                "本站停靠"
+                                i18n::tr(ui.ctx(), TrKey::ViaStopHere)
                             } else {
-                                "通过（不停站）"
+                                i18n::tr(ui.ctx(), TrKey::ViaPassThrough)
                             }
                         } else {
-                            "非办客站点（线路所 / 信号所 / 未收录等）"
+                            i18n::tr(ui.ctx(), TrKey::ViaNonPassengerTip)
                         });
                     })
                 });
@@ -117,7 +129,8 @@ pub(super) fn via_table_ui(
                     cell_pad(ui, |ui| {
                         let warn = ui.visuals().warn_fg_color;
                         let tip = if changed {
-                            format!("由此进入 {}", new_lines.join(" / "))
+                            i18n::tr(ui.ctx(), TrKey::ViaEnterLine)
+                                .replace("{lines}", &new_lines.join(" / "))
                         } else {
                             point.line.clone()
                         };
@@ -197,14 +210,23 @@ pub(super) fn via_row_height(line: &str, row_height: f32, line_height: f32) -> f
 ///
 /// 文案放这里而不是直接写在 [`via_legend_ui`] 里，是因为 [`via_legend_width`] 要按
 /// 同一份文案量宽度——抬头把图例并进同一行时靠它定宽，两处写成两份就会对不上。
-pub(super) const VIA_LEGEND: [(&str, &str); 3] = [
-    ("停站", "车次在该站办理客运，站名用蓝色"),
-    ("换线", "由此进入另一条线路，线路名用橙色"),
-    (
-        "非办客",
-        "不办理客运的站点：线路所、信号所、未收录的货运站等，可被「只看车站」隐藏",
-    ),
-];
+fn via_legend_items(ui: &Ui) -> [(&'static str, &'static str); 3] {
+    let ctx = ui.ctx();
+    [
+        (
+            i18n::tr(ctx, TrKey::ViaLegendStop),
+            i18n::tr(ctx, TrKey::ViaLegendStopTip),
+        ),
+        (
+            i18n::tr(ctx, TrKey::ViaLegendChange),
+            i18n::tr(ctx, TrKey::ViaLegendChangeTip),
+        ),
+        (
+            i18n::tr(ctx, TrKey::ViaLegendNonPassenger),
+            i18n::tr(ctx, TrKey::ViaLegendNonPassengerTip),
+        ),
+    ]
+}
 
 /// 图例项里圆点与文字之间的间距（[`via_legend_width`] 要和它一致）。
 pub(super) const LEGEND_DOT_GAP: f32 = 3.0;
@@ -216,7 +238,7 @@ pub(super) fn via_legend_ui(ui: &mut Ui) {
         ui.visuals().warn_fg_color,
         ui.visuals().weak_text_color(),
     ];
-    for (color, &(label, tip)) in colors.into_iter().zip(&VIA_LEGEND) {
+    for (color, (label, tip)) in colors.into_iter().zip(via_legend_items(ui)) {
         legend_item(ui, color, label, tip);
     }
 }
@@ -230,13 +252,14 @@ pub(super) fn via_legend_ui(ui: &mut Ui) {
 pub(super) fn via_legend_width(ui: &Ui) -> f32 {
     let dot = theme::dot_diameter(theme::FONT_META);
     let font = egui::FontId::proportional(theme::FONT_META);
-    let items: f32 = VIA_LEGEND
+    let legend = via_legend_items(ui);
+    let items: f32 = legend
         .iter()
         .map(|(label, _)| {
             dot + LEGEND_DOT_GAP + text_width(ui, label, font.clone()) + theme::GAP_XS
         })
         .sum();
-    items + theme::GAP_XS * VIA_LEGEND.len() as f32
+    items + theme::GAP_XS * legend.len() as f32
 }
 
 /// 经由抬头左块（「返回 / 关闭」按钮 + 经由 + 车次 + 路由）的自然宽度。
@@ -246,7 +269,11 @@ pub(super) fn via_legend_width(ui: &Ui) -> f32 {
 pub(super) fn via_head_width(ui: &Ui, detail: &TrainDetail, compact: bool, touch: bool) -> f32 {
     let button = text_width(
         ui,
-        if compact { "返回" } else { "关闭" },
+        if compact {
+            i18n::tr(ui.ctx(), TrKey::ViaBack)
+        } else {
+            i18n::tr(ui.ctx(), TrKey::ViaClose)
+        },
         egui::FontId::proportional(theme::FONT_BODY),
     ) + 2.0 * ui.spacing().button_padding.x;
     let code = egui::FontId::new(theme::FONT_BODY, fonts::bold_family());
@@ -256,7 +283,7 @@ pub(super) fn via_head_width(ui: &Ui, detail: &TrainDetail, compact: bool, touch
     } else {
         width += text_width(
             ui,
-            "经由",
+            i18n::tr(ui.ctx(), TrKey::ViaTitle),
             egui::FontId::new(theme::FONT_SECTION, fonts::bold_family()),
         ) + theme::GAP_S;
         width += text_width(ui, &detail.summary.code, code) + theme::GAP_XS;
@@ -311,9 +338,11 @@ pub(super) fn paint_collapse_arrow(ui: &Ui, rect: egui::Rect, open: bool, color:
 ///
 /// 只写这两项：点数、里程在经由页里能数出来，但入口收起时它们是最有用的两个量；
 /// 「车站 N」就省了——那要看「只看车站」勾上以后的条数，和入口无关。
-pub(super) fn via_entry_summary(via: &[ViaPoint]) -> String {
+pub(super) fn via_entry_summary(via: &[ViaPoint], locale: Locale) -> String {
     let total = via.last().map(|point| point.km).unwrap_or(0);
-    format!("{} 途经点 · {total} km", via.len())
+    ui_text(TrKey::ViaEntrySummary, locale)
+        .replace("{count}", &via.len().to_string())
+        .replace("{total}", &total.to_string())
 }
 
 /// 量一行文字的宽度（不换行、不截断），用来给固定宽的格子定宽。
@@ -335,14 +364,14 @@ pub(super) fn via_page_trigger(ui: &mut Ui, via: &[ViaPoint], open: &mut bool) {
     if via.is_empty() {
         return;
     }
-    let summary = via_entry_summary(via);
+    let summary = via_entry_summary(via, i18n::locale(ui.ctx()));
     let entries = [Entry {
         id: "via-page",
-        title: "经由",
+        title: i18n::tr(ui.ctx(), TrKey::ViaTitle),
         summary: &summary,
-        hint: "查看",
+        hint: i18n::tr(ui.ctx(), TrKey::ViaView),
         arrow: None,
-        hover: "打开经由页",
+        hover: i18n::tr(ui.ctx(), TrKey::ViaOpenPage),
     }];
     if entry_bar_ui(ui, &entries).is_some() {
         *open = true;
@@ -393,8 +422,12 @@ pub(super) fn via_page_content_ui(
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new(if compact { "返回" } else { "关闭" })
-                                    .size(theme::FONT_BODY),
+                                RichText::new(if compact {
+                                    i18n::tr(ui.ctx(), TrKey::ViaBack)
+                                } else {
+                                    i18n::tr(ui.ctx(), TrKey::ViaClose)
+                                })
+                                .size(theme::FONT_BODY),
                             )
                             .min_size(egui::vec2(56.0, theme::header_height())),
                         )
@@ -408,7 +441,9 @@ pub(super) fn via_page_content_ui(
                     if touch {
                         ui.label(bold(&detail.summary.code).size(theme::FONT_SECTION));
                     } else {
-                        ui.label(bold("经由").size(theme::FONT_SECTION));
+                        ui.label(
+                            bold(i18n::tr(ui.ctx(), TrKey::ViaTitle)).size(theme::FONT_SECTION),
+                        );
                         ui.add_space(theme::GAP_S);
                         ui.label(bold(&detail.summary.code).size(theme::FONT_BODY));
                         ui.add_space(theme::GAP_XS);
@@ -422,7 +457,10 @@ pub(super) fn via_page_content_ui(
                 },
                 |ui| {
                     ui.spacing_mut().interact_size.y = theme::chip_height();
-                    ui.checkbox(stations_only, meta("只看车站"));
+                    ui.checkbox(
+                        stations_only,
+                        meta(i18n::tr(ui.ctx(), TrKey::ViaStationsOnly)),
+                    );
                     if inline_legend {
                         ui.add_space(theme::GAP_S);
                         ui.allocate_ui_with_layout(

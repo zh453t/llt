@@ -250,8 +250,8 @@ pub(super) fn counts_width(ui: &Ui, running: usize, not_running: usize) -> f32 {
 /// 在线查询的开关：一次打开实时票价、余票（线路校正待实现）。
 pub(super) fn online_toggle(ui: &mut Ui, enabled: &mut bool, online: &mut OnlineQueries) {
     let before = *enabled;
-    ui.checkbox(enabled, meta("在线查询"))
-        .on_hover_text("查 12306 实时票价与余票；打开后不再使用本地票价表，缺价显示 —");
+    ui.checkbox(enabled, meta(i18n::tr(ui.ctx(), TrKey::CellsOnlineToggle)))
+        .on_hover_text(i18n::tr(ui.ctx(), TrKey::CellsOnlineTip));
     if before && !*enabled {
         online.cancel();
     }
@@ -263,10 +263,14 @@ pub(super) fn online_toggle(ui: &mut Ui, enabled: &mut bool, online: &mut Online
 /// 这里按「截断」画：外层是 `horizontal_wrapped`，整块放不下时它会自己挪到下一行，
 /// 文字自己再折一次只会把一行拆成两半。
 pub(super) fn online_status(ui: &mut Ui, online: &mut OnlineQueries) {
-    if let Some(status) = online.status() {
+    if let Some(status) = online.status(i18n::locale(ui.ctx())) {
         ui.add(egui::Label::new(meta(status).weak()).truncate());
     }
-    if online.has_error() && ui.small_button("重试").clicked() {
+    if online.has_error()
+        && ui
+            .small_button(i18n::tr(ui.ctx(), TrKey::CellsRetry))
+            .clicked()
+    {
         online.retry();
     }
 }
@@ -336,9 +340,15 @@ pub(super) fn paint_count_dots(
 /// 合并列表中的状态圆点：● 当日开行，○ 当日不开行。
 pub(super) fn status_cell(ui: &mut Ui, running: bool) {
     let (color, tip) = if running {
-        (ui.visuals().hyperlink_color, "当日开行")
+        (
+            ui.visuals().hyperlink_color,
+            i18n::tr(ui.ctx(), TrKey::CellsRunning),
+        )
     } else {
-        (ui.visuals().weak_text_color(), "当日不开行")
+        (
+            ui.visuals().weak_text_color(),
+            i18n::tr(ui.ctx(), TrKey::CellsNotRunning),
+        )
     };
     let diameter = theme::dot_diameter(theme::FONT_META);
     // 先把整格占下来，再画在格子中心：只要圆点那么大的一块时，justified 布局

@@ -2,7 +2,7 @@
 name = "llt-gui-android"
 version = "0.5.1"
 edition = "2024"
-description = "路路通离线时刻表查询（Android 入口，cdylib）"
+description = "LLT 离线时刻表查询（Android 入口，cdylib）"
 publish = false
 
 # 独立包：不参与仓库工作区（根 Cargo.toml 的 `exclude`），

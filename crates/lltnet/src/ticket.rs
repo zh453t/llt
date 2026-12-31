@@ -11,6 +11,7 @@
 
 use std::collections::BTreeMap;
 
+use llt_i18n::{Key, Locale, text};
 use serde_json::Value;
 
 use crate::error::{Error, Result, api_message, api_message_opt};
@@ -193,6 +194,42 @@ impl TicketAvailability {
             Self::Count(count) => Some(count),
             Self::Available | Self::SoldOut | Self::Unknown => None,
         }
+    }
+
+    /// 按语言给出余票状态文案；具体张数原样给出数字。
+    pub fn label(self, locale: Locale) -> String {
+        match self {
+            Self::Available => text(Key::LibAvailabilityAvailable, locale).to_owned(),
+            Self::Count(count) => count.to_string(),
+            Self::SoldOut => text(Key::LibAvailabilitySoldOut, locale).to_owned(),
+            Self::Unknown => text(Key::LibAvailabilityUnknown, locale).to_owned(),
+        }
+    }
+}
+
+/// 12306 购票按钮对应的可售状态（从 `button_text_info` 解析）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TicketAction {
+    /// 可预订。
+    Bookable,
+    /// 暂停发售。
+    Paused,
+    /// 列车停运。
+    Stopped,
+    /// 当前不可购票。
+    Unavailable,
+}
+
+impl TicketAction {
+    /// 按语言给出按钮文案。
+    pub fn label(self, locale: Locale) -> &'static str {
+        let key = match self {
+            Self::Bookable => Key::LibTicketBookable,
+            Self::Paused => Key::LibTicketPaused,
+            Self::Stopped => Key::LibTicketStopped,
+            Self::Unavailable => Key::LibTicketUnavailable,
+        };
+        text(key, locale)
     }
 }
 
@@ -393,9 +430,25 @@ impl OnlineTicket {
             .find_map(|seat| self.price_tenths(*seat).map(|price| (*seat, price)))
     }
 
-    /// 这趟车是否正常开行 / 在售（按钮文案里带「停运」或「暂停发售」的不算）。
+    /// 从 12306 的按钮文案解析可售状态。
+    ///
+    /// 中文 `contains` 只用于**内部识别接口原文**，展示一律走 [`TicketAction::label`]。
+    pub fn action(&self) -> TicketAction {
+        if self.button_text.contains("停运") {
+            return TicketAction::Stopped;
+        }
+        if self.button_text.contains("暂停") || self.button_text.contains("运行图调整") {
+            return TicketAction::Paused;
+        }
+        if self.button_text.contains("预订") || self.can_buy() {
+            return TicketAction::Bookable;
+        }
+        TicketAction::Unavailable
+    }
+
+    /// 这趟车是否正常开行 / 在售（暂停发售与停运的不算）。
     pub fn is_running(&self) -> bool {
-        !self.button_text.contains("停运") && !self.button_text.contains("暂停")
+        !matches!(self.action(), TicketAction::Paused | TicketAction::Stopped)
     }
 
     /// 当前是否可以购票。
@@ -415,13 +468,13 @@ pub fn parse_left_tickets(body: &str) -> Result<TicketBoard> {
         .and_then(Value::as_i64)
         .unwrap_or_default() as i32;
     if http_status != 0 && http_status != 200 {
-        return Err(Error::Api(api_message(&root, NO_TICKETS)));
+        return Err(Error::Api(api_message(&root, no_tickets())));
     }
     if root.get("status").and_then(Value::as_bool) == Some(false) {
-        return Err(Error::Api(api_message(&root, NO_TICKETS)));
+        return Err(Error::Api(api_message(&root, no_tickets())));
     }
     let Some(data_value) = root.get("data") else {
-        return Err(Error::Api(api_message(&root, NO_TICKETS)));
+        return Err(Error::Api(api_message(&root, no_tickets())));
     };
     let Some(data) = data_value.as_object() else {
         let text = data_value
@@ -430,7 +483,7 @@ pub fn parse_left_tickets(body: &str) -> Result<TicketBoard> {
             .filter(|text| !text.is_empty());
         return Err(match text {
             Some(text) => Error::Api(text.to_owned()),
-            None => Error::Api(api_message(&root, NO_TICKETS)),
+            None => Error::Api(api_message(&root, no_tickets())),
         });
     };
     let mut station_names = BTreeMap::new();
@@ -443,7 +496,8 @@ pub fn parse_left_tickets(body: &str) -> Result<TicketBoard> {
     }
     let Some(rows) = data.get("result").and_then(Value::as_array) else {
         // 说明有时挂在 `data` 上（`data` 是对象但没 `result`），两处都看一眼。
-        let message = api_message_opt(data_value).unwrap_or_else(|| api_message(&root, NO_TICKETS));
+        let message =
+            api_message_opt(data_value).unwrap_or_else(|| api_message(&root, no_tickets()));
         return Err(Error::Api(message));
     };
     let mut trains = Vec::with_capacity(rows.len());
@@ -472,24 +526,24 @@ pub fn parse_left_ticket_path(html: &str) -> Result<String> {
     let marker = "CLeftTicketUrl";
     let start = html
         .find(marker)
-        .ok_or_else(|| Error::Parse("init 页面里没有 CLeftTicketUrl".to_owned()))?;
+        .ok_or_else(|| Error::Parse("CLeftTicketUrl marker not found in init page".to_owned()))?;
     let rest = &html[start + marker.len()..];
     let equals = rest
         .find('=')
-        .ok_or_else(|| Error::Parse("CLeftTicketUrl 缺少等号".to_owned()))?;
+        .ok_or_else(|| Error::Parse("CLeftTicketUrl has no '='".to_owned()))?;
     let rest = &rest[equals + 1..];
     let quote_at = rest
         .find(['\'', '"'])
-        .ok_or_else(|| Error::Parse("CLeftTicketUrl 的值没有引号".to_owned()))?;
+        .ok_or_else(|| Error::Parse("CLeftTicketUrl value is not quoted".to_owned()))?;
     let quote = rest[quote_at..].chars().next().unwrap_or('\'');
     let rest = &rest[quote_at + quote.len_utf8()..];
     let end = rest
         .find(quote)
-        .ok_or_else(|| Error::Parse("CLeftTicketUrl 的引号没有闭合".to_owned()))?;
+        .ok_or_else(|| Error::Parse("CLeftTicketUrl quote is not closed".to_owned()))?;
     let path = rest[..end].trim().trim_start_matches('/');
     let path = path.strip_prefix("otn/").unwrap_or(path);
     if path.is_empty() {
-        return Err(Error::Parse("CLeftTicketUrl 是空的".to_owned()));
+        return Err(Error::Parse("CLeftTicketUrl is empty".to_owned()));
     }
     Ok(path.to_owned())
 }
@@ -569,8 +623,10 @@ fn counts_from(fields: &[&str]) -> BTreeMap<SeatClass, String> {
     counts
 }
 
-/// 余票接口什么也没说时的兜底文案。
-const NO_TICKETS: &str = "接口未返回余票数据";
+/// 余票接口什么也没说时的兜底文案（规范中文取自 `Lib*` 模板）。
+fn no_tickets() -> &'static str {
+    text(Key::LibErrorNoTickets, Locale::ZhCn)
+}
 
 #[cfg(test)]
 mod tests {
@@ -621,7 +677,12 @@ mod tests {
             assert_eq!(field_index(name), index, "{name}");
         }
         for (&seat, &index) in SeatClass::ALL.iter().zip(COUNT_INDICES.iter()) {
-            assert_eq!(FIELD_NAMES[index], seat.count_key(), "{}", seat.label());
+            assert_eq!(
+                FIELD_NAMES[index],
+                seat.count_key(),
+                "{}",
+                seat.label(Locale::ZhCn)
+            );
         }
     }
 
@@ -889,7 +950,18 @@ mod tests {
             ..Default::default()
         };
         assert!(ticket("预订").is_running());
+        assert_eq!(ticket("预订").action(), TicketAction::Bookable);
         assert!(!ticket("列车停运").is_running());
+        assert_eq!(ticket("列车停运").action(), TicketAction::Stopped);
         assert!(!ticket("列车运行图调整,暂停发售").is_running());
+        assert_eq!(
+            ticket("列车运行图调整,暂停发售").action(),
+            TicketAction::Paused
+        );
+        assert_eq!(ticket("").action(), TicketAction::Unavailable);
+        assert_eq!(TicketAction::Paused.label(Locale::ZhCn), "暂停发售");
+        assert_eq!(TicketAction::Paused.label(Locale::En), "Sales paused");
+        assert_eq!(TicketAvailability::Available.label(Locale::En), "Available");
+        assert_eq!(TicketAvailability::Count(12).label(Locale::En), "12");
     }
 }

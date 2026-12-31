@@ -6,6 +6,7 @@
 //! 接口给的东西有限：站名、到点、开点、跨天天数、车型名。里程 / 站台 / 餐车 / 票价
 //! 都没有，所以调用方不要拿这份数据去顶替本地表——它只够画一张「停站 + 时刻」。
 
+use llt_i18n::{Key, Locale, text as i18n_text};
 use serde_json::Value;
 
 use crate::error::{Error, Result, api_message_opt};
@@ -91,7 +92,9 @@ impl TrainTimetable {
 pub fn parse_train_search(body: &str, code: &str) -> Result<TrainMatch> {
     let wanted = code.trim();
     if wanted.is_empty() {
-        return Err(Error::Config("车次号不能为空".to_owned()));
+        return Err(Error::Config(
+            i18n_text(Key::LibErrorConfigMissingTrainCode, Locale::ZhCn).to_owned(),
+        ));
     }
     let root: Value = serde_json::from_str(body)?;
     let items = root.get("data").and_then(Value::as_array);
@@ -107,9 +110,9 @@ pub fn parse_train_search(body: &str, code: &str) -> Result<TrainMatch> {
             });
         }
     }
-    Err(Error::Api(format!(
-        "12306 没有「{wanted}」这趟车（当日可能不开行）"
-    )))
+    Err(Error::Api(
+        i18n_text(Key::LibErrorTrainNotFound, Locale::ZhCn).replace("{code}", wanted),
+    ))
 }
 
 /// 解析在线时刻表的响应。
@@ -126,7 +129,9 @@ pub fn parse_train_timetable(body: &str) -> Result<TrainTimetable> {
         .and_then(|data| data.get("data"))
         .and_then(Value::as_array);
     let Some(rows) = rows.filter(|rows| !rows.is_empty()) else {
-        return Err(Error::Api("12306 当日没有这趟车的时刻表".to_owned()));
+        return Err(Error::Api(
+            i18n_text(Key::LibErrorNoTimetable, Locale::ZhCn).to_owned(),
+        ));
     };
     let mut timetable = TrainTimetable::default();
     for row in rows {

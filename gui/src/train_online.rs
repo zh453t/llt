@@ -201,7 +201,11 @@ impl TrainLookup {
             self.tx = None;
             self.rx = None;
             self.asked = Some(key);
-            self.result = Some(Err("在线查询线程已退出".to_owned()));
+            self.result = Some(Err(crate::i18n::tr(
+                ctx,
+                llt_i18n::Key::TrainOnlineWorkerExited,
+            )
+            .to_owned()));
         }
     }
 
@@ -272,6 +276,7 @@ impl TrainLookup {
             while let Ok(job) = job_rx.recv() {
                 let result = client
                     .timetable(&job.key.code, job.key.date)
+                    // P1-LIB: lltnet::Error 迁移到 Key 后改用 llt_i18n::text(error.key(), locale) 或按错误变体拼装
                     .map_err(|error| error.to_string());
                 if msg_tx
                     .send(Msg {

@@ -1,5 +1,7 @@
 //! 席别：12306 的席别代码、价格字段名，以及映射到站站表四列的口径。
 
+use llt_i18n::{Key, Locale, text};
+
 /// 12306 的席别。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SeatClass {
@@ -96,42 +98,44 @@ impl SeatClass {
         }
     }
 
-    /// 中文席别名。
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Yz => "硬座",
-            Self::Rz => "软座",
-            Self::Yw => "硬卧",
-            Self::Rw => "软卧",
-            Self::Gr => "高级软卧",
-            Self::Zy => "一等座",
-            Self::Ze => "二等座",
-            Self::Tz => "特等座",
-            Self::Gg => "优选一等座",
-            Self::Yb => "优一等",
-            Self::Swz => "商务座",
-            Self::Srrb => "动卧",
-            Self::Wz => "无座",
-        }
+    /// 按语言给出席别全称。
+    pub fn label(self, locale: Locale) -> &'static str {
+        let key = match self {
+            Self::Yz => Key::LibSeatYz,
+            Self::Rz => Key::LibSeatRz,
+            Self::Yw => Key::LibSeatYw,
+            Self::Rw => Key::LibSeatRw,
+            Self::Gr => Key::LibSeatGr,
+            Self::Zy => Key::LibSeatZy,
+            Self::Ze => Key::LibSeatZe,
+            Self::Tz => Key::LibSeatTz,
+            Self::Gg => Key::LibSeatGg,
+            Self::Yb => Key::LibSeatYb,
+            Self::Swz => Key::LibSeatSwz,
+            Self::Srrb => Key::LibSeatSrrb,
+            Self::Wz => Key::LibSeatWz,
+        };
+        text(key, locale)
     }
 
     /// 余票摘要用的短席别名（「二等」「高软」等），比 [`Self::label`] 少一个「座 / 卧」。
-    pub fn short_label(self) -> &'static str {
-        match self {
-            Self::Yz => "硬座",
-            Self::Rz => "软座",
-            Self::Yw => "硬卧",
-            Self::Rw => "软卧",
-            Self::Gr => "高软",
-            Self::Zy => "一等",
-            Self::Ze => "二等",
-            Self::Tz => "特等",
-            Self::Gg => "优一",
-            Self::Yb => "优一",
-            Self::Swz => "商务",
-            Self::Srrb => "动卧",
-            Self::Wz => "无座",
-        }
+    pub fn short_label(self, locale: Locale) -> &'static str {
+        let key = match self {
+            Self::Yz => Key::LibSeatShortYz,
+            Self::Rz => Key::LibSeatShortRz,
+            Self::Yw => Key::LibSeatShortYw,
+            Self::Rw => Key::LibSeatShortRw,
+            Self::Gr => Key::LibSeatShortGr,
+            Self::Zy => Key::LibSeatShortZy,
+            Self::Ze => Key::LibSeatShortZe,
+            Self::Tz => Key::LibSeatShortTz,
+            Self::Gg => Key::LibSeatShortGg,
+            Self::Yb => Key::LibSeatShortYb,
+            Self::Swz => Key::LibSeatShortSwz,
+            Self::Srrb => Key::LibSeatShortSrrb,
+            Self::Wz => Key::LibSeatShortWz,
+        };
+        text(key, locale)
     }
 
     /// 12306 的席别代码 → 席别；未收录的码（其他 / 包厢等）返回 `None`。
@@ -194,9 +198,11 @@ mod tests {
     #[test]
     fn codes_and_keys_are_consistent() {
         assert_eq!(SeatClass::Ze.code(), "O");
-        assert_eq!(SeatClass::Ze.label(), "二等座");
-        assert_eq!(SeatClass::Ze.short_label(), "二等");
-        assert_eq!(SeatClass::Gr.short_label(), "高软");
+        assert_eq!(SeatClass::Ze.label(Locale::ZhCn), "二等座");
+        assert_eq!(SeatClass::Ze.label(Locale::En), "Second-class seat");
+        assert_eq!(SeatClass::Ze.short_label(Locale::ZhCn), "二等");
+        assert_eq!(SeatClass::Gr.short_label(Locale::ZhCn), "高软");
+        assert_eq!(SeatClass::Gr.short_label(Locale::En), "Deluxe sleeper");
         assert_eq!(SeatClass::Wz.count_key(), "wz_num");
         assert_eq!(SeatClass::Yw.slot(), Some(FareSlot::HardSleeper));
         assert_eq!(SeatClass::Swz.slot(), None);
@@ -216,7 +222,7 @@ mod tests {
                 SeatClass::from_code(code),
                 Some(*seat),
                 "{} 的代码 {code} 应能反查回来",
-                seat.label()
+                seat.label(Locale::ZhCn)
             );
         }
         // 细分票价接口的 `A` 前缀键要先剥前缀，这里不该认得。

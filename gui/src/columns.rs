@@ -33,6 +33,9 @@
 //! `widths_fit_typical_content` 用真实字体量一遍守住：改字号、换字体、加长文案，测试先叫。
 
 use crate::theme::{CELL_PAD_X, FONT_BODY, FONT_META, FONT_MONO};
+use llt_i18n::Key as TrKey;
+#[cfg(test)]
+use llt_i18n::{Locale, text as ui_text};
 
 /// 站站结果表。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -116,15 +119,15 @@ pub enum StopColumn {
 /// 列清单里的折叠分组：返回组名表示这一列收进该组，不再单独占主清单的一行。
 pub trait ColumnGroup {
     /// 所属分组名；`None` 表示普通列。
-    fn group(self) -> Option<&'static str>;
+    fn group(self) -> Option<TrKey>;
 }
 
 /// 一列的静态描述：所有表共用这一份结构，渲染时按它排宽度、定对齐。
 #[derive(Debug, Clone, Copy)]
 pub struct Spec<C> {
     pub column: C,
-    /// 表头文案。
-    pub head: &'static str,
+    /// 表头文案键。
+    pub head: TrKey,
     /// 右对齐（时刻、里程、天数这类数字）。
     pub right: bool,
     /// 自然宽度。
@@ -133,7 +136,7 @@ pub struct Spec<C> {
     pub grow: u8,
 }
 
-const fn spec<C>(column: C, head: &'static str, right: bool, width: f32, grow: u8) -> Spec<C> {
+const fn spec<C>(column: C, head: TrKey, right: bool, width: f32, grow: u8) -> Spec<C> {
     Spec {
         column,
         head,
@@ -185,39 +188,51 @@ impl OdColumn {
     pub fn spec(self) -> Spec<Self> {
         match self {
             // 「状态」两个汉字（表头 `FONT_META`）= 2 em，再小表头就被截成「…」。
-            Self::Status => spec(self, "状态", false, em(FONT_META, 2.0), 0),
+            Self::Status => spec(self, TrKey::ColumnsStatus, false, em(FONT_META, 2.0), 0),
             // 最长见「Z322/Z323」9 个字宽（81.4 点），84 留 2.6 点余量。
-            Self::Code => spec(self, "车次", false, em(FONT_BODY, 5.07), 0),
+            Self::Code => spec(self, TrKey::ColumnsCode, false, em(FONT_BODY, 5.07), 0),
             // 五个汉字的站名（「乌鲁木齐南」）= 5 em + 内边距 83 点。
-            Self::From => spec(self, "出发站", false, em(FONT_BODY, 5.07), 1),
+            Self::From => spec(self, TrKey::ColumnsFrom, false, em(FONT_BODY, 5.07), 1),
             // 「06:18」3.01 em（42.2 点）+ 间隔 2 点 + 跨天「+1」（13 点 1.13 em）= 58.8 点。
-            Self::Depart => spec(self, "出发时间", false, em(FONT_MONO, 4.29), 0),
-            Self::To => spec(self, "到达站", false, em(FONT_BODY, 5.07), 1),
-            Self::Arrive => spec(self, "到达时间", false, em(FONT_MONO, 4.29), 0),
+            Self::Depart => spec(self, TrKey::ColumnsDepart, false, em(FONT_MONO, 4.29), 0),
+            Self::To => spec(self, TrKey::ColumnsTo, false, em(FONT_BODY, 5.07), 1),
+            Self::Arrive => spec(self, TrKey::ColumnsArrive, false, em(FONT_MONO, 4.29), 0),
             // 「1天10小时05分」= 4 汉字 + 5 数字 = 6.82 em（102.3 点），加内边距 110.3。
-            Self::Duration => spec(self, "历时", false, em(FONT_BODY, 6.94), 0),
+            Self::Duration => spec(self, TrKey::ColumnsDuration, false, em(FONT_BODY, 6.94), 0),
             // 「二等 ￥476.5」≈ 6.6 em（92.6 点）；四位数价格 + `(旧)` ≈ 8.2 em。
             // 自然宽 8.3 em，窄了省略号收尾（悬停里仍是完整明细）。
-            Self::Fare => spec(self, "票价", true, em(FONT_MONO, 8.3), 0),
-            Self::FareHard => spec(self, "硬座", true, em(FONT_MONO, 5.15), 0),
-            Self::FareSoft => spec(self, "软座", true, em(FONT_MONO, 5.15), 0),
+            Self::Fare => spec(self, TrKey::ColumnsFare, true, em(FONT_MONO, 8.3), 0),
+            Self::FareHard => spec(self, TrKey::LibSeatYz, true, em(FONT_MONO, 5.15), 0),
+            Self::FareSoft => spec(self, TrKey::LibSeatRz, true, em(FONT_MONO, 5.15), 0),
             // 「304.5/315.5/325.5」= 10.2 em（143.3 点），加内边距 151.3；窄了省略号收尾。
-            Self::FareHardSleeper => spec(self, "硬卧", true, em(FONT_MONO, 11.43), 0),
+            Self::FareHardSleeper => spec(self, TrKey::LibSeatYw, true, em(FONT_MONO, 11.43), 0),
             // 「476.5/497.5」= 6.6 em（92.7 点），加内边距 100.7。
-            Self::FareSoftSleeper => spec(self, "软卧", true, em(FONT_MONO, 8.0), 0),
+            Self::FareSoftSleeper => spec(self, TrKey::LibSeatRw, true, em(FONT_MONO, 8.0), 0),
             // 「高软 12」= 2 汉字 + 空格 + 2 数字 ≈ 4.2 em，留一点余量。
-            Self::Tickets => spec(self, "余票", true, em(FONT_BODY, 5.2), 0),
-            Self::TicketHard => spec(self, "硬座余票", true, em(FONT_BODY, 4.0), 0),
-            Self::TicketSoft => spec(self, "软座余票", true, em(FONT_BODY, 4.0), 0),
-            Self::TicketHardSleeper => spec(self, "硬卧余票", true, em(FONT_BODY, 4.0), 0),
-            Self::TicketSoftSleeper => spec(self, "软卧余票", true, em(FONT_BODY, 4.0), 0),
+            Self::Tickets => spec(self, TrKey::ColumnsTickets, true, em(FONT_BODY, 5.2), 0),
+            Self::TicketHard => spec(self, TrKey::ColumnsTicketHard, true, em(FONT_BODY, 4.0), 0),
+            Self::TicketSoft => spec(self, TrKey::ColumnsTicketSoft, true, em(FONT_BODY, 4.0), 0),
+            Self::TicketHardSleeper => spec(
+                self,
+                TrKey::ColumnsTicketHardSleeper,
+                true,
+                em(FONT_BODY, 4.0),
+                0,
+            ),
+            Self::TicketSoftSleeper => spec(
+                self,
+                TrKey::ColumnsTicketSoftSleeper,
+                true,
+                em(FONT_BODY, 4.0),
+                0,
+            ),
             // 「1142 km」= 4 数字 + 空格 + 2 字母 ≈ 54 点（正文族）。
-            Self::Km => spec(self, "里程", true, em(FONT_BODY, 4.94), 0),
-            Self::Kind => spec(self, "类型", false, em(FONT_BODY, 5.34), 0),
+            Self::Km => spec(self, TrKey::ColumnsKm, true, em(FONT_BODY, 4.94), 0),
+            Self::Kind => spec(self, TrKey::ColumnsKind, false, em(FONT_BODY, 5.34), 0),
             // 「北京南 → 上海虹桥」= 8 汉字 + `→` + 空格 ≈ 9.3 em。
-            Self::Segment => spec(self, "区段", false, em(FONT_BODY, 9.47), 1),
+            Self::Segment => spec(self, TrKey::ColumnsSegment, false, em(FONT_BODY, 9.47), 1),
             // 「2025-01-01 ~ 2025-03-31」21 字 × 13 点 ≈ 144 点（辅助字号）。
-            Self::Date => spec(self, "开行日期", false, em(FONT_META, 12.31), 0),
+            Self::Date => spec(self, TrKey::ColumnsDate, false, em(FONT_META, 12.31), 0),
         }
     }
 
@@ -323,11 +338,11 @@ impl OdColumn {
 }
 
 impl ColumnGroup for OdColumn {
-    fn group(self) -> Option<&'static str> {
+    fn group(self) -> Option<TrKey> {
         if Self::FARE_DETAIL.contains(&self) {
-            Some("票价明细")
+            Some(TrKey::ColumnsGroupFareDetail)
         } else if Self::TICKET_DETAIL.contains(&self) {
-            Some("余票明细")
+            Some(TrKey::ColumnsGroupTicketDetail)
         } else {
             None
         }
@@ -347,14 +362,14 @@ impl TrainColumn {
 
     pub fn spec(self) -> Spec<Self> {
         match self {
-            Self::Status => spec(self, "状态", false, em(FONT_META, 2.0), 0),
-            Self::Code => spec(self, "车次", false, em(FONT_BODY, 5.74), 0),
-            Self::Kind => spec(self, "类型", false, em(FONT_BODY, 5.6), 0),
-            Self::Route => spec(self, "始发 → 终到", false, em(FONT_BODY, 9.47), 1),
-            Self::Km => spec(self, "里程", true, em(FONT_BODY, 5.07), 0),
+            Self::Status => spec(self, TrKey::ColumnsStatus, false, em(FONT_META, 2.0), 0),
+            Self::Code => spec(self, TrKey::ColumnsCode, false, em(FONT_BODY, 5.74), 0),
+            Self::Kind => spec(self, TrKey::ColumnsKind, false, em(FONT_BODY, 5.6), 0),
+            Self::Route => spec(self, TrKey::ColumnsRoute, false, em(FONT_BODY, 9.47), 1),
+            Self::Km => spec(self, TrKey::ColumnsKm, true, em(FONT_BODY, 5.07), 0),
             // 「123 天」= 3 数字 + 空格 + 1 汉字 = 2.98 em（44.6 点），加内边距 52.6。
-            Self::Days => spec(self, "天数", true, em(FONT_BODY, 3.34), 0),
-            Self::Date => spec(self, "开行日期", false, em(FONT_META, 12.31), 0),
+            Self::Days => spec(self, TrKey::ColumnsDays, true, em(FONT_BODY, 3.34), 0),
+            Self::Date => spec(self, TrKey::ColumnsDate, false, em(FONT_META, 12.31), 0),
         }
     }
 
@@ -408,19 +423,31 @@ impl StationColumn {
 
     pub fn spec(self) -> Spec<Self> {
         match self {
-            Self::Status => spec(self, "状态", false, em(FONT_META, 2.0), 0),
-            Self::Code => spec(self, "车次", false, em(FONT_BODY, 5.87), 0),
-            Self::Station => spec(self, "车站", false, em(FONT_BODY, 5.2), 1),
-            Self::Arrive => spec(self, "到达", false, em(FONT_MONO, 4.86), 0),
-            Self::Depart => spec(self, "发车", false, em(FONT_MONO, 4.86), 0),
+            Self::Status => spec(self, TrKey::ColumnsStatus, false, em(FONT_META, 2.0), 0),
+            Self::Code => spec(self, TrKey::ColumnsCode, false, em(FONT_BODY, 5.87), 0),
+            Self::Station => spec(self, TrKey::ColumnsStation, false, em(FONT_BODY, 5.2), 1),
+            Self::Arrive => spec(
+                self,
+                TrKey::ColumnsArriveShort,
+                false,
+                em(FONT_MONO, 4.86),
+                0,
+            ),
+            Self::Depart => spec(
+                self,
+                TrKey::ColumnsDepartShort,
+                false,
+                em(FONT_MONO, 4.86),
+                0,
+            ),
             // 「12 分」= 2 数字 + 空格 + 1 汉字 = 2.4 em（35.8 点）。
-            Self::Dwell => spec(self, "停留", true, em(FONT_BODY, 3.74), 0),
+            Self::Dwell => spec(self, TrKey::ColumnsDwell, true, em(FONT_BODY, 3.74), 0),
             // 「第 12 天」= 3 汉字 + 2 数字 + 空格 = 4.13 em（62 点）。
-            Self::Day => spec(self, "第几天", true, em(FONT_BODY, 3.6), 0),
+            Self::Day => spec(self, TrKey::ColumnsDay, true, em(FONT_BODY, 3.6), 0),
             // 「1142 km」≈ 54 点。
-            Self::Km => spec(self, "本站里程", true, em(FONT_BODY, 4.94), 0),
-            Self::Kind => spec(self, "类型", false, em(FONT_BODY, 5.6), 0),
-            Self::Route => spec(self, "始发 → 终到", false, em(FONT_BODY, 6.8), 1),
+            Self::Km => spec(self, TrKey::ColumnsKmStation, true, em(FONT_BODY, 4.94), 0),
+            Self::Kind => spec(self, TrKey::ColumnsKind, false, em(FONT_BODY, 5.6), 0),
+            Self::Route => spec(self, TrKey::ColumnsRoute, false, em(FONT_BODY, 6.8), 1),
         }
     }
 
@@ -487,19 +514,37 @@ impl StopColumn {
 
     pub fn spec(self) -> Spec<Self> {
         match self {
-            Self::Station => spec(self, "车站", false, em(FONT_BODY, 5.34), 1),
-            Self::Arrive => spec(self, "到达", false, em(FONT_MONO, 4.15), 0),
-            Self::Depart => spec(self, "发车", false, em(FONT_MONO, 4.15), 0),
+            Self::Station => spec(self, TrKey::ColumnsStation, false, em(FONT_BODY, 5.34), 1),
+            Self::Arrive => spec(
+                self,
+                TrKey::ColumnsArriveShort,
+                false,
+                em(FONT_MONO, 4.15),
+                0,
+            ),
+            Self::Depart => spec(
+                self,
+                TrKey::ColumnsDepartShort,
+                false,
+                em(FONT_MONO, 4.15),
+                0,
+            ),
             // 「12 分」= 2.4 em（35.8 点）。
-            Self::Dwell => spec(self, "停留", true, em(FONT_BODY, 3.34), 0),
+            Self::Dwell => spec(self, TrKey::ColumnsDwell, true, em(FONT_BODY, 3.34), 0),
             // 「1142 km」= 4.0 em（54 点）。
-            Self::Km => spec(self, "里程", true, em(FONT_BODY, 4.0), 0),
+            Self::Km => spec(self, TrKey::ColumnsKm, true, em(FONT_BODY, 4.0), 0),
             // 「第 12 天」= 4.13 em（62 点）；右对齐、不省略。
-            Self::Day => spec(self, "天", true, em(FONT_BODY, 3.6), 0),
+            Self::Day => spec(self, TrKey::ColumnsDayShort, true, em(FONT_BODY, 3.6), 0),
             // 「298 km/h」= 4.41 em（58.9 点），加内边距 66.9；表头四个汉字
             // 在 FONT_META 下约 52 点，也不超过这个宽度。
-            Self::Speed => spec(self, "累计均速", true, em(FONT_BODY, 4.41), 0),
-            Self::IntervalSpeed => spec(self, "区间均速", true, em(FONT_BODY, 4.41), 0),
+            Self::Speed => spec(self, TrKey::ColumnsSpeed, true, em(FONT_BODY, 4.41), 0),
+            Self::IntervalSpeed => spec(
+                self,
+                TrKey::ColumnsIntervalSpeed,
+                true,
+                em(FONT_BODY, 4.41),
+                0,
+            ),
         }
     }
 
@@ -546,19 +591,19 @@ impl StopColumn {
 }
 
 impl ColumnGroup for TrainColumn {
-    fn group(self) -> Option<&'static str> {
+    fn group(self) -> Option<TrKey> {
         None
     }
 }
 
 impl ColumnGroup for StationColumn {
-    fn group(self) -> Option<&'static str> {
+    fn group(self) -> Option<TrKey> {
         None
     }
 }
 
 impl ColumnGroup for StopColumn {
-    fn group(self) -> Option<&'static str> {
+    fn group(self) -> Option<TrKey> {
         None
     }
 }
@@ -641,8 +686,14 @@ mod tests {
                     .all(|column| !OdColumn::FARE_DETAIL.contains(column))
             );
         }
-        assert_eq!(OdColumn::FareHard.group(), Some("票价明细"));
-        assert_eq!(OdColumn::TicketHard.group(), Some("余票明细"));
+        assert_eq!(
+            OdColumn::FareHard.group(),
+            Some(TrKey::ColumnsGroupFareDetail)
+        );
+        assert_eq!(
+            OdColumn::TicketHard.group(),
+            Some(TrKey::ColumnsGroupTicketDetail)
+        );
         assert_eq!(OdColumn::Km.group(), None);
         assert!(OdColumn::FareHardSleeper.is_fare());
         assert!(!OdColumn::Km.is_fare());
@@ -755,7 +806,7 @@ mod tests {
         macro_rules! case {
             ($table:expr, $column:expr, $need:expr) => {{
                 let spec = $column.spec();
-                cases.push(($table, spec.head, spec.width, $need));
+                cases.push(($table, ui_text(spec.head, Locale::ZhCn), spec.width, $need));
             }};
         }
 

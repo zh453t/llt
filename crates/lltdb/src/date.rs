@@ -4,7 +4,10 @@
 //! [`jiff::civil::Date`] 做日历运算；两者的“开行日期”语义必须完全一致，
 //! 因此这些函数放在共用的 `lltdb` 里。
 
+use std::fmt;
+
 use jiff::civil::Date;
+use llt_i18n::{Key, Locale, text};
 
 /// `Date` -> `YYYYMMDD`。
 pub fn ymd(date: Date) -> i64 {
@@ -84,14 +87,15 @@ pub enum RunState {
 }
 
 impl RunState {
-    /// 中文短标签，界面与 CLI 共用。
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Running => "开行",
-            Self::NotYet => "未开行",
-            Self::Expired => "已过期",
-            Self::Stopped => "规则停开",
-        }
+    /// 按语言给出短标签，界面与 CLI 共用。
+    pub fn label(self, locale: Locale) -> &'static str {
+        let key = match self {
+            Self::Running => Key::LibRunStateRunning,
+            Self::NotYet => Key::LibRunStateNotYet,
+            Self::Expired => Key::LibRunStateExpired,
+            Self::Stopped => Key::LibRunStateStopped,
+        };
+        text(key, locale)
     }
 
     /// 稳定的英文键（CLI 的 JSON 用；中文标签是给人看的，别拿去当字段值）。
@@ -216,28 +220,43 @@ pub fn date_ymd(value: i64) -> String {
 }
 
 /// 开行区间展示：`2026-01-01 ~ 2026-12-31`、单日、或 `2026-01-01 起`。
-pub fn date_window(from: i64, to: i64) -> String {
+pub fn date_window(locale: Locale, from: i64, to: i64) -> String {
     if to >= 2099_0101 {
-        format!("{} 起", date_ymd(from))
+        format!(
+            "{} {}",
+            date_ymd(from),
+            text(Key::LibDateWindowFrom, locale)
+        )
     } else if from == to {
         date_ymd(from)
     } else {
-        format!("{} ~ {}", date_ymd(from), date_ymd(to))
+        format!(
+            "{} {} {}",
+            date_ymd(from),
+            text(Key::LibDateWindowRange, locale),
+            date_ymd(to)
+        )
     }
 }
 
-/// `周一` … `周日`。
-pub fn weekday_cn(date: Date) -> &'static str {
+/// 按语言给出星期短标签（`周一` … `周日`）。
+pub fn weekday(locale: Locale, date: Date) -> &'static str {
     use jiff::civil::Weekday;
-    match date.weekday() {
-        Weekday::Monday => "周一",
-        Weekday::Tuesday => "周二",
-        Weekday::Wednesday => "周三",
-        Weekday::Thursday => "周四",
-        Weekday::Friday => "周五",
-        Weekday::Saturday => "周六",
-        Weekday::Sunday => "周日",
-    }
+    let key = match date.weekday() {
+        Weekday::Monday => Key::LibWeekdayMon,
+        Weekday::Tuesday => Key::LibWeekdayTue,
+        Weekday::Wednesday => Key::LibWeekdayWed,
+        Weekday::Thursday => Key::LibWeekdayThu,
+        Weekday::Friday => Key::LibWeekdayFri,
+        Weekday::Saturday => Key::LibWeekdaySat,
+        Weekday::Sunday => Key::LibWeekdaySun,
+    };
+    text(key, locale)
+}
+
+/// 中文星期短标签（CLI 用的薄封装）。
+pub fn weekday_cn(date: Date) -> &'static str {
+    weekday(Locale::ZhCn, date)
 }
 
 /// 今天（本地时区）。
@@ -245,40 +264,65 @@ pub fn today() -> Date {
     jiff::ZonedDateTime::now().date()
 }
 
+/// 解析日期失败的原因（不带界面语言，由 [`DateParseError::message`] 本地化）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DateParseError {
+    /// 8 位数字段解析失败。
+    Invalid(String),
+    /// 日期不存在，或写法既不是 ISO 也不是 8 位数字。
+    InvalidExample(String),
+}
+
+impl DateParseError {
+    /// 按语言给出错误说明。
+    pub fn message(&self, locale: Locale) -> String {
+        match self {
+            Self::Invalid(input) => {
+                text(Key::LibDateParseInvalid, locale).replace("{input}", input)
+            }
+            Self::InvalidExample(input) => {
+                text(Key::LibDateParseInvalidExample, locale).replace("{input}", input)
+            }
+        }
+    }
+}
+
+impl fmt::Display for DateParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message(Locale::ZhCn))
+    }
+}
+
+impl std::error::Error for DateParseError {}
+
 /// 解析用户输入的日期：`2026-11-08`（ISO）或 `20261108`（数据里的写法）。
-pub fn parse_date(input: &str) -> Result<Date, String> {
+pub fn parse_date(input: &str) -> Result<Date, DateParseError> {
     let text = input.trim();
     if text.len() == 8 && text.bytes().all(|byte| byte.is_ascii_digit()) {
         let year: i16 = text[0..4]
             .parse()
-            .map_err(|_| format!("无效日期：{input}"))?;
+            .map_err(|_| DateParseError::Invalid(input.to_owned()))?;
         let month: i8 = text[4..6]
             .parse()
-            .map_err(|_| format!("无效日期：{input}"))?;
+            .map_err(|_| DateParseError::Invalid(input.to_owned()))?;
         let day: i8 = text[6..8]
             .parse()
-            .map_err(|_| format!("无效日期：{input}"))?;
+            .map_err(|_| DateParseError::Invalid(input.to_owned()))?;
         return Date::new(year, month, day)
-            .map_err(|_| format!("无效日期 {input}（例：2026-11-08 或 20261108）"));
+            .map_err(|_| DateParseError::InvalidExample(input.to_owned()));
     }
     text.parse::<Date>()
-        .map_err(|_| format!("无效日期 {input}（例：2026-11-08 或 20261108）"))
+        .map_err(|_| DateParseError::InvalidExample(input.to_owned()))
 }
 
-/// 把分钟数格式化成 `1小时46分` / `2天3小时05分`。
-pub fn duration_cn(minutes: i64) -> String {
-    let minutes = minutes.max(0);
-    let days = minutes / 1440;
-    let hours = (minutes % 1440) / 60;
-    let mins = minutes % 60;
+/// 把分钟数格式化成 `1小时46分` / `2天3小时05分`（按语言）。
+pub fn duration(minutes: i64, locale: Locale) -> String {
+    llt_i18n::ui::duration(locale, minutes)
+}
 
-    if days > 0 {
-        format!("{days}天{hours}小时{mins:02}分")
-    } else if hours > 0 {
-        format!("{hours}小时{mins:02}分")
-    } else {
-        format!("{mins}分")
-    }
+/// 中文历时（CLI 用的薄封装）。
+pub fn duration_cn(minutes: i64) -> String {
+    duration(minutes, Locale::ZhCn)
 }
 
 #[cfg(test)]
@@ -326,9 +370,23 @@ mod tests {
 
     #[test]
     fn date_window_formats_ranges() {
-        assert_eq!(date_window(20261105, 20261105), "2026-11-05");
-        assert_eq!(date_window(20261105, 20261120), "2026-11-05 ~ 2026-11-20");
-        assert_eq!(date_window(20261105, 20991231), "2026-11-05 起");
+        assert_eq!(date_window(Locale::ZhCn, 20261105, 20261105), "2026-11-05");
+        assert_eq!(
+            date_window(Locale::ZhCn, 20261105, 20261120),
+            "2026-11-05 ~ 2026-11-20"
+        );
+        assert_eq!(
+            date_window(Locale::ZhCn, 20261105, 20991231),
+            "2026-11-05 起"
+        );
+        assert_eq!(
+            date_window(Locale::En, 20261105, 20991231),
+            "2026-11-05 from"
+        );
+        assert_eq!(
+            date_window(Locale::Ja, 20261105, 20261120),
+            "2026-11-05 ～ 2026-11-20"
+        );
     }
 
     #[test]
@@ -340,6 +398,15 @@ mod tests {
         assert!(parse_date("2026-13-01").is_err());
         assert!(parse_date("2026/11/08").is_err());
         assert!(parse_date("").is_err());
+        let err = parse_date("2026-13-01").unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "无效日期 2026-13-01（例：2026-11-08 或 20261108）"
+        );
+        assert_eq!(
+            err.message(Locale::En),
+            "Invalid date 2026-13-01 (e.g. 2026-11-08 or 20261108)"
+        );
     }
 
     #[test]
@@ -410,5 +477,9 @@ mod tests {
         assert_eq!(duration_cn(45), "45分");
         assert_eq!(duration_cn(1440 + 125), "1天2小时05分");
         assert_eq!(duration_cn(-5), "0分");
+        assert_eq!(duration(106, Locale::En), "1h 46m");
+        assert_eq!(duration(106, Locale::Ja), "1時間46分");
+        assert_eq!(RunState::Running.label(Locale::En), "Running");
+        assert_eq!(weekday(Locale::En, Date::new(2026, 10, 28).unwrap()), "Wed");
     }
 }

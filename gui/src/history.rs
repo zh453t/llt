@@ -4,6 +4,7 @@
 //! 车站记解析成功的站名 / 城市名，站站记一对已解析的 `(出发, 到达)`。
 //! 每页最多 [`HISTORY_LIMIT`] 条，重复查询提到最前面，避免列表无限膨胀。
 
+use llt_i18n::Locale;
 use serde::{Deserialize, Serialize};
 
 /// 每个查询页保留的历史条数。
@@ -21,7 +22,9 @@ pub struct OdQuery {
 
 impl OdQuery {
     /// 列表里怎么显示这一条：`北京南 → 上海虹桥`。
-    pub fn label(&self) -> String {
+    ///
+    /// 分隔符 `→` 三语通用；站名本地化接入后在这里按 `locale` 转换。
+    pub fn label(&self, _locale: Locale) -> String {
         format!("{} → {}", self.from, self.to)
     }
 }
@@ -189,8 +192,8 @@ mod tests {
         assert!(history.push_od("北京南", "上海虹桥"));
         assert!(!history.push_od("北京南", "上海虹桥"));
         assert_eq!(history.od.len(), 2);
-        assert_eq!(history.od[0].label(), "北京南 → 上海虹桥");
-        assert_eq!(history.od[1].label(), "上海虹桥 → 北京南");
+        assert_eq!(history.od[0].label(Locale::ZhCn), "北京南 → 上海虹桥");
+        assert_eq!(history.od[1].label(Locale::ZhCn), "上海虹桥 → 北京南");
     }
 
     #[test]

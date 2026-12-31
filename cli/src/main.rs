@@ -1,4 +1,4 @@
-//! 路路通（com.lltskb.lltskb）离线时刻表工具。
+//! LLT（com.lltskb.lltskb）离线时刻表工具。
 //!
 //! - `llt check`：比对本地库与线上版本（`android.ver`）；
 //! - `llt build`：下载 / 解包 / 解码 `an.db`，生成 sqlite 或 csv；

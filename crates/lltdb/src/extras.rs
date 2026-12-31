@@ -26,6 +26,7 @@
 
 use std::collections::HashMap;
 
+use llt_i18n::{Key, Locale, text as i18n_text};
 use rusqlite::OptionalExtension;
 
 use crate::{Db, int, text};
@@ -210,22 +211,24 @@ impl Db {
         let mut km = 0i64;
         while cursor < blob.len() {
             let delta = unzigzag(
-                read_varint(&blob, &mut cursor).ok_or_else(|| corrupt("经由 km 增量被截断"))?,
+                read_varint(&blob, &mut cursor)
+                    .ok_or_else(|| corrupt(Key::LibCorruptViaKmTruncated, Locale::ZhCn))?,
             );
             km = km
                 .checked_add(delta)
-                .ok_or_else(|| corrupt("经由 km 溢出"))?;
-            let code =
-                read_varint(&blob, &mut cursor).ok_or_else(|| corrupt("经由站点码被截断"))?;
+                .ok_or_else(|| corrupt(Key::LibCorruptViaKmOverflow, Locale::ZhCn))?;
+            let code = read_varint(&blob, &mut cursor)
+                .ok_or_else(|| corrupt(Key::LibCorruptViaStationCodeTruncated, Locale::ZhCn))?;
             let is_station = code & 1 == 0;
             let raw = code >> 1;
             let (station, station_index) = if is_station {
-                let index = i64::try_from(raw).map_err(|_| corrupt("经由车站下标越界"))?;
+                let index = i64::try_from(raw)
+                    .map_err(|_| corrupt(Key::LibCorruptViaStationIndexOverflow, Locale::ZhCn))?;
                 let name = names
                     .stations
                     .get(&index)
                     .cloned()
-                    .ok_or_else(|| corrupt("经由车站不在 stations 表里"))?;
+                    .ok_or_else(|| corrupt(Key::LibCorruptViaStationMissing, Locale::ZhCn))?;
                 (name, Some(index))
             } else {
                 let name = usize::try_from(raw)
@@ -233,17 +236,17 @@ impl Db {
                     .and_then(|id| id.checked_sub(1))
                     .and_then(|id| names.nodes.get(id))
                     .cloned()
-                    .ok_or_else(|| corrupt("经由点不在 route_nodes 表里"))?;
+                    .ok_or_else(|| corrupt(Key::LibCorruptViaNodeMissing, Locale::ZhCn))?;
                 (name, None)
             };
-            let line_raw =
-                read_varint(&blob, &mut cursor).ok_or_else(|| corrupt("经由线路码被截断"))?;
+            let line_raw = read_varint(&blob, &mut cursor)
+                .ok_or_else(|| corrupt(Key::LibCorruptViaLineCodeTruncated, Locale::ZhCn))?;
             let line = usize::try_from(line_raw)
                 .ok()
                 .and_then(|id| id.checked_sub(1))
                 .and_then(|id| names.lines.get(id))
                 .cloned()
-                .ok_or_else(|| corrupt("线路不在 route_lines 表里"))?;
+                .ok_or_else(|| corrupt(Key::LibCorruptViaLineMissing, Locale::ZhCn))?;
             points.push(ViaPoint {
                 seq: points.len() as i64 + 1,
                 station,
@@ -577,11 +580,14 @@ fn unzigzag(value: u64) -> i64 {
 }
 
 /// 经由 BLOB 损坏时的错误（不静默丢点）。
-fn corrupt(message: &str) -> rusqlite::Error {
+///
+/// `via_points` 返回 `rusqlite::Result`，没有界面语言参数，因此这里把 `Lib*` 模板
+/// 按规范中文写入底层诊断；界面若要按语言展示，可用相同的 `Key` 调 [`llt_i18n::text`]。
+fn corrupt(key: Key, locale: Locale) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(
         0,
         rusqlite::types::Type::Blob,
-        Box::new(std::io::Error::other(message.to_owned())),
+        Box::new(std::io::Error::other(i18n_text(key, locale).to_owned())),
     )
 }
 

@@ -2121,6 +2121,7 @@ dependencies = [
  "anyhow",
  "clap",
  "jiff",
+ "llt-i18n",
  "lltdata",
  "lltdb",
  "lltnet",
@@ -2160,6 +2161,7 @@ dependencies = [
  "anyhow",
  "csv",
  "jiff",
+ "llt-i18n",
  "lltdb",
  "rusqlite",
  "serde_json",
@@ -2173,6 +2175,7 @@ name = "lltdb"
 version = "0.5.1"
 dependencies = [
  "jiff",
+ "llt-i18n",
  "rusqlite",
 ]
 
@@ -2181,6 +2184,7 @@ name = "lltnet"
 version = "0.5.1"
 dependencies = [
  "jiff",
+ "llt-i18n",
  "serde_json",
  "ureq",
 ]

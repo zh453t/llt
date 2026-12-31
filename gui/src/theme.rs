@@ -6,6 +6,7 @@
 use eframe::egui::{
     self, Color32, CornerRadius, FontFamily, FontId, Margin, Stroke, TextStyle, Theme, Vec2,
 };
+use llt_i18n::Locale;
 
 // ---------------------------------------------------------------- 字号层级
 
@@ -428,10 +429,80 @@ pub const QUERY_INPUT_MAX_WIDTH: f32 = 460.0;
 /// 取 32：`FONT_META` 两个汉字约 26 点，留一点余量；标签和右侧控件/复选框之间只隔
 /// 一个 `GAP_S`，不再为了对齐长标签留出一大段空白。
 pub const RAIL_LABEL_WIDTH: f32 = 32.0;
+/// 英文 / 日文界面下左栏短标签列宽度：拉丁标签比两个汉字宽（如 `Tickets` / `一致条件`），
+/// 沿用 32 点会被截成省略号；中文界面仍用 [`RAIL_LABEL_WIDTH`]。
+pub const RAIL_LABEL_WIDTH_INTL: f32 = 72.0;
 
 /// 桌面路线参数（以及同区的排序行）的标签列宽度：「出发晚于」「换乘等待」四个汉字
 /// 约 52 点，取 56 留一点余量。与 [`RAIL_LABEL_WIDTH`] 分开，短标签不用跟着拉宽。
 pub const ROUTE_LABEL_WIDTH: f32 = 56.0;
+/// 英文 / 日文界面下路线参数与定制中转表单的标签列宽度：`Connecting depart` 等长标签
+/// 需要约一百点，沿用 56 点会被截断。
+pub const ROUTE_LABEL_WIDTH_INTL: f32 = 96.0;
+
+/// 定制中转表单在英文 / 日文下的标签列宽：`Connecting depart` 等长标签需要更宽。
+pub const CUSTOM_FORM_LABEL_WIDTH: f32 = 56.0;
+/// 英文 / 日文界面下定制中转表单的标签列宽度。
+pub const CUSTOM_FORM_LABEL_WIDTH_INTL: f32 = 112.0;
+
+/// 当前界面语言下左栏短标签列宽。
+pub fn rail_label_width(locale: Locale) -> f32 {
+    if locale == Locale::ZhCn {
+        RAIL_LABEL_WIDTH
+    } else {
+        RAIL_LABEL_WIDTH_INTL
+    }
+}
+
+/// 当前界面语言下路线参数标签列宽。
+pub fn route_label_width(locale: Locale) -> f32 {
+    if locale == Locale::ZhCn {
+        ROUTE_LABEL_WIDTH
+    } else {
+        ROUTE_LABEL_WIDTH_INTL
+    }
+}
+
+/// 当前界面语言下定制中转表单的标签列宽。
+pub fn custom_form_label_width(locale: Locale) -> f32 {
+    if locale == Locale::ZhCn {
+        CUSTOM_FORM_LABEL_WIDTH
+    } else {
+        CUSTOM_FORM_LABEL_WIDTH_INTL
+    }
+}
+
+/// 当前界面语言下设置页信息行标签列宽。
+pub fn setting_meta_label_width(locale: Locale) -> f32 {
+    if locale == Locale::ZhCn {
+        SETTING_META_LABEL_WIDTH
+    } else {
+        SETTING_META_LABEL_WIDTH_INTL
+    }
+}
+
+/// 当前界面语言下数据页信息行标签列宽。
+pub fn info_label_width(locale: Locale) -> f32 {
+    if locale == Locale::ZhCn {
+        INFO_LABEL_WIDTH
+    } else {
+        INFO_LABEL_WIDTH_INTL
+    }
+}
+
+/// 详情「标签 + 值」行的标签列宽（中文两个汉字）。
+pub const DETAIL_LABEL_WIDTH: f32 = 38.0;
+/// 英文 / 日文界面下详情「标签 + 值」行的标签列宽（`Train type` 等长标签）。
+pub const DETAIL_LABEL_WIDTH_INTL: f32 = 84.0;
+
+/// 当前界面语言下详情信息行的标签列宽。
+pub fn detail_label_width(locale: Locale) -> f32 {
+    if locale == Locale::ZhCn {
+        DETAIL_LABEL_WIDTH
+    } else {
+        DETAIL_LABEL_WIDTH_INTL
+    }
+}
 
 /// 定制中转横向表单里小时 / 分钟 `DragValue` 的宽度。
 ///
@@ -496,6 +567,8 @@ pub const SETTING_COMPACT_LABEL_WIDTH: f32 = 56.0;
 
 /// 设置页信息行（应用版本 / 当前渲染 / 配置文件）的灰色小字标签列宽。
 pub const SETTING_META_LABEL_WIDTH: f32 = 64.0;
+/// 英文 / 日文界面下设置页信息行的标签列宽：`App version` / `Config file` 比中文标签宽。
+pub const SETTING_META_LABEL_WIDTH_INTL: f32 = 104.0;
 
 /// 宽屏设置页左侧栏目导航的宽度。
 pub const SETTINGS_NAV_WIDTH: f32 = 160.0;
@@ -507,6 +580,8 @@ pub const SETTINGS_CONTENT_MAX_WIDTH: f32 = 720.0;
 ///
 /// 按最长的「构建于」三个汉字（辅助字 14 点）量：宽了浪费，窄了标签会换行。
 pub const INFO_LABEL_WIDTH: f32 = 56.0;
+/// 英文 / 日文界面下数据页「标签 + 值」行的标签宽度。
+pub const INFO_LABEL_WIDTH_INTL: f32 = 80.0;
 
 /// 面板内边距（左/右, 上/下）。触摸时上下收一点，把高度让给内容。
 pub const PANEL_MARGIN_X: i8 = 12;

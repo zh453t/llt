@@ -1,4 +1,4 @@
-//! 路路通离线时刻表 SQLite 的只读查询层，供 `llt-gui` 与 `llt`（CLI 的查询子命令）共用。
+//! LLT 离线时刻表 SQLite 的只读查询层，供 `llt-gui` 与 `llt`（CLI 的查询子命令）共用。
 //!
 //! 数据库由 `cli/` 的 `llt build` 生成，表结构见 `crates/lltdata/src/export.rs` 的 DDL；
 //! `meta` 表记录数据版本与 schema 版本：
@@ -34,6 +34,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use jiff::civil::Date;
+use llt_i18n::{Key, Locale, text as i18n_text};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params, params_from_iter};
 
 /// 车次行的列（完整 schema）。
@@ -320,12 +321,18 @@ pub struct Db {
 }
 
 impl Db {
-    /// 以只读方式打开数据库，并做最基本的表结构校验。
+    /// 以只读方式打开数据库，并做最基本的表结构校验（中文错误，兼容 CLI 与旧测试）。
     pub fn open(path: &Path) -> Result<Self, String> {
+        Self::open_with_locale(path, Locale::ZhCn)
+    }
+
+    /// 与 [`Db::open`] 相同，但按 `locale` 给出用户可见的错误文案。
+    pub fn open_with_locale(path: &Path, locale: Locale) -> Result<Self, String> {
+        let db_path = path.display().to_string();
         let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(|e| format!("无法打开数据库 {}：{e}", path.display()))?;
+            .map_err(|e| detail(Key::LibDbOpenFailed, locale, &db_path, &e.to_string()))?;
         conn.busy_timeout(Duration::from_secs(2))
-            .map_err(|e| format!("设置 busy_timeout 失败：{e}"))?;
+            .map_err(|e| detail(Key::LibDbBusyTimeout, locale, "", &e.to_string()))?;
 
         let tables: i64 = conn
             .query_row(
@@ -334,17 +341,14 @@ impl Db {
                 [],
                 |row| row.get(0),
             )
-            .map_err(|e| format!("读取表结构失败：{e}"))?;
+            .map_err(|e| detail(Key::LibDbSchemaRead, locale, "", &e.to_string()))?;
         if tables < 3 {
-            return Err(format!(
-                "{} 缺少 stations / trains / stops 表，可能不是路路通时刻表数据库。",
-                path.display()
-            ));
+            return Err(detail(Key::LibDbMissingTables, locale, &db_path, ""));
         }
 
         // 提前准备常用语句，顺便确认关键索引/字段可用。
         conn.prepare_cached("SELECT count(*) FROM stops")
-            .map_err(|e| format!("数据库不兼容：{e}"))?;
+            .map_err(|e| detail(Key::LibDbIncompatible, locale, "", &e.to_string()))?;
         let has_public_fares = conn
             .query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'public_fares'",
@@ -785,6 +789,13 @@ impl Db {
 
         Ok(TrainDetail { summary, stops })
     }
+}
+
+/// 把 `LibDb*` 模板里的 `{path}` / `{error}` 换成实际值。
+fn detail(key: Key, locale: Locale, path: &str, error: &str) -> String {
+    i18n_text(key, locale)
+        .replace("{path}", path)
+        .replace("{error}", error)
 }
 
 fn map_train(row: &Row<'_>) -> rusqlite::Result<TrainSummary> {

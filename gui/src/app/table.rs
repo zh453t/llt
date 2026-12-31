@@ -143,7 +143,9 @@ pub(super) fn header_ui(
                     .color(ui.visuals().hyperlink_color);
                 if ui
                     .add(egui::Link::new(text))
-                    .on_hover_text(format!("回到上一个车次 {code}"))
+                    .on_hover_text(
+                        i18n::tr(ui.ctx(), TrKey::AppBackToPreviousTrain).replace("{code}", code),
+                    )
                     .clicked()
                 {
                     state.back = Some(DetailLink::PreviousTrain(index));

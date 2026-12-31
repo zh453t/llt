@@ -5,8 +5,10 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+use llt_i18n::Locale;
 use rusqlite::{Connection, OpenFlags};
 
+use crate::check::LocalProblem;
 use crate::export::{META_JSON, REQUIRED_CSVS};
 
 /// 当前版本写入的全部表；缺任何一张都说明库是旧工具建的或没写完。
@@ -90,9 +92,10 @@ impl LocalState {
             .filter(|name| !dir.join(name).is_file())
             .collect();
         if !missing.is_empty() {
-            state
-                .problems
-                .push(format!("缺少 CSV 文件：{}", missing.join(", ")));
+            state.problems.push(
+                LocalProblem::MissingCsv(missing.iter().map(|name| (*name).to_owned()).collect())
+                    .message(Locale::ZhCn),
+            );
         }
         Some(state)
     }
@@ -104,7 +107,9 @@ impl LocalState {
             ..Default::default()
         };
         let Ok(conn) = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY) else {
-            state.problems.push("无法打开数据库".to_owned());
+            state
+                .problems
+                .push(LocalProblem::Unreadable.message(Locale::ZhCn));
             return state;
         };
 
@@ -124,7 +129,7 @@ impl LocalState {
         if state.schema_version.is_none() {
             state
                 .problems
-                .push("没有 meta 表（不是 llt build 生成的库）".to_owned());
+                .push(LocalProblem::NoMeta.message(Locale::ZhCn));
         }
 
         // 一次读出全部表名，比逐张表查 sqlite_master 少 17 次准备 / 执行。
@@ -141,9 +146,12 @@ impl LocalState {
             .filter(|table| !existing.contains(*table))
             .collect();
         if !missing.is_empty() {
-            state
-                .problems
-                .push(format!("缺少数据表：{}", missing.join(", ")));
+            state.problems.push(
+                LocalProblem::MissingTables(
+                    missing.iter().map(|name| (*name).to_owned()).collect(),
+                )
+                .message(Locale::ZhCn),
+            );
         }
 
         // 行数一致性：上一次构建若被占用/中断，会留下数目对不上的库。
@@ -162,9 +170,14 @@ impl LocalState {
                 })
                 .unwrap_or(-1);
             if expected != actual {
-                state.problems.push(format!(
-                    "{table} 行数不符（meta 记 {expected}，实际 {actual}）"
-                ));
+                state.problems.push(
+                    LocalProblem::RowCountMismatch {
+                        table: (*table).to_owned(),
+                        expected,
+                        actual,
+                    }
+                    .message(Locale::ZhCn),
+                );
             }
         }
 

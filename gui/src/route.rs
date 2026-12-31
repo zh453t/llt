@@ -51,6 +51,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use eframe::egui::epaint::MarginF32;
 use eframe::egui::{self, Align, Layout, RichText, Ui, UiBuilder};
 use jiff::civil::Date;
+use llt_i18n::{Key as TrKey, Locale, text as ui_text};
 use lltdb::date::RunState;
 use lltdb::fare::{Fare, FareQuery, yuan};
 use lltdb::filter::TrainClass;
@@ -58,12 +59,13 @@ use lltdb::transfer::{ClockWindow, DEFAULT_MIN_WAIT, LegFilter, TransferLeg, Tra
 use lltdb::{Db, OdResult, Stop};
 
 use crate::app::{
-    SeatDetail, SortKey, SortState, bold, candidates_popup, empty_state, fmt_duration,
-    form_row_with_width, leg_ticket_summary, link_cell, local_seat_details, meta, now_minute,
-    od_display_code, online_lowest_price, online_seat_details, query_field, sort_chips,
-    sort_chips_labeled, suggestion_keys, table_keys, ticket_badge,
+    SeatDetail, SortKey, SortState, bold, candidates_popup, empty_state, form_row_with_width,
+    leg_ticket_summary, link_cell, local_seat_details, meta, now_minute, od_display_code,
+    online_lowest_price, online_seat_details, query_field, sort_chips, sort_chips_labeled,
+    suggestion_keys, table_keys, ticket_badge,
 };
 use crate::fares;
+use crate::i18n;
 use crate::online::{Key as OnlineKey, OnlineQueries};
 use crate::theme;
 
@@ -283,7 +285,7 @@ impl Route {
     fn fare_total_of(&self, online: Option<OnlineView<'_>>) -> Option<i64> {
         let mut total = 0;
         for leg in &self.legs {
-            let price = leg_online(online, leg).price;
+            let price = leg_online(online, leg, Locale::ZhCn).price;
             total += price.or(leg.fare)?;
         }
         Some(total)
@@ -296,7 +298,7 @@ impl Route {
     fn priced_all_online(&self, online: OnlineView<'_>) -> bool {
         self.legs
             .iter()
-            .all(|leg| leg_online(Some(online), leg).price.is_some())
+            .all(|leg| leg_online(Some(online), leg, Locale::ZhCn).price.is_some())
     }
 
     /// 合计里用的是盘上的旧价时，返回最早的那个查到时间（unix 秒）。
@@ -305,7 +307,7 @@ impl Route {
     fn stale_at(&self, online: OnlineView<'_>) -> Option<i64> {
         self.legs
             .iter()
-            .filter_map(|leg| leg_online(Some(online), leg).stale_at)
+            .filter_map(|leg| leg_online(Some(online), leg, Locale::ZhCn).stale_at)
             .min()
     }
 
@@ -436,12 +438,12 @@ impl CustomState {
     }
 
     /// 触摸端入口上的一行条件摘要；没有定制条件时返回空串。
-    pub(crate) fn active_summary(&self) -> String {
+    pub(crate) fn active_summary(&self, locale: Locale) -> String {
         let mut parts = Vec::new();
         let station = crate::app::normalize_station(&self.station);
         if !station.is_empty() {
             parts.push(if self.resolved_multi && !self.same_city {
-                format!("{station} 同站")
+                ui_text(TrKey::RouteSameStation, locale).replace("{station}", &station)
             } else {
                 station
             });
@@ -450,7 +452,7 @@ impl CustomState {
             parts.push(
                 self.classes
                     .iter()
-                    .map(|class| class.label())
+                    .map(|class| class.label(locale))
                     .collect::<Vec<_>>()
                     .join("/"),
             );
@@ -469,10 +471,13 @@ impl CustomState {
             ));
         }
         if self.min_wait_min != DEFAULT_MIN_WAIT {
-            parts.push(format!("≥{}分", self.min_wait_min));
+            parts.push(
+                ui_text(TrKey::RouteMinWaitMin, locale)
+                    .replace("{minutes}", &self.min_wait_min.to_string()),
+            );
         }
         if !self.same_city {
-            parts.push("不同城".to_owned());
+            parts.push(ui_text(TrKey::RouteNoSameCity, locale).to_owned());
         }
         parts.join(" · ")
     }
@@ -1010,10 +1015,10 @@ fn route_sort_key(route: &Route, key: SortKey, online: Option<OnlineView<'_>>) -
 /// 还没查全（合计标 `(估)`）的卡固定排后面；和站站表「一板查询覆盖全部行」的
 /// 真价排序不是一回事，chip 上带说明（[`FARE_SORT_TIP`]）。
 const ROUTE_SORT_OPTIONS: &[(SortKey, &str)] = &[
-    (SortKey::Depart, "出发"),
-    (SortKey::Arrive, "到达"),
-    (SortKey::Duration, "历时"),
-    (SortKey::Fare, "票价"),
+    (SortKey::Depart, "depart"),
+    (SortKey::Arrive, "arrive"),
+    (SortKey::Duration, "duration"),
+    (SortKey::Fare, "fare"),
 ];
 
 /// 一条路线在给定排序下的完整键（升 / 降序只翻数值列，缺值恒在最后）。
@@ -1091,8 +1096,8 @@ pub(crate) fn cards_ui(
         if forest.is_empty() {
             empty_state(
                 ui,
-                "路线",
-                "这个时间之后没有当天开行的车了，把「出发晚于」调早一点看看。",
+                i18n::tr(ui.ctx(), TrKey::RouteEmptyTitle),
+                i18n::tr(ui.ctx(), TrKey::RouteEmptyTip),
             );
             return action;
         }
@@ -1120,8 +1125,8 @@ fn cards_legacy_ui(
         state.cursor.card = None;
         empty_state(
             ui,
-            "路线",
-            "这个时间之后没有当天开行的车了，把「出发晚于」调早一点看看。",
+            i18n::tr(ui.ctx(), TrKey::RouteEmptyTitle),
+            i18n::tr(ui.ctx(), TrKey::RouteEmptyTip),
         );
         return;
     }
@@ -1175,8 +1180,15 @@ fn cards_legacy_ui(
             .filter(|route| route.priced_all_online(view))
             .count();
         if filled < target {
-            ui.label(meta(format!("票价补全 {filled}/{target}")).weak())
-                .on_hover_text(FARE_FILL_TIP);
+            ui.label(
+                meta(
+                    i18n::tr(ui.ctx(), TrKey::RouteFareFilling)
+                        .replace("{filled}", &filled.to_string())
+                        .replace("{target}", &target.to_string()),
+                )
+                .weak(),
+            )
+            .on_hover_text(i18n::tr(ui.ctx(), TrKey::RouteFareSortPendingTip));
             ui.add_space(theme::GAP_XS);
         }
     }
@@ -1255,8 +1267,15 @@ fn fare_fill_groups_ui(
         })
         .count();
     if filled < target {
-        ui.label(meta(format!("票价补全 {filled}/{target}")).weak())
-            .on_hover_text(FARE_FILL_TIP);
+        ui.label(
+            meta(
+                i18n::tr(ui.ctx(), TrKey::RouteFareFilling)
+                    .replace("{filled}", &filled.to_string())
+                    .replace("{target}", &target.to_string()),
+            )
+            .weak(),
+        )
+        .on_hover_text(i18n::tr(ui.ctx(), TrKey::RouteFareSortPendingTip));
         ui.add_space(theme::GAP_XS);
     }
 }
@@ -1403,7 +1422,10 @@ fn primary_row_ui(ui: &mut Ui, primary: &Primary<'_>, selected: bool) -> Option<
                     first.arrive.as_str(),
                     first.arrive_min,
                     format!("{} → {}", first.from_station, first.to_station),
-                    format!("首程 {}", fmt_duration(first.duration_min)),
+                    i18n::tr(ui.ctx(), TrKey::RouteFirstLeg).replace(
+                        "{duration}",
+                        &llt_i18n::ui::duration(i18n::locale(ui.ctx()), first.duration_min),
+                    ),
                 )
             } else {
                 (
@@ -1411,14 +1433,18 @@ fn primary_row_ui(ui: &mut Ui, primary: &Primary<'_>, selected: bool) -> Option<
                     last.arrive.as_str(),
                     route.arrive_min(),
                     format!("{} → {}", first.from_station, last.to_station),
-                    format!("全程 {}", fmt_duration(route.total_min())),
+                    i18n::tr(ui.ctx(), TrKey::RouteTotalDuration).replace(
+                        "{duration}",
+                        &llt_i18n::ui::duration(i18n::locale(ui.ctx()), route.total_min()),
+                    ),
                 )
             };
             let line_height = theme::route_tree_line_height();
             let tag = if transfer {
-                format!("{} 个接续", primary.routes.len())
+                i18n::tr(ui.ctx(), TrKey::RouteConnectionCount)
+                    .replace("{count}", &primary.routes.len().to_string())
             } else {
-                "直达".to_owned()
+                i18n::tr(ui.ctx(), TrKey::RouteDirect).to_owned()
             };
             let times = format!("{depart} → {}", timed_text(arrive, arrive_min, base));
             egui::Sides::new()
@@ -1460,12 +1486,15 @@ fn primary_row_ui(ui: &mut Ui, primary: &Primary<'_>, selected: bool) -> Option<
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     let response = if primary.is_transfer() {
-        response.on_hover_text(format!(
-            "查看 {} 到 {} 后的接续车次",
-            first.train, first.to_station
-        ))
+        response.on_hover_text(
+            i18n::tr(ui.ctx(), TrKey::RouteViewConnectionsTip)
+                .replace("{train}", &first.train)
+                .replace("{station}", &first.to_station),
+        )
     } else {
-        response.on_hover_text(format!("查看 {} 直达行程", first.train))
+        response.on_hover_text(
+            i18n::tr(ui.ctx(), TrKey::RouteViewDirectTip).replace("{train}", &first.train),
+        )
     };
     Some(response)
 }
@@ -1500,7 +1529,10 @@ fn branch_detail_ui(
     leg_ui(ui, first, first_card, state, db, online, action);
     station_ui(ui, &first.to_station, &first.arrive, first.arrive_min, base);
     ui.add_space(theme::GAP_S);
-    ui.label(bold(format!("可接续 {} 趟", primary.routes.len())));
+    ui.label(bold(
+        i18n::tr(ui.ctx(), TrKey::RouteOnwardAvailable)
+            .replace("{count}", &primary.routes.len().to_string()),
+    ));
     ui.add_space(theme::GAP_XS);
     let mut rects = Vec::with_capacity(primary.routes.len());
     ui.vertical(|ui| {
@@ -1544,9 +1576,15 @@ fn branch_child_ui(
             ui.spacing_mut().item_spacing.y = theme::GAP_XS;
             ui.horizontal_wrapped(|ui| {
                 let wait_text = if cross_station {
-                    format!("异站换乘 {}", fmt_duration(wait))
+                    i18n::tr(ui.ctx(), TrKey::RouteCrossStationWait).replace(
+                        "{duration}",
+                        &llt_i18n::ui::duration(i18n::locale(ui.ctx()), wait),
+                    )
                 } else {
-                    format!("换乘 {}", fmt_duration(wait))
+                    i18n::tr(ui.ctx(), TrKey::RouteTransferWaitDuration).replace(
+                        "{duration}",
+                        &llt_i18n::ui::duration(i18n::locale(ui.ctx()), wait),
+                    )
                 };
                 if cross_station {
                     ui.label(
@@ -1557,8 +1595,14 @@ fn branch_child_ui(
                 } else {
                     ui.label(meta(wait_text).weak());
                 }
-                ui.label(meta(format!("全程 {}", fmt_duration(route.total_min()))).weak());
-                ui.label(meta("合计").weak());
+                ui.label(
+                    meta(i18n::tr(ui.ctx(), TrKey::RouteTotalDuration).replace(
+                        "{duration}",
+                        &llt_i18n::ui::duration(i18n::locale(ui.ctx()), route.total_min()),
+                    ))
+                    .weak(),
+                );
+                ui.label(meta(i18n::tr(ui.ctx(), TrKey::RouteTotal)).weak());
                 fare_total_ui(ui, route, online);
             });
         });
@@ -1566,7 +1610,15 @@ fn branch_child_ui(
             if index > 1
                 && let Some(wait) = leg.wait_min
             {
-                ui.label(meta(format!("换乘 {}", fmt_duration(wait))).weak());
+                ui.label(
+                    meta(
+                        i18n::tr(ui.ctx(), TrKey::RouteTransferWaitDuration).replace(
+                            "{duration}",
+                            &llt_i18n::ui::duration(i18n::locale(ui.ctx()), wait),
+                        ),
+                    )
+                    .weak(),
+                );
             }
             station_ui(ui, &leg.from_station, &leg.depart, leg.depart_min, base);
             leg_ui(ui, leg, route.card_key(), state, db, online, action);
@@ -1613,9 +1665,9 @@ fn time_ui(ui: &mut Ui, after: &mut i64) {
                 .speed(0.25)
                 .custom_formatter(|value, _| format!("{:02}", value as i64)),
         )
-        .on_hover_text("出发钟点的小时：拖着改，或点开直接敲")
+        .on_hover_text(i18n::tr(ui.ctx(), TrKey::RouteHourTip))
         .changed();
-    ui.label(meta("时").weak());
+    ui.label(meta(i18n::tr(ui.ctx(), TrKey::RouteHourUnit)).weak());
     changed |= ui
         .add(
             egui::DragValue::new(&mut minute)
@@ -1623,9 +1675,9 @@ fn time_ui(ui: &mut Ui, after: &mut i64) {
                 .speed(0.5)
                 .custom_formatter(|value, _| format!("{:02}", value as i64)),
         )
-        .on_hover_text("出发钟点的分钟：拖着改，或点开直接敲")
+        .on_hover_text(i18n::tr(ui.ctx(), TrKey::RouteMinuteTip))
         .changed();
-    ui.label(meta("分").weak());
+    ui.label(meta(i18n::tr(ui.ctx(), TrKey::RouteMinuteUnit)).weak());
     if changed {
         *after = (hour * 60 + minute).clamp(0, 24 * 60 - 1);
     }
@@ -1672,16 +1724,27 @@ pub(crate) fn controls_ui(ui: &mut Ui, state: &mut RouteState, sort_here: bool, 
     } else if indented {
         window_ui(ui, state, true);
         wait_ui(ui, state, true);
-        form_row_with_width(ui, "定制", theme::ROUTE_LABEL_WIDTH, |ui| {
-            custom_entry_buttons(ui, state);
-        });
+        form_row_with_width(
+            ui,
+            i18n::tr(ui.ctx(), TrKey::RouteCustomLabel),
+            theme::route_label_width(i18n::locale(ui.ctx())),
+            |ui| {
+                custom_entry_buttons(ui, state);
+            },
+        );
     } else if fold {
         window_ui(ui, state, false);
         ui.horizontal_wrapped(|ui| {
-            ui.label(meta("换乘等待").weak());
+            ui.label(meta(i18n::tr(ui.ctx(), TrKey::RouteTransferWaitLabel)).weak());
             wait_fields_ui(ui, state);
             ui.add_space(theme::GAP_S);
-            if ui.add(egui::Button::new(meta("收起"))).clicked() {
+            if ui
+                .add(egui::Button::new(meta(i18n::tr(
+                    ui.ctx(),
+                    TrKey::RouteCollapse,
+                ))))
+                .clicked()
+            {
                 state.params_open = false;
             }
             ui.add_space(theme::GAP_XS);
@@ -1690,7 +1753,7 @@ pub(crate) fn controls_ui(ui: &mut Ui, state: &mut RouteState, sort_here: bool, 
     } else {
         window_ui(ui, state, false);
         ui.horizontal_wrapped(|ui| {
-            ui.label(meta("换乘等待").weak());
+            ui.label(meta(i18n::tr(ui.ctx(), TrKey::RouteTransferWaitLabel)).weak());
             wait_fields_ui(ui, state);
             ui.add_space(theme::GAP_XS);
             custom_entry_buttons(ui, state);
@@ -1710,14 +1773,15 @@ pub(crate) fn controls_ui(ui: &mut Ui, state: &mut RouteState, sort_here: bool, 
 /// 尺寸跟站站页两侧筛选的摘要同一档（比控件矮一档，手指仍点得中）。不给箭头：
 /// Android 的 NotoSansCJK 缺 `▾/▴`，会渲染成豆腐块。
 fn summary_ui(ui: &mut Ui, state: &mut RouteState) {
+    let locale = i18n::locale(ui.ctx());
     ui.scope(|ui| {
         ui.spacing_mut().interact_size.y = theme::chip_height();
         ui.spacing_mut().button_padding = theme::chip_padding();
         ui.spacing_mut().item_spacing.x = theme::GAP_XS;
         ui.horizontal_wrapped(|ui| {
             for text in [
-                window_summary(state.after),
-                wait_summary(state.max_wait_hours),
+                window_summary(state.after, locale),
+                wait_summary(state.max_wait_hours, locale),
             ] {
                 if ui.add(egui::Button::new(meta(text))).clicked() {
                     state.params_open = true;
@@ -1736,24 +1800,25 @@ fn summary_ui(ui: &mut Ui, state: &mut RouteState) {
 pub(crate) fn custom_entry_buttons(ui: &mut Ui, state: &mut RouteState) {
     let touch = theme::pointer() == theme::Pointer::Touch;
     let open = state.custom.open;
+    let locale = i18n::locale(ui.ctx());
     let label = if !touch && open {
-        "返回路线".to_owned()
+        ui_text(TrKey::RouteReturnToRoutes, locale).to_owned()
     } else if touch && open {
-        let summary = state.custom.active_summary();
+        let summary = state.custom.active_summary(locale);
         if summary.is_empty() {
-            "定制条件".to_owned()
+            ui_text(TrKey::RouteCustomConditions, locale).to_owned()
         } else {
-            format!("定制 · {summary}")
+            ui_text(TrKey::RouteCustomWithSummary, locale).replace("{summary}", &summary)
         }
     } else {
-        "定制中转".to_owned()
+        ui_text(TrKey::RouteCustomTransfer, locale).to_owned()
     };
     let tip = if !touch && open {
-        "退出定制模式，回到自动中转路线"
+        ui_text(TrKey::RouteCustomExitTip, locale)
     } else if touch {
-        "在弹窗里设置换乘站、接续等级、发车时段与最低时限"
+        ui_text(TrKey::RouteCustomSheetTip, locale)
     } else {
-        "指定换乘站、接续车次等级与发车时段"
+        ui_text(TrKey::RouteCustomHint, locale)
     };
     if ui
         .add(
@@ -1774,7 +1839,15 @@ pub(crate) fn custom_entry_buttons(ui: &mut Ui, state: &mut RouteState) {
             }
         }
     }
-    if touch && open && ui.add(egui::Button::new(meta("返回路线"))).clicked() {
+    if touch
+        && open
+        && ui
+            .add(egui::Button::new(meta(ui_text(
+                TrKey::RouteReturnToRoutes,
+                locale,
+            ))))
+            .clicked()
+    {
         state.custom.open = false;
         state.custom.sheet_open = false;
     }
@@ -1783,12 +1856,15 @@ pub(crate) fn custom_entry_buttons(ui: &mut Ui, state: &mut RouteState) {
 /// 「出发晚于」那一行：时 / 分两格 + 查今天时的「现在」。
 fn window_ui(ui: &mut Ui, state: &mut RouteState, indented: bool) {
     if indented {
-        form_row_with_width(ui, "出发晚于", theme::ROUTE_LABEL_WIDTH, |ui| {
-            window_fields_ui(ui, state)
-        });
+        form_row_with_width(
+            ui,
+            i18n::tr(ui.ctx(), TrKey::RouteDepartAfterLabel),
+            theme::route_label_width(i18n::locale(ui.ctx())),
+            |ui| window_fields_ui(ui, state),
+        );
     } else {
         ui.horizontal_wrapped(|ui| {
-            ui.label(meta("出发晚于").weak());
+            ui.label(meta(i18n::tr(ui.ctx(), TrKey::RouteDepartAfterLabel)).weak());
             window_fields_ui(ui, state);
         });
     }
@@ -1799,8 +1875,8 @@ fn window_fields_ui(ui: &mut Ui, state: &mut RouteState) {
     if state.today {
         // 和日期行的「今天」同一手感：一键回到现在。
         if ui
-            .add(egui::Button::new(meta("现在")))
-            .on_hover_text("把「出发晚于」调回当前时刻")
+            .add(egui::Button::new(meta(i18n::tr(ui.ctx(), TrKey::RouteNow))))
+            .on_hover_text(i18n::tr(ui.ctx(), TrKey::RouteNowTip))
             .clicked()
         {
             state.after = next_minute(now_minute());
@@ -1811,27 +1887,32 @@ fn window_fields_ui(ui: &mut Ui, state: &mut RouteState) {
 /// 「换乘等待」那一行（上限值带「小时」后缀）。
 fn wait_ui(ui: &mut Ui, state: &mut RouteState, indented: bool) {
     if indented {
-        form_row_with_width(ui, "换乘等待", theme::ROUTE_LABEL_WIDTH, |ui| {
-            wait_fields_ui(ui, state)
-        });
+        form_row_with_width(
+            ui,
+            i18n::tr(ui.ctx(), TrKey::RouteTransferWaitLabel),
+            theme::route_label_width(i18n::locale(ui.ctx())),
+            |ui| wait_fields_ui(ui, state),
+        );
     } else {
         ui.horizontal_wrapped(|ui| {
-            ui.label(meta("换乘等待").weak());
+            ui.label(meta(i18n::tr(ui.ctx(), TrKey::RouteTransferWaitLabel)).weak());
             wait_fields_ui(ui, state);
         });
     }
 }
 
 fn wait_fields_ui(ui: &mut Ui, state: &mut RouteState) {
+    let locale = i18n::locale(ui.ctx());
+    let suffix = format!(" {}", ui_text(TrKey::RouteHoursSuffix, locale));
     let mut hours = state.max_wait_hours;
     if ui
         .add(
             egui::DragValue::new(&mut hours)
                 .range(1..=24)
                 .speed(0.25)
-                .suffix(" 小时"),
+                .suffix(suffix),
         )
-        .on_hover_text("换乘时最多等多久；超过的方案不列。默认 24 小时（允许过夜）")
+        .on_hover_text(ui_text(TrKey::RouteWaitHoursTip, locale))
         .changed()
     {
         state.max_wait_hours = hours.clamp(1, 24);
@@ -1841,17 +1922,18 @@ fn wait_fields_ui(ui: &mut Ui, state: &mut RouteState) {
 }
 
 /// 「出发晚于」的摘要文案：窗口没开（查的不是今天）写「不限」，别让人以为筛着东西。
-fn window_summary(after: i64) -> String {
+fn window_summary(after: i64, locale: Locale) -> String {
     if after <= 0 {
-        "出发：不限".to_string()
+        ui_text(TrKey::RouteWindowNoLimit, locale).to_owned()
     } else {
-        format!("出发晚于 {:02}:{:02}", after / 60, after % 60)
+        ui_text(TrKey::RouteWindowAfter, locale)
+            .replace("{time}", &format!("{:02}:{:02}", after / 60, after % 60))
     }
 }
 
 /// 换乘等待上限的摘要文案。
-fn wait_summary(hours: i64) -> String {
-    format!("换乘等待 ≤ {hours} 时")
+fn wait_summary(hours: i64, locale: Locale) -> String {
+    ui_text(TrKey::RouteWaitSummary, locale).replace("{hours}", &hours.to_string())
 }
 
 /// 排序 chips（出发 / 到达 / 历时，点当前键翻升降序）。
@@ -1859,11 +1941,12 @@ fn wait_summary(hours: i64) -> String {
 /// 与表格共用 `sort_chips`，所以两边手感一致；换的是路线自己的 `state.sort`，
 /// 不动表格的 `od_sort`。触摸屏上由底栏调用。
 pub(crate) fn sort_ui(ui: &mut Ui, state: &mut RouteState) {
+    let tip = i18n::tr(ui.ctx(), TrKey::RouteFareSortTip);
     if sort_chips(
         ui,
         &mut state.sort,
         ROUTE_SORT_OPTIONS,
-        &[(SortKey::Fare, FARE_SORT_TIP)],
+        &[(SortKey::Fare, tip)],
     ) {
         state.after_sort_change();
     }
@@ -1871,12 +1954,13 @@ pub(crate) fn sort_ui(ui: &mut Ui, state: &mut RouteState) {
 
 /// 桌面左栏的排序行：把「排序」放进固定宽标签格，与日期 / 出发晚于等行对齐。
 fn sort_ui_indented(ui: &mut Ui, state: &mut RouteState) {
+    let tip = i18n::tr(ui.ctx(), TrKey::RouteFareSortTip);
     if sort_chips_labeled(
         ui,
         &mut state.sort,
         ROUTE_SORT_OPTIONS,
-        &[(SortKey::Fare, FARE_SORT_TIP)],
-        Some(theme::ROUTE_LABEL_WIDTH),
+        &[(SortKey::Fare, tip)],
+        Some(theme::route_label_width(i18n::locale(ui.ctx()))),
     ) {
         state.after_sort_change();
     }
@@ -1940,24 +2024,31 @@ pub(crate) fn custom_form_ui(
     in_sheet: bool,
 ) -> CustomChange {
     let mut change = CustomChange::default();
+    let locale = i18n::locale(ui.ctx());
     if !in_sheet {
         // 标题与入口按钮区分开：按钮是「定制中转 / 返回路线」，这里是条件区。
         egui::Sides::new().extend().show(
             ui,
             |ui| {
-                ui.label(bold("定制条件"));
+                ui.label(bold(i18n::tr(ui.ctx(), TrKey::RouteCustomConditions)));
             },
             |ui| {
-                if custom.has_conditions() && ui.add(egui::Button::new(meta("清除条件"))).clicked()
+                if custom.has_conditions()
+                    && ui
+                        .add(egui::Button::new(meta(i18n::tr(
+                            ui.ctx(),
+                            TrKey::RouteClearConditions,
+                        ))))
+                        .clicked()
                 {
                     custom.reset_conditions();
                     change.cleared = true;
                     change.changed = true;
                 }
                 let label = if custom.form_open {
-                    "收起条件"
+                    i18n::tr(ui.ctx(), TrKey::RouteCollapseConditions)
                 } else {
-                    "展开条件"
+                    i18n::tr(ui.ctx(), TrKey::RouteExpandConditions)
                 };
                 if ui.add(egui::Button::new(meta(label))).clicked() {
                     custom.form_open = !custom.form_open;
@@ -1970,7 +2061,7 @@ pub(crate) fn custom_form_ui(
                 ui.spacing_mut().button_padding = theme::chip_padding();
                 ui.spacing_mut().item_spacing.x = theme::GAP_XS;
                 ui.horizontal_wrapped(|ui| {
-                    for chip in custom_summary_chips(custom) {
+                    for chip in custom_summary_chips(custom, crate::i18n::locale(ui.ctx())) {
                         if ui.add(egui::Button::new(meta(chip))).clicked() {
                             custom.form_open = true;
                         }
@@ -1983,110 +2074,67 @@ pub(crate) fn custom_form_ui(
 
     ui.spacing_mut().item_spacing.y = theme::GAP_XS;
     let width = ui.available_width();
-    if width >= CUSTOM_FORM_THREE_COLS_MIN_WIDTH {
+    let lbl_station = ui_text(TrKey::RouteTransferStationLabel, locale);
+    let lbl_class = ui_text(TrKey::RouteConnectingClassLabel, locale);
+    let lbl_train = ui_text(TrKey::RouteSpecifyTrainLabel, locale);
+    let lbl_depart = ui_text(TrKey::RouteConnectingDepartLabel, locale);
+    let lbl_wait = ui_text(TrKey::RouteMinWaitLabel, locale);
+    let label_width = theme::custom_form_label_width(locale);
+    let extra_label = label_width - theme::CUSTOM_FORM_LABEL_WIDTH;
+    if width >= CUSTOM_FORM_THREE_COLS_MIN_WIDTH + extra_label * 3.0 {
         // 宽屏：左列换乘站（含同城勾选与解析结果下一行），中列接续等级 + 车次，
         // 右列发车窗 + 最低时限。
         ui.columns(3, |columns| {
-            form_row_with_width(
-                &mut columns[0],
-                "换乘站",
-                theme::ROUTE_LABEL_WIDTH,
-                |ui| {
-                    custom_station_fields_ui(ui, custom, db, &mut change, true);
-                },
-            );
-            form_row_with_width(
-                &mut columns[1],
-                "接续等级",
-                theme::ROUTE_LABEL_WIDTH,
-                |ui| {
-                    custom_class_fields_ui(ui, custom, &mut change);
-                },
-            );
-            form_row_with_width(
-                &mut columns[1],
-                "指定车次",
-                theme::ROUTE_LABEL_WIDTH,
-                |ui| {
-                    custom_train_fields_ui(ui, custom, &mut change);
-                },
-            );
-            form_row_with_width(
-                &mut columns[2],
-                "接续发车",
-                theme::ROUTE_LABEL_WIDTH,
-                |ui| {
-                    custom_depart_fields_ui(ui, custom, &mut change);
-                },
-            );
-            form_row_with_width(
-                &mut columns[2],
-                "最低时限",
-                theme::ROUTE_LABEL_WIDTH,
-                |ui| {
-                    custom_min_wait_fields_ui(ui, custom, &mut change, max_wait_hours);
-                },
-            );
+            form_row_with_width(&mut columns[0], lbl_station, label_width, |ui| {
+                custom_station_fields_ui(ui, custom, db, &mut change, true);
+            });
+            form_row_with_width(&mut columns[1], lbl_class, label_width, |ui| {
+                custom_class_fields_ui(ui, custom, &mut change);
+            });
+            form_row_with_width(&mut columns[1], lbl_train, label_width, |ui| {
+                custom_train_fields_ui(ui, custom, &mut change);
+            });
+            form_row_with_width(&mut columns[2], lbl_depart, label_width, |ui| {
+                custom_depart_fields_ui(ui, custom, &mut change);
+            });
+            form_row_with_width(&mut columns[2], lbl_wait, label_width, |ui| {
+                custom_min_wait_fields_ui(ui, custom, &mut change, max_wait_hours);
+            });
         });
-    } else if width >= CUSTOM_FORM_TWO_COLS_MIN_WIDTH {
+    } else if width >= CUSTOM_FORM_TWO_COLS_MIN_WIDTH + extra_label * 2.0 {
         // 中等宽：左列换乘站 + 等级，右列发车窗 + 车次 + 最低时限。
         ui.columns(2, |columns| {
-            form_row_with_width(
-                &mut columns[0],
-                "换乘站",
-                theme::ROUTE_LABEL_WIDTH,
-                |ui| {
-                    custom_station_fields_ui(ui, custom, db, &mut change, true);
-                },
-            );
-            form_row_with_width(
-                &mut columns[0],
-                "接续等级",
-                theme::ROUTE_LABEL_WIDTH,
-                |ui| {
-                    custom_class_fields_ui(ui, custom, &mut change);
-                },
-            );
-            form_row_with_width(
-                &mut columns[1],
-                "接续发车",
-                theme::ROUTE_LABEL_WIDTH,
-                |ui| {
-                    custom_depart_fields_ui(ui, custom, &mut change);
-                },
-            );
-            form_row_with_width(
-                &mut columns[1],
-                "指定车次",
-                theme::ROUTE_LABEL_WIDTH,
-                |ui| {
-                    custom_train_fields_ui(ui, custom, &mut change);
-                },
-            );
-            form_row_with_width(
-                &mut columns[1],
-                "最低时限",
-                theme::ROUTE_LABEL_WIDTH,
-                |ui| {
-                    custom_min_wait_fields_ui(ui, custom, &mut change, max_wait_hours);
-                },
-            );
+            form_row_with_width(&mut columns[0], lbl_station, label_width, |ui| {
+                custom_station_fields_ui(ui, custom, db, &mut change, true);
+            });
+            form_row_with_width(&mut columns[0], lbl_class, label_width, |ui| {
+                custom_class_fields_ui(ui, custom, &mut change);
+            });
+            form_row_with_width(&mut columns[1], lbl_depart, label_width, |ui| {
+                custom_depart_fields_ui(ui, custom, &mut change);
+            });
+            form_row_with_width(&mut columns[1], lbl_train, label_width, |ui| {
+                custom_train_fields_ui(ui, custom, &mut change);
+            });
+            form_row_with_width(&mut columns[1], lbl_wait, label_width, |ui| {
+                custom_min_wait_fields_ui(ui, custom, &mut change, max_wait_hours);
+            });
         });
     } else {
         // 窄屏 / 触摸竖屏：仍逐行，标签对齐。
-        form_row_with_width(ui, "换乘站", theme::ROUTE_LABEL_WIDTH, |ui| {
+        form_row_with_width(ui, lbl_station, label_width, |ui| {
             custom_station_fields_ui(ui, custom, db, &mut change, false);
         });
-        form_row_with_width(ui, "接续等级", theme::ROUTE_LABEL_WIDTH, |ui| {
+        form_row_with_width(ui, lbl_class, label_width, |ui| {
             custom_class_fields_ui(ui, custom, &mut change);
         });
-        form_row_with_width(ui, "接续发车", theme::ROUTE_LABEL_WIDTH, |ui| {
+        form_row_with_width(ui, lbl_depart, label_width, |ui| {
             custom_depart_fields_ui(ui, custom, &mut change);
         });
-        form_row_with_width(ui, "指定车次", theme::ROUTE_LABEL_WIDTH, |ui| {
+        form_row_with_width(ui, lbl_train, label_width, |ui| {
             custom_train_fields_ui(ui, custom, &mut change);
         });
-        form_row_with_width(ui, "最低时限", theme::ROUTE_LABEL_WIDTH, |ui| {
+        form_row_with_width(ui, lbl_wait, label_width, |ui| {
             custom_min_wait_fields_ui(ui, custom, &mut change, max_wait_hours);
         });
     }
@@ -2114,12 +2162,15 @@ fn custom_station_input_ui(
         "custom-station",
         Some("custom_station_candidates"),
         &mut custom.station,
-        "换乘站可留空",
+        i18n::tr(ui.ctx(), TrKey::RouteTransferStationHint),
         140.0,
     );
     if ui
-        .checkbox(&mut custom.same_city, meta("同城"))
-        .on_hover_text("允许同城异站换乘；换乘站解析为多站城市时生效，取消后必须同站换乘")
+        .checkbox(
+            &mut custom.same_city,
+            meta(i18n::tr(ui.ctx(), TrKey::RouteSameCity)),
+        )
+        .on_hover_text(i18n::tr(ui.ctx(), TrKey::RouteSameCityTip))
         .changed()
     {
         change.changed = true;
@@ -2183,12 +2234,13 @@ fn custom_class_fields_ui(ui: &mut Ui, custom: &mut CustomState, change: &mut Cu
             if ui
                 .selectable_label(
                     selected,
-                    RichText::new(class.label()).size(theme::FONT_META),
+                    RichText::new(class.label(crate::i18n::locale(ui.ctx())))
+                        .size(theme::FONT_META),
                 )
                 .on_hover_text(match class {
-                    TrainClass::HighSpeed => "只看高速车次（X / G / T / K / C）",
-                    TrainClass::Regular => "只看普速车次（D / Z / N / V / Y）",
-                    TrainClass::Suburban => "只看市郊车次（S）",
+                    TrainClass::HighSpeed => i18n::tr(ui.ctx(), TrKey::RouteClassHighSpeedTip),
+                    TrainClass::Regular => i18n::tr(ui.ctx(), TrKey::RouteClassRegularTip),
+                    TrainClass::Suburban => i18n::tr(ui.ctx(), TrKey::RouteClassSuburbanTip),
                 })
                 .clicked()
             {
@@ -2204,9 +2256,9 @@ fn custom_class_fields_ui(ui: &mut Ui, custom: &mut CustomState, change: &mut Cu
         if ui
             .selectable_label(
                 custom.classes.is_empty(),
-                RichText::new("不限").size(theme::FONT_META),
+                RichText::new(i18n::tr(ui.ctx(), TrKey::RouteAnyClass)).size(theme::FONT_META),
             )
-            .on_hover_text("不限制接续车次等级")
+            .on_hover_text(i18n::tr(ui.ctx(), TrKey::RouteAnyClassTip))
             .clicked()
             && !custom.classes.is_empty()
         {
@@ -2224,11 +2276,11 @@ fn custom_depart_fields_ui(ui: &mut Ui, custom: &mut CustomState, change: &mut C
             ui.spacing_mut().item_spacing.x = theme::GAP_XS;
         }
         change.changed |= clock_drag_ui(ui, &mut custom.depart_from, compact);
-        ui.label(meta("至").weak())
-            .on_hover_text("按换乘站当地钟点；结束早于开始表示跨午夜");
+        ui.label(meta(i18n::tr(ui.ctx(), TrKey::RouteTo)).weak())
+            .on_hover_text(i18n::tr(ui.ctx(), TrKey::RouteToTip));
         change.changed |= clock_drag_ui(ui, &mut custom.depart_to, compact);
         if custom.depart_from > custom.depart_to {
-            ui.label(meta("跨午夜").weak());
+            ui.label(meta(i18n::tr(ui.ctx(), TrKey::RouteCrossMidnight)).weak());
         }
     });
 }
@@ -2240,13 +2292,20 @@ fn custom_train_fields_ui(ui: &mut Ui, custom: &mut CustomState, change: &mut Cu
             "custom-train",
             None,
             &mut custom.train,
-            "车次可留空",
-            120.0,
+            i18n::tr(ui.ctx(), TrKey::RouteTrainHint),
+            140.0,
         );
         if response.changed() {
             change.changed = true;
         }
-        if !custom.train.trim().is_empty() && ui.add(egui::Button::new(meta("清除"))).clicked() {
+        if !custom.train.trim().is_empty()
+            && ui
+                .add(egui::Button::new(meta(i18n::tr(
+                    ui.ctx(),
+                    TrKey::RouteClear,
+                ))))
+                .clicked()
+        {
             custom.train.clear();
             change.changed = true;
         }
@@ -2259,61 +2318,83 @@ fn custom_min_wait_fields_ui(
     change: &mut CustomChange,
     max_wait_hours: i64,
 ) {
+    let locale = i18n::locale(ui.ctx());
+    let suffix = format!(" {}", ui_text(TrKey::RouteMinutesSuffix, locale));
     ui.horizontal_wrapped(|ui| {
         if ui
             .add(
                 egui::DragValue::new(&mut custom.min_wait_min)
                     .range(0..=240)
                     .speed(1.0)
-                    .suffix(" 分"),
+                    .suffix(suffix),
             )
-            .on_hover_text("所有换乘（同站 / 同城异站）都至少等待这么久")
+            .on_hover_text(ui_text(TrKey::RouteAllTransfersTip, locale))
             .changed()
         {
             change.changed = true;
         }
-        ui.label(meta(format!("上限 {max_wait_hours} 时")).weak())
-            .on_hover_text("换乘等待上限；超过它也不会接续");
+        ui.label(
+            meta(
+                ui_text(TrKey::RouteWaitLimit, locale)
+                    .replace("{hours}", &max_wait_hours.to_string()),
+            )
+            .weak(),
+        )
+        .on_hover_text(ui_text(TrKey::RouteWaitLimitTip, locale));
     });
 }
 
 /// 折叠态的定制条件摘要：每一颗 chip 点下去都展开表单。
-fn custom_summary_chips(custom: &CustomState) -> Vec<String> {
+fn custom_summary_chips(custom: &CustomState, locale: Locale) -> Vec<String> {
     let mut chips = Vec::new();
     let station = custom.station.trim();
     if station.is_empty() {
-        chips.push("换乘：不限".to_owned());
+        chips.push(ui_text(TrKey::RouteTransferAny, locale).to_owned());
     } else if custom.resolved_multi && custom.same_city {
-        chips.push(format!("换乘 {station}（同城多站）"));
+        chips
+            .push(ui_text(TrKey::RouteTransferMultiSameCity, locale).replace("{station}", station));
     } else if custom.resolved_multi {
-        chips.push(format!("换乘 {station}（仅同站）"));
+        chips.push(
+            ui_text(TrKey::RouteTransferMultiSameStation, locale).replace("{station}", station),
+        );
     } else {
-        chips.push(format!("换乘 {station}"));
+        chips.push(ui_text(TrKey::RouteTransferAt, locale).replace("{station}", station));
     }
     if !custom.classes.is_empty() {
         let labels = custom
             .classes
             .iter()
-            .map(|class| class.label())
+            .map(|class| class.label(locale))
             .collect::<Vec<_>>()
             .join("/");
-        chips.push(format!("接续 {labels}"));
+        chips.push(ui_text(TrKey::RouteConnectionsLabel, locale).replace("{labels}", &labels));
     }
     if custom.depart_from > 0 || custom.depart_to < 24 * 60 - 1 {
-        chips.push(format!(
-            "接续 {:02}:{:02}–{:02}:{:02}",
-            custom.depart_from / 60,
-            custom.depart_from % 60,
-            custom.depart_to / 60,
-            custom.depart_to % 60
-        ));
+        chips.push(
+            ui_text(TrKey::RouteConnectionsWindow, locale)
+                .replace(
+                    "{from}",
+                    &format!(
+                        "{:02}:{:02}",
+                        custom.depart_from / 60,
+                        custom.depart_from % 60
+                    ),
+                )
+                .replace(
+                    "{to}",
+                    &format!("{:02}:{:02}", custom.depart_to / 60, custom.depart_to % 60),
+                ),
+        );
     }
     if !custom.train.trim().is_empty() {
-        chips.push(format!("车次 {}", custom.train.trim()));
+        chips.push(ui_text(TrKey::RouteTrainLabel, locale).replace("{train}", custom.train.trim()));
     }
-    chips.push(format!("最低≥{}分", custom.min_wait_min));
+    chips.push(
+        ui_text(TrKey::RouteMinWaitChip, locale)
+            .replace("{minutes}", &custom.min_wait_min.to_string()),
+    );
     if chips.is_empty() {
-        chips.push("条件：不限".to_owned());
+        chips.push(ui_text(TrKey::RouteConditionsAny, locale).to_owned());
     }
     chips
 }
@@ -2336,7 +2417,7 @@ fn clock_drag_ui(ui: &mut Ui, minutes: &mut i64, compact: bool) -> bool {
         .custom_formatter(|value, _| format!("{:02}", value as i64));
     changed |= ui
         .add(hour_value)
-        .on_hover_text("接续发车的小时（按换乘站当地钟点）")
+        .on_hover_text(i18n::tr(ui.ctx(), TrKey::RouteConnectingHourTip))
         .changed();
     ui.label(meta(":").weak());
     let minute_value = egui::DragValue::new(&mut minute)
@@ -2346,7 +2427,7 @@ fn clock_drag_ui(ui: &mut Ui, minutes: &mut i64, compact: bool) -> bool {
         .custom_formatter(|value, _| format!("{:02}", value as i64));
     changed |= ui
         .add(minute_value)
-        .on_hover_text("接续发车的分钟")
+        .on_hover_text(i18n::tr(ui.ctx(), TrKey::RouteConnectingMinuteTip))
         .changed();
     if changed {
         *minutes = (hour.clamp(0, 23) * 60 + minute.clamp(0, 59)).clamp(0, 24 * 60 - 1);
@@ -2376,10 +2457,10 @@ fn card_ui(
     );
     ui.horizontal_wrapped(|ui| {
         ui.label(bold(arrival));
-        ui.label(meta(fmt_duration(total)).weak());
+        ui.label(meta(llt_i18n::ui::duration(i18n::locale(ui.ctx()), total)).weak());
         fare_total_ui(ui, route, online);
         if !route.running() {
-            ui.label(meta("当日不开行").weak());
+            ui.label(meta(i18n::tr(ui.ctx(), TrKey::RouteNotRunningToday)).weak());
         }
     });
     ui.add_space(theme::GAP_XS);
@@ -2387,7 +2468,15 @@ fn card_ui(
     for leg in &route.legs {
         if let Some(wait) = leg.wait_min {
             ui.add_space(theme::GAP_XS);
-            ui.label(meta(format!("换乘 {}", fmt_duration(wait))).weak());
+            ui.label(
+                meta(
+                    i18n::tr(ui.ctx(), TrKey::RouteTransferWaitDuration).replace(
+                        "{duration}",
+                        &llt_i18n::ui::duration(i18n::locale(ui.ctx()), wait),
+                    ),
+                )
+                .weak(),
+            );
             ui.add_space(theme::GAP_XS);
         }
         station_ui(ui, &leg.from_station, &leg.depart, leg.depart_min, base);
@@ -2417,35 +2506,6 @@ fn timed_text(time: &str, minute: i64, base: i64) -> String {
     }
 }
 
-/// 一段票价的角注：这是本地参考价，别当成 12306 实价。
-const FARE_LEG_TIP: &str = "本地参考价：区间票价表里的最低席别，不含在线实时价";
-/// 同一处，在线查询拿到实时价时的悬停。
-const FARE_ONLINE_LEG_TIP: &str = "12306 实时价（最低可订席别）";
-/// 12306 板子回了却没这趟车：参考价划掉，悬停说明别当票价。
-const FARE_STRUCK_LEG_TIP: &str = "12306 未返回这趟车的票价与余票；划线的是本地参考价";
-/// 抬头的合计：在线查询打开时按实时价加。
-const FARE_ONLINE_TOTAL_TIP: &str = "12306 实时价；各段分别计价，和同里程直达票不同价";
-/// 合计里还有没查到实时价的段（那几段用的是本地参考价）。
-const FARE_MIXED_TOTAL_TIP: &str = "这张卡里有的段还没查到 12306 实时价，合计用本地参考价补齐；\
-各段那个价后面标着 (估) 的就是还没查到的。它只作参考：按票价排时不会和已查全 \
-12306 实时价的卡直接比大小";
-/// 合计里混了本地参考价时那个小标记：半角括号，和跨天的 `(+1)` 同一形式。
-/// 按票价排时这种卡固定归在未查全档。
-const FARE_MIXED_MARK: &str = "(估)";
-/// 合计用的是盘上缓存（上次查到的真价）时那个小标记。
-const FARE_STALE_MARK: &str = "(旧)";
-/// 旧价合计的悬停：只说态度，具体日期由调用处拼。
-const FARE_STALE_TOTAL_TIP: &str = "这张卡用的是上次查到的 12306 价格，正在刷新";
-/// 「票价」排序 chip 的说明：排的就是卡上那个合计，但未查全档固定排后面。
-const FARE_SORT_TIP: &str = "按卡片抬头那个价排：已查全 12306 实时价的卡在前，\
-还没查全（合计标 (估)）的卡固定在后、不拿估算和实价直接比；\
-按票价排时会给本地价最低的几张中转卡查实时价";
-/// 票价补全进度那一行的悬停说明。
-const FARE_FILL_TIP: &str = "按票价排时会给本地价最低的几张中转卡查实时价：\
-刚打开时还没查到的卡标着 (估)、排在后档；查全实时价的卡会升到前档，查完就稳了";
-/// 整条路线的票价是各段**分别买票**之和。
-const FARE_TOTAL_TIP: &str = "各段分别计价的合计；中转不在通票里，和同里程直达票不同价";
-
 /// 一段的在线数据。
 ///
 /// 除了票价与余票摘要，还带「行在不在 / 是旧是新鲜 / 站对是否还在查」，
@@ -2470,7 +2530,7 @@ struct LegOnline {
 ///
 /// 余票文案与结果表「余票」列同一套口径（`leg_ticket_summary` + `ticket_badge`），
 /// 多段不在这里合并——每段各自显示，缺哪段一眼看得出来。
-fn leg_online(view: Option<OnlineView<'_>>, leg: &Leg) -> LegOnline {
+fn leg_online(view: Option<OnlineView<'_>>, leg: &Leg, locale: Locale) -> LegOnline {
     let Some(view) = view else {
         return LegOnline::default();
     };
@@ -2481,7 +2541,7 @@ fn leg_online(view: Option<OnlineView<'_>>, leg: &Leg) -> LegOnline {
     let summary = leg_ticket_summary(row, &leg.train, leg.seat_mask);
     LegOnline {
         price: row.and_then(|row| online_lowest_price(row, &leg.train, leg.seat_mask)),
-        badge: ticket_badge(&summary),
+        badge: ticket_badge(&summary, locale),
         stale_at: view
             .queries
             .stale_at(date, &leg.from_station, &leg.to_station),
@@ -2526,11 +2586,11 @@ fn leg_fare_ui(ui: &mut Ui, leg: &Leg, step: &LegOnline, online_on: bool) {
         .weak();
     let text = if struck { text.strikethrough() } else { text };
     let tip = if struck {
-        FARE_STRUCK_LEG_TIP
+        i18n::tr(ui.ctx(), TrKey::RouteFareStruckLegTip)
     } else if online_on && step.price.is_some() {
-        FARE_ONLINE_LEG_TIP
+        i18n::tr(ui.ctx(), TrKey::RouteFareOnlineLegTip)
     } else {
-        FARE_LEG_TIP
+        i18n::tr(ui.ctx(), TrKey::RouteFareLegTip)
     };
     ui.label(text).on_hover_text(tip);
 }
@@ -2571,22 +2631,25 @@ fn fare_total_ui(ui: &mut Ui, route: &Route, online: Option<OnlineView<'_>>) {
         ui,
         route.fare_total_of(online),
         match (online.is_some(), mixed, stale) {
-            (_, true, _) => FARE_MIXED_TOTAL_TIP,
-            (true, false, Some(_)) => FARE_STALE_TOTAL_TIP,
-            (true, false, None) => FARE_ONLINE_TOTAL_TIP,
-            (false, false, _) => FARE_TOTAL_TIP,
+            (_, true, _) => i18n::tr(ui.ctx(), TrKey::RouteFareMixedTip),
+            (true, false, Some(_)) => i18n::tr(ui.ctx(), TrKey::RouteFareStaleTotalTip),
+            (true, false, None) => i18n::tr(ui.ctx(), TrKey::RouteFareOnlineTotalTip),
+            (false, false, _) => i18n::tr(ui.ctx(), TrKey::RouteFareTotalTip),
         },
     );
     // 混了本地参考价就标一个 (估)：按票价排时它归到未查全档，不拿它和旁边的
     // 完整实价直接比大小；不标出来，用户会以为两把尺子一样。
     if mixed {
-        ui.label(meta(FARE_MIXED_MARK).weak())
-            .on_hover_text(FARE_MIXED_TOTAL_TIP);
+        ui.label(meta(i18n::tr(ui.ctx(), TrKey::RouteFareMixedMark)).weak())
+            .on_hover_text(i18n::tr(ui.ctx(), TrKey::RouteFareMixedTip));
     }
     // 旧价同理：数是 12306 的真价，但不是今天查的，别当成刚查过的。
     if let Some(at) = stale {
-        ui.label(meta(FARE_STALE_MARK).weak())
-            .on_hover_text(format!("{} 查询的旧价格", fares::stale_label(at)));
+        ui.label(meta(i18n::tr(ui.ctx(), TrKey::RouteFareStaleMark)).weak())
+            .on_hover_text(
+                i18n::tr(ui.ctx(), TrKey::RouteStalePrice)
+                    .replace("{time}", &fares::stale_label(at)),
+            );
     }
 }
 
@@ -2611,7 +2674,7 @@ fn leg_train_link(ui: &mut Ui, leg: &Leg, action: &mut RouteAction) {
         if link_cell(
             ui,
             bold(&leg.train),
-            format!("打开 {} 的车次详情", leg.train),
+            i18n::tr(ui.ctx(), TrKey::RouteOpenTrainDetail).replace("{train}", &leg.train),
         ) {
             action.open_train = Some(leg.train_index);
         }
@@ -2620,7 +2683,11 @@ fn leg_train_link(ui: &mut Ui, leg: &Leg, action: &mut RouteAction) {
 
 /// 「展开 / 收起」：只管当前这一段的票务明细与经停站，展开时把卡排进在线查询。
 fn expand_button(ui: &mut Ui, open: bool) -> bool {
-    let text = if open { "收起" } else { "展开" };
+    let text = if open {
+        i18n::tr(ui.ctx(), TrKey::RouteCollapse)
+    } else {
+        i18n::tr(ui.ctx(), TrKey::RouteExpand)
+    };
     ui.add(egui::Button::new(meta(text))).clicked()
 }
 
@@ -2650,7 +2717,7 @@ fn leg_ui(
     let built = frame.show(ui, |ui| {
         // 块要铺满整行：竖线跟着这一块到底，几条路线叠起来才对得齐。
         ui.set_min_width(ui.available_width());
-        let step = leg_online(online, leg);
+        let step = leg_online(online, leg, crate::i18n::locale(ui.ctx()));
         let online_on = online.is_some();
         let width = ui.available_width();
         let cramped = width < 285.0;
@@ -2661,7 +2728,13 @@ fn leg_ui(
                 ui,
                 |ui| {
                     leg_train_link(ui, leg, action);
-                    ui.label(meta(fmt_duration(leg.duration_min)).weak());
+                    ui.label(
+                        meta(llt_i18n::ui::duration(
+                            i18n::locale(ui.ctx()),
+                            leg.duration_min,
+                        ))
+                        .weak(),
+                    );
                 },
                 |ui| {
                     expand_clicked = expand_button(ui, open);
@@ -2678,7 +2751,13 @@ fn leg_ui(
                 ui.spacing_mut().item_spacing.x =
                     if compact { theme::GAP_XS } else { theme::GAP_S };
                 leg_train_link(ui, leg, action);
-                ui.label(meta(fmt_duration(leg.duration_min)).weak());
+                ui.label(
+                    meta(llt_i18n::ui::duration(
+                        i18n::locale(ui.ctx()),
+                        leg.duration_min,
+                    ))
+                    .weak(),
+                );
                 leg_fare_ui(ui, leg, &step, online_on);
                 leg_badge_ui(ui, &step);
                 // 按钮紧跟车次信息，不靠右边：一行的重点就是「这趟车、多久、能不能看停站」。
@@ -2743,40 +2822,50 @@ fn online_detail_ui(ui: &mut Ui, leg: &Leg, view: OnlineView<'_>, action: &mut R
         .rows_for(date, &leg.from_station, &leg.to_station)
         .is_some();
     if let Some(row) = row {
-        let details = online_seat_details(row, &leg.train, leg.seat_mask);
+        let details = online_seat_details(
+            row,
+            &leg.train,
+            leg.seat_mask,
+            crate::i18n::locale(ui.ctx()),
+        );
         if details.is_empty() {
-            ui.label(meta("12306 没有返回这趟车各席别的票价与余票").weak());
+            ui.label(meta(i18n::tr(ui.ctx(), TrKey::RouteNoSeatFareTip)).weak());
             return;
         }
         seat_details_ui(ui, &details);
         if let Some(at) = stale_at {
             ui.add_space(theme::GAP_XS);
-            let note = if pending {
-                format!(
-                    "{} 查询的旧价，余票未缓存，正在刷新…",
-                    fares::stale_label(at)
-                )
+            let key = if pending {
+                TrKey::RouteStaleUncachedTicket
             } else {
-                format!("{} 查询的旧价，盘上缓存不含余票", fares::stale_label(at))
+                TrKey::RouteStaleNoTicket
             };
+            let note = i18n::tr(ui.ctx(), key).replace("{time}", &fares::stale_label(at));
             ui.label(meta(note).weak());
         }
         return;
     }
+    let loading = i18n::tr(ui.ctx(), TrKey::RouteLoadingFaresTip);
     if pending {
-        detail_loading_ui(ui, "正在查询 12306 票价与余票…");
+        detail_loading_ui(ui, loading);
     } else if returned {
-        ui.label(meta("12306 没有返回这趟车的票价与余票").weak());
+        ui.label(meta(i18n::tr(ui.ctx(), TrKey::RouteNoFaresTip)).weak());
     } else if view.queries.has_error() {
         ui.horizontal_wrapped(|ui| {
-            ui.label(meta("没查到 12306 票价与余票").weak());
-            if ui.add(egui::Button::new(meta("重试"))).clicked() {
+            ui.label(meta(i18n::tr(ui.ctx(), TrKey::RouteQueryFailedTip)).weak());
+            if ui
+                .add(egui::Button::new(meta(i18n::tr(
+                    ui.ctx(),
+                    TrKey::RouteRetry,
+                ))))
+                .clicked()
+            {
                 action.retry_online = true;
             }
         });
     } else {
         // 刚展开、刚排进队列：下一帧 pending 就会为真，这里先按查询中画。
-        detail_loading_ui(ui, "正在查询 12306 票价与余票…");
+        detail_loading_ui(ui, loading);
     }
 }
 
@@ -2808,13 +2897,17 @@ fn local_detail_ui(ui: &mut Ui, leg: &Leg, state: &mut RouteState, db: Option<&D
         .local_fares
         .get(&key)
         .and_then(|fare| fare.as_ref())
-        .map(|fare| local_seat_details(fare, &leg.train, leg.seat_mask))
+        .map(|fare| {
+            local_seat_details(
+                fare,
+                &leg.train,
+                leg.seat_mask,
+                crate::i18n::locale(ui.ctx()),
+            )
+        })
         .unwrap_or_default();
     if details.is_empty() {
-        ui.label(
-            meta("本地票价表里没有这趟车的分席别参考价；打开「在线查询」可看 12306 票价与余票")
-                .weak(),
-        );
+        ui.label(meta(i18n::tr(ui.ctx(), TrKey::RouteNoLocalFareTip)).weak());
         return;
     }
     seat_details_ui(ui, &details);
@@ -2825,9 +2918,9 @@ fn local_detail_ui(ui: &mut Ui, leg: &Leg, state: &mut RouteState, db: Option<&D
         .and_then(Option::as_ref)
         .is_some_and(Fare::is_official)
     {
-        "12306 公布票价（无折扣全价）；打开「在线查询」可看实时票价与余票"
+        i18n::tr(ui.ctx(), TrKey::RouteOfficialFareNote)
     } else {
-        "本地票价表估算，仅供参考；打开「在线查询」可看 12306 实时票价与余票"
+        i18n::tr(ui.ctx(), TrKey::RouteLocalEstimateNote)
     };
     ui.label(meta(note).weak());
 }
@@ -2852,7 +2945,8 @@ fn seat_details_ui(ui: &mut Ui, details: &[SeatDetail]) {
                 };
                 ui.add(egui::Label::new(price).wrap_mode(egui::TextWrapMode::Extend));
                 if let Some(ticket) = &detail.ticket {
-                    let weak = ticket == "无票" || ticket == "—";
+                    let sold_out = ui_text(TrKey::FareTicketSoldOut, i18n::locale(ui.ctx()));
+                    let weak = ticket == sold_out || ticket == "—";
                     let text = meta(ticket);
                     ui.add(
                         egui::Label::new(if weak { text.weak() } else { text })
@@ -2880,7 +2974,7 @@ fn stops_ui(ui: &mut Ui, leg: &Leg, state: &mut RouteState, db: Option<&Db>) {
     };
     ui.add_space(theme::GAP_XS);
     if stops.is_empty() {
-        ui.label(meta("这一段中间没有经停站").weak());
+        ui.label(meta(i18n::tr(ui.ctx(), TrKey::RouteNoIntermediateStops)).weak());
         return;
     }
     // 经停 + 站名：到发时刻这一段自己的上下车行里已经写了，这里回答的是「中间还停哪几站」。
@@ -2889,7 +2983,7 @@ fn stops_ui(ui: &mut Ui, leg: &Leg, state: &mut RouteState, db: Option<&Db>) {
     // 把票务明细和站名分开。
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = theme::GAP_XS;
-        ui.label(meta("经停").weak());
+        ui.label(meta(i18n::tr(ui.ctx(), TrKey::RouteIntermediateStops)).weak());
         for (index, stop) in stops.iter().enumerate() {
             if index > 0 {
                 ui.label(
@@ -3661,9 +3755,13 @@ mod tests {
     /// 折叠态的两颗 chip 要说出当前的窗口与等待上限（不点开也能看出筛着什么）。
     #[test]
     fn summary_text_reports_the_current_params() {
-        assert_eq!(window_summary(0), "出发：不限", "窗口没开时不写 00:00");
-        assert_eq!(window_summary(6 * 60 + 3), "出发晚于 06:03");
-        assert_eq!(wait_summary(24), "换乘等待 ≤ 24 时");
+        assert_eq!(
+            window_summary(0, Locale::ZhCn),
+            "出发：不限",
+            "窗口没开时不写 00:00"
+        );
+        assert_eq!(window_summary(6 * 60 + 3, Locale::ZhCn), "出发晚于 06:03");
+        assert_eq!(wait_summary(24, Locale::ZhCn), "换乘等待 ≤ 24 时");
     }
 
     /// 换查询回到摘要态：新结果别还铺着上一次点开的参数行。
@@ -4545,20 +4643,23 @@ mod tests {
     fn custom_state_defaults_and_summary() {
         let mut custom = CustomState::default();
         assert!(!custom.has_conditions(), "默认条件等价于自动路线");
-        assert!(custom.active_summary().is_empty(), "默认没有条件摘要");
+        assert!(
+            custom.active_summary(Locale::ZhCn).is_empty(),
+            "默认没有条件摘要"
+        );
 
         custom.station = "北京南".to_owned();
         custom.classes = vec![TrainClass::HighSpeed];
         custom.min_wait_min = 30;
         assert!(custom.has_conditions(), "设了条件后区别于自动路线");
         assert_eq!(
-            custom.active_summary(),
+            custom.active_summary(Locale::ZhCn),
             "北京南 · 高速 · ≥30分",
             "摘要列出生效的条件"
         );
         custom.reset_conditions();
         assert!(!custom.has_conditions(), "清除条件后恢复默认");
-        assert!(custom.active_summary().is_empty());
+        assert!(custom.active_summary(Locale::ZhCn).is_empty());
     }
 
     #[test]

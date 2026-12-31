@@ -61,12 +61,15 @@ pub(crate) fn leg_ticket_summary(
 
 /// 卡片徽标上的短文案：`二等 12` / `无票`；没数据时 `None`（卡片按状态写
 /// 「查余票 / 查询中 / 12306 未返回」）。
-pub(crate) fn ticket_badge(summary: &TicketSummary) -> Option<String> {
+pub(crate) fn ticket_badge(summary: &TicketSummary, locale: Locale) -> Option<String> {
     match summary {
-        TicketSummary::Available(seat, av) => {
-            Some(format!("{} {}", seat.short_label(), ticket_text(*av)))
-        }
-        TicketSummary::SoldOut => Some("无票".to_owned()),
+        TicketSummary::Available(seat, av) => Some(format!(
+            "{} {}",
+            // P1-LIB: SeatClass::short_label 迁移后改用 LibSeatShort* Key
+            seat.short_label(locale),
+            ticket_text(*av, locale)
+        )),
+        TicketSummary::SoldOut => Some(ui_text(TrKey::FareSoldOutBadge, locale).to_owned()),
         TicketSummary::Unknown => None,
     }
 }
@@ -170,18 +173,18 @@ impl<'a> FareView<'a> {
         values.filter(|_| mask.shows(FareSlot::SoftSleeper))
     }
 
-    pub(super) fn tip(self) -> String {
+    pub(super) fn tip(self, locale: Locale) -> String {
         match self {
-            Self::Local(fare, mask) => local_fare_tip(fare, mask),
+            Self::Local(fare, mask) => local_fare_tip(fare, mask, locale),
             // 旧价：价本身没问题，只是不是这一轮查的，得说清楚。
             Self::Online(online, mask, stale) => {
-                let mut tip = online_fare_tip(online, mask);
+                let mut tip = online_fare_tip(online, mask, locale);
                 if let Some(at) = stale {
-                    tip.push_str(&format!(
-                        "
-{} 查询的旧价格，正在刷新",
-                        crate::fares::stale_label(at)
-                    ));
+                    tip.push('\n');
+                    tip.push_str(
+                        &ui_text(TrKey::FareStalePriceTip, locale)
+                            .replace("{time}", &crate::fares::stale_label(at)),
+                    );
                 }
                 tip
             }
@@ -289,23 +292,27 @@ impl OdOnline<'_> {
 
     /// 在线开着、行上却还没有数据时：这一格写什么、悬停解释什么。
     /// 盘上旧价 / 新鲜结果都算有数据，返回 `None` 交给正常渲染。
-    pub(super) fn waiting(&self) -> Option<(&'static str, &'static str)> {
+    pub(super) fn waiting(&self, locale: Locale) -> Option<(&'static str, String)> {
         if !self.enabled {
             return None;
         }
         if !self.running {
-            return Some(("—", "当日不开行的车次不显示在线票价与余票"));
+            return Some(("—", ui_text(TrKey::FareNotRunningTip, locale).to_owned()));
         }
         if self.row.is_some() {
             return None;
         }
-        Some(if self.pending {
-            ("…", "正在向 12306 查询这趟车的票价与余票…")
+        let key = if self.pending {
+            TrKey::FareLoadingTip
         } else if self.returned {
-            ("—", "12306 没有返回这趟车的票价与余票")
+            TrKey::FareNotReturnedTip
         } else {
-            ("—", "没查到 12306 实时数据，可点「重试」")
-        })
+            TrKey::FareFailedTip
+        };
+        Some((
+            if self.pending { "…" } else { "—" },
+            ui_text(key, locale).to_owned(),
+        ))
     }
 }
 
@@ -317,54 +324,73 @@ pub(super) fn fare_cell(
     view: Option<FareView<'_>>,
     offer: Option<OnlineOffer>,
 ) {
-    if let Some((text, tip)) = online.waiting() {
-        right_value_cell(ui, text, Some(tip.to_owned()));
+    let locale = i18n::locale(ui.ctx());
+    if let Some((text, tip)) = online.waiting(locale) {
+        right_value_cell(ui, text, Some(tip));
         return;
     }
     if online.enabled {
         let Some(offer) = offer else {
-            right_value_cell(ui, "—", Some("12306 没有返回这趟车的票价".to_owned()));
+            right_value_cell(
+                ui,
+                "—",
+                Some(ui_text(TrKey::FareNoPriceForPairTip, locale).to_owned()),
+            );
             return;
         };
         let Some(price) = offer.price else {
-            right_value_cell(ui, "—", Some("12306 没有返回这趟车的票价".to_owned()));
+            right_value_cell(
+                ui,
+                "—",
+                Some(ui_text(TrKey::FareNoPriceForPairTip, locale).to_owned()),
+            );
             return;
         };
-        let mut text = format!("{} ￥{}", offer.seat.short_label(), yuan(price));
+        // P1-LIB: SeatClass::short_label 迁移后改用 LibSeatShort* Key
+        let mut text = format!("{} ￥{}", offer.seat.short_label(locale), yuan(price));
         if online.stale_at.is_some() {
-            text.push_str("(旧)");
+            text.push_str(ui_text(TrKey::FareStaleSuffix, locale));
         }
-        right_value_cell(ui, text, view.map(|view| view.tip()));
+        right_value_cell(ui, text, view.map(|view| view.tip(locale)));
         return;
     }
     let Some(view) = view else {
-        right_value_cell(ui, "—", Some("本地票价表里没有这段的票价".to_owned()));
+        right_value_cell(
+            ui,
+            "—",
+            Some(ui_text(TrKey::FareNoLocalPairTip, locale).to_owned()),
+        );
         return;
     };
     let Some(lowest) = view.lowest() else {
-        right_value_cell(ui, "—", Some("本地票价表里没有这段的票价".to_owned()));
+        right_value_cell(
+            ui,
+            "—",
+            Some(ui_text(TrKey::FareNoLocalPairTip, locale).to_owned()),
+        );
         return;
     };
     let estimate = match view {
         FareView::Local(fare, _) if fare.is_official() => "",
-        _ => "(估)",
+        _ => ui_text(TrKey::FareEstimateSuffix, locale),
     };
     right_value_cell(
         ui,
         format!("￥{}{estimate}", yuan(lowest)),
-        Some(view.tip()),
+        Some(view.tip(locale)),
     );
 }
 
 /// 明细票价列缺一格时的悬停：区分「本地没有」和「12306 没返回 / 旧缓存没有」。
-pub(super) fn missing_fare_tip(online: OdOnline<'_>) -> String {
-    if !online.enabled {
-        "本地票价表里没有这档票价".to_owned()
+pub(super) fn missing_fare_tip(online: OdOnline<'_>, locale: Locale) -> String {
+    let key = if !online.enabled {
+        TrKey::FareMissingLocalTip
     } else if online.stale_at.is_some() {
-        "盘上的旧缓存里没有这档票价，正在刷新".to_owned()
+        TrKey::FareMissingStaleTip
     } else {
-        "12306 没有返回这档票价".to_owned()
-    }
+        TrKey::FareMissingOnlineTip
+    };
+    ui_text(key, locale).to_owned()
 }
 
 /// 硬座 / 软座列：一格一档，右对齐；悬停看全部分档。
@@ -374,15 +400,16 @@ pub(super) fn fare_value_cell(
     view: Option<FareView<'_>>,
     value: Option<i64>,
 ) {
-    if let Some((text, tip)) = online.waiting() {
-        right_value_cell(ui, text, Some(tip.to_owned()));
+    let locale = i18n::locale(ui.ctx());
+    if let Some((text, tip)) = online.waiting(locale) {
+        right_value_cell(ui, text, Some(tip));
         return;
     }
     let Some(value) = value else {
-        right_value_cell(ui, "—", Some(missing_fare_tip(online)));
+        right_value_cell(ui, "—", Some(missing_fare_tip(online, locale)));
         return;
     };
-    fare_text_cell(ui, yuan(value), view);
+    fare_text_cell(ui, yuan(value), view, locale);
 }
 
 /// 硬卧 / 软卧列：本地并排三档 / 两档，在线只有一个价；超宽省略号收尾。
@@ -392,8 +419,9 @@ pub(super) fn fare_sleeper_cell(
     view: Option<FareView<'_>>,
     hard: bool,
 ) {
-    if let Some((text, tip)) = online.waiting() {
-        right_value_cell(ui, text, Some(tip.to_owned()));
+    let locale = i18n::locale(ui.ctx());
+    if let Some((text, tip)) = online.waiting(locale) {
+        right_value_cell(ui, text, Some(tip));
         return;
     }
     let text = view.and_then(|view| {
@@ -404,14 +432,19 @@ pub(super) fn fare_sleeper_cell(
         }
     });
     let Some(text) = text else {
-        right_value_cell(ui, "—", Some(missing_fare_tip(online)));
+        right_value_cell(ui, "—", Some(missing_fare_tip(online, locale)));
         return;
     };
-    fare_text_cell(ui, text, view);
+    fare_text_cell(ui, text, view, locale);
 }
 
 /// 票价数字格：等宽、右对齐，窄列省略号收尾。
-pub(super) fn fare_text_cell(ui: &mut Ui, text: String, view: Option<FareView<'_>>) {
+pub(super) fn fare_text_cell(
+    ui: &mut Ui,
+    text: String,
+    view: Option<FareView<'_>>,
+    locale: Locale,
+) {
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         let response = ui.add(
             egui::Label::new(RichText::new(text).monospace())
@@ -419,7 +452,7 @@ pub(super) fn fare_text_cell(ui: &mut Ui, text: String, view: Option<FareView<'_
                 .show_tooltip_when_elided(view.is_none()),
         );
         if let Some(view) = view {
-            response.on_hover_text(view.tip());
+            response.on_hover_text(view.tip(locale));
         }
     });
 }
@@ -436,23 +469,28 @@ pub(super) fn local_sleeper_values(values: &[i64]) -> Option<String> {
 }
 
 /// 本地卧铺价的位次：普通表是「上/中/下」，`pk*` 是「下/中/上」。
-pub(super) fn local_sleeper_order(source: &lltdb::fare::FareSource, hard: bool) -> &'static str {
-    match (source, hard) {
+pub(super) fn local_sleeper_order(
+    source: &lltdb::fare::FareSource,
+    hard: bool,
+    locale: Locale,
+) -> &'static str {
+    let key = match (source, hard) {
         (lltdb::fare::FareSource::Normal { .. } | lltdb::fare::FareSource::Official, true) => {
-            "上/中/下"
+            TrKey::FareSleeperOrderNormalHard
         }
-        (lltdb::fare::FareSource::Pk { .. }, true) => "下/中/上",
+        (lltdb::fare::FareSource::Pk { .. }, true) => TrKey::FareSleeperOrderPkHard,
         (lltdb::fare::FareSource::Normal { .. } | lltdb::fare::FareSource::Official, false) => {
-            "上/下"
+            TrKey::FareSleeperOrderNormalSoft
         }
-        (lltdb::fare::FareSource::Pk { .. }, false) => "下/上",
-    }
+        (lltdb::fare::FareSource::Pk { .. }, false) => TrKey::FareSleeperOrderPkSoft,
+    };
+    ui_text(key, locale)
 }
 
 /// 本地票价悬停：硬座 / 软座 / 硬卧 / 软卧逐档列出，再附上 `p*` / `rwp` / `dwp` 的两价记录。
-pub(super) fn local_fare_tip(fare: &Fare, mask: SeatMask) -> String {
+pub(super) fn local_fare_tip(fare: &Fare, mask: SeatMask, locale: Locale) -> String {
     let mut tip = Vec::new();
-    let (hard_label, soft_label) = local_seat_labels(fare, mask);
+    let (hard_label, soft_label) = local_seat_labels(fare, mask, locale);
     if mask.shows(FareSlot::Hard)
         && let Some(value) = fare.hard
     {
@@ -466,29 +504,33 @@ pub(super) fn local_fare_tip(fare: &Fare, mask: SeatMask) -> String {
     if mask.shows(FareSlot::HardSleeper)
         && let Some(values) = local_sleeper_values(&fare.hard_sleepers)
     {
-        tip.push(format!(
-            "硬卧{} {}",
-            local_sleeper_order(&fare.source, true),
-            values
-        ));
+        tip.push(
+            ui_text(TrKey::FareLocalHardSleeperTip, locale)
+                .replace("{order}", local_sleeper_order(&fare.source, true, locale))
+                .replace("{prices}", &values),
+        );
     }
     if mask.shows(FareSlot::SoftSleeper)
         && let Some(values) = local_sleeper_values(&fare.soft_sleepers)
     {
-        tip.push(format!(
-            "软卧{} {}",
-            local_sleeper_order(&fare.source, false),
-            values
-        ));
+        tip.push(
+            ui_text(TrKey::FareLocalSoftSleeperTip, locale)
+                .replace("{order}", local_sleeper_order(&fare.source, false, locale))
+                .replace("{prices}", &values),
+        );
     }
     for entry in &fare.pairs {
         let mut detail = Vec::new();
         if let Some(prices) = pair_prices(entry.price_a, entry.price_b) {
-            detail.push(format!("默认 {prices}"));
+            detail.push(ui_text(TrKey::FarePairDefault, locale).replace("{prices}", &prices));
         }
         for (type_id, v2, v1) in &entry.overrides {
             if let Some(prices) = pair_prices(*v2, *v1) {
-                detail.push(format!("车型 {type_id}：{prices}"));
+                detail.push(
+                    ui_text(TrKey::FarePairType, locale)
+                        .replace("{type_id}", &type_id.to_string())
+                        .replace("{prices}", &prices),
+                );
             }
         }
         if !detail.is_empty() {
@@ -496,26 +538,27 @@ pub(super) fn local_fare_tip(fare: &Fare, mask: SeatMask) -> String {
         }
     }
     if fare.is_official() {
-        tip.push("12306 公布票价（无折扣全价）".to_owned());
+        tip.push(ui_text(TrKey::FareOfficialTip, locale).to_owned());
     } else {
-        tip.push("本地票价表估算，仅供参考".to_owned());
+        tip.push(ui_text(TrKey::FareLocalEstimateTip, locale).to_owned());
     }
     tip.join("\n")
 }
 
 /// 在线票价悬停：四列对应的席别、价格与余票；卧铺注明未分上下铺；价格直接写数字。
-pub(super) fn online_fare_tip(online: &OnlineFare, mask: SeatMask) -> String {
+pub(super) fn online_fare_tip(online: &OnlineFare, mask: SeatMask, locale: Locale) -> String {
     let mut tip = Vec::new();
     let mut push = |seat: Option<&crate::online::SeatFare>, note: &str| {
         if let Some(seat) = seat {
             let count = seat
                 .count
                 .as_ref()
-                .map(|count| format!("（余票 {count}）"))
+                .map(|count| ui_text(TrKey::FareOnlineSeatCount, locale).replace("{count}", count))
                 .unwrap_or_default();
+            // P1-LIB: SeatClass::label 迁移后改用 LibSeat* Key
             tip.push(format!(
                 "{} {}{count}{note}",
-                seat.seat.label(),
+                seat.seat.label(locale),
                 yuan(seat.price)
             ));
         }
@@ -527,15 +570,21 @@ pub(super) fn online_fare_tip(online: &OnlineFare, mask: SeatMask) -> String {
         push(online.soft.as_ref(), "");
     }
     if mask.shows(FareSlot::HardSleeper) {
-        push(online.hard_sleeper.as_ref(), "（未分上中下）");
+        push(
+            online.hard_sleeper.as_ref(),
+            ui_text(TrKey::FareHardSleeperUnsplit, locale),
+        );
     }
     if mask.shows(FareSlot::SoftSleeper) {
-        push(online.soft_sleeper.as_ref(), "（未分上下铺）");
+        push(
+            online.soft_sleeper.as_ref(),
+            ui_text(TrKey::FareSoftSleeperUnsplit, locale),
+        );
     }
     for seat in &online.extra {
         push(Some(seat), "");
     }
-    tip.push("12306 票价".to_owned());
+    tip.push(ui_text(TrKey::FareOnlineFareTip, locale).to_owned());
     tip.join("\n")
 }
 
@@ -551,11 +600,13 @@ pub(crate) struct SeatDetail {
 }
 
 /// 展开明细里的余票文案：写明单位和「有票」，与表格格子的短文案（[`ticket_text`]）分开。
-pub(crate) fn ticket_detail_text(av: TicketAvailability) -> String {
+pub(crate) fn ticket_detail_text(av: TicketAvailability, locale: Locale) -> String {
     match av {
-        TicketAvailability::Available => "有票".to_owned(),
-        TicketAvailability::Count(count) => format!("{count} 张"),
-        TicketAvailability::SoldOut => "无票".to_owned(),
+        TicketAvailability::Available => ui_text(TrKey::FareTicketAvailable, locale).to_owned(),
+        TicketAvailability::Count(count) => {
+            ui_text(TrKey::FareTicketCount, locale).replace("{count}", &count.to_string())
+        }
+        TicketAvailability::SoldOut => ui_text(TrKey::FareTicketSoldOut, locale).to_owned(),
         TicketAvailability::Unknown => "—".to_owned(),
     }
 }
@@ -587,7 +638,12 @@ pub(super) fn online_seat_price(
 /// 再追加商务座 / 特等座等附加席别；只要接口给了价或给了余票就列出来。
 ///
 /// 顺序固定：二等/硬座 → 一等/软座 → 硬卧 → 软卧 → 附加席别，界面直接照着画。
-pub(crate) fn online_seat_details(row: &OnlineRow, code: &str, seat_mask: i64) -> Vec<SeatDetail> {
+pub(crate) fn online_seat_details(
+    row: &OnlineRow,
+    code: &str,
+    seat_mask: i64,
+    locale: Locale,
+) -> Vec<SeatDetail> {
     let mask = SeatMask::for_train(code, seat_mask);
     let mut details = Vec::new();
     let mut push = |seat: SeatClass| {
@@ -597,9 +653,10 @@ pub(crate) fn online_seat_details(row: &OnlineRow, code: &str, seat_mask: i64) -
             return;
         }
         details.push(SeatDetail {
-            label: seat.label().to_owned(),
+            // P1-LIB: SeatClass::label 迁移后改用 LibSeat* Key
+            label: seat.label(locale).to_owned(),
             price: price.map(|value| format!("￥{}", yuan(value))),
-            ticket: Some(ticket_detail_text(row.ticket.availability(seat))),
+            ticket: Some(ticket_detail_text(row.ticket.availability(seat), locale)),
         });
     };
     for slot in [
@@ -627,17 +684,32 @@ pub(crate) fn online_seat_details(row: &OnlineRow, code: &str, seat_mask: i64) -
 ///
 /// 这是按里程分档的普速表估算，不是 12306 实价；没有余票，`ticket` 一律 `None`。
 /// 本地票价里硬座 / 软座两格的名字：12306 公布票价的动车组叫二等座 / 一等座。
-pub(super) fn local_seat_labels(fare: &Fare, mask: SeatMask) -> (&'static str, &'static str) {
+pub(super) fn local_seat_labels(
+    fare: &Fare,
+    mask: SeatMask,
+    locale: Locale,
+) -> (&'static str, &'static str) {
     if fare.is_official() && mask.high_speed {
-        ("二等座", "一等座")
+        (
+            ui_text(TrKey::FareSeatOfficialHard, locale),
+            ui_text(TrKey::FareSeatOfficialSoft, locale),
+        )
     } else {
-        ("硬座", "软座")
+        (
+            ui_text(TrKey::FareSeatLocalHard, locale),
+            ui_text(TrKey::FareSeatLocalSoft, locale),
+        )
     }
 }
 
-pub(crate) fn local_seat_details(fare: &Fare, code: &str, seat_mask: i64) -> Vec<SeatDetail> {
+pub(crate) fn local_seat_details(
+    fare: &Fare,
+    code: &str,
+    seat_mask: i64,
+    locale: Locale,
+) -> Vec<SeatDetail> {
     let mask = SeatMask::for_train(code, seat_mask);
-    let (hard_label, soft_label) = local_seat_labels(fare, mask);
+    let (hard_label, soft_label) = local_seat_labels(fare, mask, locale);
     let mut details = Vec::new();
     let mut push = |label: String, value: Option<String>| {
         if let Some(price) = value {
@@ -668,7 +740,8 @@ pub(crate) fn local_seat_details(fare: &Fare, code: &str, seat_mask: i64) -> Vec
             .collect::<Vec<_>>()
             .join("/");
         push(
-            format!("硬卧{}", local_sleeper_order(&fare.source, true)),
+            ui_text(TrKey::FareHardSleeperLabel, locale)
+                .replace("{order}", local_sleeper_order(&fare.source, true, locale)),
             Some(price),
         );
     }
@@ -680,7 +753,8 @@ pub(crate) fn local_seat_details(fare: &Fare, code: &str, seat_mask: i64) -> Vec
             .collect::<Vec<_>>()
             .join("/");
         push(
-            format!("软卧{}", local_sleeper_order(&fare.source, false)),
+            ui_text(TrKey::FareSoftSleeperLabel, locale)
+                .replace("{order}", local_sleeper_order(&fare.source, false, locale)),
             Some(price),
         );
     }
@@ -714,6 +788,7 @@ pub(super) fn od_cell(
     online: OdOnline<'_>,
 ) {
     use columns::OdColumn as Col;
+    let locale = i18n::locale(ui.ctx());
     let mask = od_seat_mask(hit);
     let fare_view =
         FareView::from_parts(fare, online.row.map(|row| &row.fare), online.stale_at, mask);
@@ -724,26 +799,27 @@ pub(super) fn od_cell(
             // 车次列显示**出发站**的车次（多车次号时如 Z322/Z323 会随上车站变），
             // 全程全名放进悬停提示。
             let mut tip = format!(
-                "{} → {} · 历时 {}
-全程：{} → {}",
-                hit.from_station,
-                hit.to_station,
-                fmt_duration(hit.duration_min()),
-                hit.first,
-                hit.last
+                "{}\n{}",
+                ui_text(TrKey::FareCodeTipFirst, locale)
+                    .replace("{from}", &hit.from_station)
+                    .replace("{to}", &hit.to_station)
+                    .replace(
+                        "{duration}",
+                        &llt_i18n::ui::duration(locale, hit.duration_min())
+                    ),
+                ui_text(TrKey::FareCodeTipWhole, locale)
+                    .replace("{first}", &hit.first)
+                    .replace("{last}", &hit.last),
             );
             if hit.display_train != hit.code {
-                tip.push_str(&format!(
-                    "
-全程车次：{}",
-                    hit.code
-                ));
+                tip.push('\n');
+                tip.push_str(
+                    &ui_text(TrKey::FareCodeTipTrain, locale).replace("{code}", &hit.code),
+                );
             }
             if hit.train_index == ONLINE_TRAIN_INDEX {
-                tip.push_str(
-                    "
-在线补录：本地库没有这趟车，点行看 12306 时刻表",
-                );
+                tip.push('\n');
+                tip.push_str(ui_text(TrKey::FareCodeTipOnline, locale));
             }
             train_code_cell(ui, &hit.display_train, Some(tip.as_str()));
         }
@@ -753,7 +829,7 @@ pub(super) fn od_cell(
         Col::To => station_name_cell(ui, &hit.to_station),
         Col::Arrive => time_cell(ui, &hit.arrive, hit.arrive_day_diff()),
         Col::Duration => {
-            let text = fmt_duration(hit.duration_min());
+            let text = llt_i18n::ui::duration(locale, hit.duration_min());
             ui.add(
                 egui::Label::new(text.as_str())
                     .truncate()
@@ -799,13 +875,15 @@ pub(super) fn od_cell(
                     .show_tooltip_when_elided(false),
             )
             .on_hover_text(format!(
-                "{text}
-全程：{} → {}",
-                hit.first, hit.last
+                "{text}\n{}",
+                ui_text(TrKey::FareCodeTipWhole, locale)
+                    .replace("{first}", &hit.first)
+                    .replace("{last}", &hit.last),
             ));
         }
         Col::Date => {
-            ui.label(meta(date_window(hit.date_from, hit.date_to)));
+            // P1-LIB: lltdb::date::date_window 的「起」后缀在库层迁移后需按 locale 输出
+            ui.label(meta(date_window(locale, hit.date_from, hit.date_to)));
         }
     }
 }
@@ -833,11 +911,13 @@ pub(super) fn ticket_summary(row: Option<&OnlineRow>, mask: SeatMask) -> TicketS
 }
 
 /// 余票原文 → 一格短文案。
-pub(crate) fn ticket_text(av: TicketAvailability) -> String {
+pub(crate) fn ticket_text(av: TicketAvailability, locale: Locale) -> String {
     match av {
-        TicketAvailability::Available => "有".to_owned(),
+        TicketAvailability::Available => {
+            ui_text(TrKey::FareTicketAvailableShort, locale).to_owned()
+        }
         TicketAvailability::Count(count) => count.to_string(),
-        TicketAvailability::SoldOut => "无".to_owned(),
+        TicketAvailability::SoldOut => ui_text(TrKey::FareTicketSoldOutShort, locale).to_owned(),
         TicketAvailability::Unknown => "—".to_owned(),
     }
 }
@@ -868,7 +948,7 @@ pub(super) fn ticket_for_slot(
 }
 
 /// 余票列的悬停：全部席别一次列清，价格直接写数字（不再标「实时价」）。
-pub(super) fn ticket_tip(ticket: &OnlineTicket) -> String {
+pub(super) fn ticket_tip(ticket: &OnlineTicket, locale: Locale) -> String {
     let mut lines = Vec::new();
     for seat in SeatClass::ALL {
         if ticket.count(*seat).is_none() {
@@ -876,59 +956,57 @@ pub(super) fn ticket_tip(ticket: &OnlineTicket) -> String {
         }
         let price = ticket
             .price_yuan(*seat)
-            .map(|price| format!("（￥{price}）"))
+            .map(|price| {
+                ui_text(TrKey::FareTicketPriceSuffix, locale).replace("{price}", &price.to_string())
+            })
             .unwrap_or_default();
         lines.push(format!(
             "{} {}{}",
-            seat.label(),
-            ticket_text(ticket.availability(*seat)),
+            // P1-LIB: SeatClass::label 迁移后改用 LibSeat* Key
+            seat.label(locale),
+            ticket_text(ticket.availability(*seat), locale),
             price
         ));
     }
     if lines.is_empty() {
-        lines.push("12306 没有返回这趟车的余票".to_owned());
+        lines.push(ui_text(TrKey::FareNoAvailTip, locale).to_owned());
     }
     if !ticket.is_running() {
-        lines.push(if ticket.button_text.contains("暂停") {
-            ticket.button_text.clone()
-        } else {
-            "列车停运".to_owned()
-        });
+        lines.push(ticket.action().label(locale).to_owned());
     } else if !ticket.can_buy() {
-        lines.push("当前不可购票".to_owned());
+        lines.push(ui_text(TrKey::FareUnavailable, locale).to_owned());
     }
-    lines.push("12306 余票".to_owned());
+    lines.push(ui_text(TrKey::FareOnlineAvailTip, locale).to_owned());
     lines.join("\n")
 }
 
 /// 在线行旧缓存（只有价、没有余票）的悬停：别让用户以为是「12306 没给余票」。
-pub(super) fn stale_ticket_tip(stale_at: i64) -> String {
-    format!(
-        "{} 查询的旧价：盘上缓存不含余票，正在刷新",
-        crate::fares::stale_label(stale_at)
-    )
+pub(super) fn stale_ticket_tip(stale_at: i64, locale: Locale) -> String {
+    ui_text(TrKey::FareStaleTicketTip, locale)
+        .replace("{time}", &crate::fares::stale_label(stale_at))
 }
 
 /// 「余票」摘要列：与票价同一主推席别（席别短名 + 有 / 数字），悬停看全部席别。
 pub(super) fn ticket_summary_cell(ui: &mut Ui, online: OdOnline<'_>, offer: Option<OnlineOffer>) {
+    let locale = i18n::locale(ui.ctx());
     if !online.enabled {
         right_value_cell(
             ui,
             "—",
-            Some("打开「在线查询」后显示 12306 实时余票".to_owned()),
+            Some(ui_text(TrKey::FareOnlineOffTip, locale).to_owned()),
         );
         return;
     }
-    if let Some((text, tip)) = online.waiting() {
-        right_value_cell(ui, text, Some(tip.to_owned()));
+    if let Some((text, tip)) = online.waiting(locale) {
+        right_value_cell(ui, text, Some(tip));
         return;
     }
     let Some(row) = online.row else { return };
     if let Some(stale_at) = online.stale_at {
-        right_value_cell(ui, "—", Some(stale_ticket_tip(stale_at)));
+        right_value_cell(ui, "—", Some(stale_ticket_tip(stale_at, locale)));
         return;
     }
-    let tip = ticket_tip(&row.ticket);
+    let tip = ticket_tip(&row.ticket, locale);
     let Some(offer) = offer else {
         right_value_cell(ui, "—", Some(tip));
         return;
@@ -939,46 +1017,55 @@ pub(super) fn ticket_summary_cell(ui: &mut Ui, online: OdOnline<'_>, offer: Opti
                 ui,
                 format!(
                     "{} {}",
-                    offer.seat.short_label(),
-                    ticket_text(offer.availability)
+                    // P1-LIB: SeatClass::short_label 迁移后改用 LibSeatShort* Key
+                    offer.seat.short_label(locale),
+                    ticket_text(offer.availability, locale)
                 ),
                 Some(tip),
             );
         }
-        TicketAvailability::SoldOut => right_value_cell(ui, "无票", Some(tip)),
+        TicketAvailability::SoldOut => {
+            right_value_cell(ui, ui_text(TrKey::FareTicketSoldOut, locale), Some(tip))
+        }
         TicketAvailability::Unknown => right_value_cell(ui, "—", Some(tip)),
     }
 }
 
 /// 「余票明细」四列：每格一个席别，只有短文案，悬停给全名与价格。
 pub(super) fn ticket_slot_cell(ui: &mut Ui, online: OdOnline<'_>, slot: FareSlot, mask: SeatMask) {
+    let locale = i18n::locale(ui.ctx());
     if !online.enabled {
         right_value_cell(
             ui,
             "—",
-            Some("打开「在线查询」后显示 12306 实时余票".to_owned()),
+            Some(ui_text(TrKey::FareOnlineOffTip, locale).to_owned()),
         );
         return;
     }
-    if let Some((text, tip)) = online.waiting() {
-        right_value_cell(ui, text, Some(tip.to_owned()));
+    if let Some((text, tip)) = online.waiting(locale) {
+        right_value_cell(ui, text, Some(tip));
         return;
     }
     let Some(row) = online.row else { return };
     if let Some(stale_at) = online.stale_at {
-        right_value_cell(ui, "—", Some(stale_ticket_tip(stale_at)));
+        right_value_cell(ui, "—", Some(stale_ticket_tip(stale_at, locale)));
         return;
     }
     let ticket = &row.ticket;
     let Some((seat, av)) = ticket_for_slot(ticket, slot, mask) else {
-        right_value_cell(ui, "—", Some(ticket_tip(ticket)));
+        right_value_cell(ui, "—", Some(ticket_tip(ticket, locale)));
         return;
     };
-    let mut tip = format!("{}：{}", seat.label(), ticket_text(av));
+    // P1-LIB: SeatClass::label 迁移后改用 LibSeat* Key
+    let mut tip = ui_text(TrKey::FareSeatTip, locale)
+        .replace("{seat}", seat.label(locale))
+        .replace("{ticket}", &ticket_text(av, locale));
     if let Some(price) = ticket.price_yuan(seat) {
-        tip.push_str(&format!("（￥{price}）"));
+        tip.push_str(
+            &ui_text(TrKey::FareTicketPriceSuffix, locale).replace("{price}", &price.to_string()),
+        );
     }
-    right_value_cell(ui, ticket_text(av), Some(tip));
+    right_value_cell(ui, ticket_text(av, locale), Some(tip));
 }
 
 #[cfg(test)]
@@ -1070,7 +1157,7 @@ mod tests {
             "旧缓存不含余票，只能显示票价"
         );
         assert_eq!(
-            ticket_text(TicketAvailability::Unknown),
+            ticket_text(TicketAvailability::Unknown, Locale::ZhCn),
             "—",
             "未知余票写破折号"
         );
@@ -1101,7 +1188,7 @@ mod tests {
             ],
         );
         assert_eq!(
-            online_seat_details(&row, "G1", 48),
+            online_seat_details(&row, "G1", 48, Locale::ZhCn),
             vec![
                 SeatDetail {
                     label: "二等座".to_owned(),
@@ -1137,7 +1224,7 @@ mod tests {
             },
         };
         assert_eq!(
-            online_seat_details(&row, "G1", 48),
+            online_seat_details(&row, "G1", 48, Locale::ZhCn),
             vec![SeatDetail {
                 label: "二等座".to_owned(),
                 price: Some("￥598".to_owned()),
@@ -1148,7 +1235,7 @@ mod tests {
         // 普速车的硬卧也要列出来（只给余票没给价时价写 —）。
         let row = offer_row("Z54", &[], &[(SeatClass::Yw, "5")]);
         assert_eq!(
-            online_seat_details(&row, "Z54", 15),
+            online_seat_details(&row, "Z54", 15, Locale::ZhCn),
             vec![SeatDetail {
                 label: "硬卧".to_owned(),
                 price: None,
@@ -1173,7 +1260,7 @@ mod tests {
             pairs: Vec::new(),
         };
         assert_eq!(
-            local_seat_details(&fare, "Z54", 15),
+            local_seat_details(&fare, "Z54", 15, Locale::ZhCn),
             vec![
                 SeatDetail {
                     label: "硬座".to_owned(),
@@ -1198,7 +1285,7 @@ mod tests {
             ]
         );
         // 动车组掩码里没有卧铺位：只列硬座 / 软座。
-        let labels: Vec<_> = local_seat_details(&fare, "G1", 48)
+        let labels: Vec<_> = local_seat_details(&fare, "G1", 48, Locale::ZhCn)
             .into_iter()
             .map(|detail| detail.label)
             .collect();
@@ -1248,7 +1335,7 @@ mod tests {
                 (SeatClass::Ze, "有"),
             ],
         );
-        let details = online_seat_details(&row, "D14", 44);
+        let details = online_seat_details(&row, "D14", 44, Locale::ZhCn);
         assert_eq!(
             details
                 .iter()

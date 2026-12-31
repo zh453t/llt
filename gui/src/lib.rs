@@ -13,6 +13,7 @@ mod fares;
 pub mod files;
 pub mod fonts;
 pub mod history;
+pub(crate) mod i18n;
 mod online;
 pub mod route;
 pub mod theme;
@@ -28,10 +29,6 @@ use eframe::wgpu;
 
 /// 平台侧（Android 的 `ime.rs`）也要用 egui 的类型，这里转出去一份。
 pub use eframe::egui;
-
-/// 窗口标题 / 任务列表里的默认应用名（中文）；实际标题按 `ui.locale` 取
-/// [`llt_i18n::Key::AppTitle`]，此常量保留给需要中文兜底的调用方。
-pub const APP_TITLE: &str = "路路通时刻表";
 
 /// 默认窗口大小（逻辑点）。Android 上由系统决定尺寸，这个值不生效。
 pub const DEFAULT_WINDOW_SIZE: [f32; 2] = [1600.0, 1000.0];
@@ -462,7 +459,7 @@ pub fn run_with(
     platform.active_gpu = if platform.gpu.allows_backend_choice() || explicit {
         backend_label(backends)
     } else {
-        "自动".to_owned()
+        llt_i18n::text(llt_i18n::Key::Auto, llt_i18n::Locale::ZhCn).to_owned()
     };
     options.wgpu_options = wgpu_options(backends);
 
@@ -501,7 +498,7 @@ pub(crate) fn backend_label(backends: wgpu::Backends) -> String {
     .filter_map(|(flag, name)| backends.contains(flag).then_some(name))
     .collect();
     if names.is_empty() {
-        "未知".to_owned()
+        llt_i18n::text(llt_i18n::Key::AppUnknown, llt_i18n::Locale::ZhCn).to_owned()
     } else {
         names.join(" / ")
     }

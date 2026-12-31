@@ -4,11 +4,10 @@ use super::*;
 
 /// 在线结果的摘要行：日期 · 站数 · 车型，后面跟一个「在线」标记。
 pub(super) fn online_query_line(ui: &mut Ui, code: &str, date: Date, timetable: &TrainTimetable) {
-    let mut summary = format!(
-        "{code} · {} · {} 站",
-        date_ymd(ymd(date)),
-        timetable.stops.len()
-    );
+    let mut summary = i18n::tr(ui.ctx(), TrKey::DetailOnlineSummary)
+        .replace("{code}", code)
+        .replace("{date}", &date_ymd(ymd(date)))
+        .replace("{count}", &timetable.stops.len().to_string());
     if !timetable.class_name.is_empty() {
         summary.push_str(" · ");
         summary.push_str(&timetable.class_name);
@@ -18,8 +17,8 @@ pub(super) fn online_query_line(ui: &mut Ui, code: &str, date: Date, timetable: 
         ui.spacing_mut().interact_size.y = 22.0;
         ui.horizontal_wrapped(|ui| {
             ui.label(meta(summary));
-            ui.label(meta("在线").color(theme::accent(ui)))
-                .on_hover_text("本地库没有这趟车，时刻来自 12306：没有里程、站台与票价");
+            ui.label(meta(i18n::tr(ui.ctx(), TrKey::DetailOnlineBadge)).color(theme::accent(ui)))
+                .on_hover_text(i18n::tr(ui.ctx(), TrKey::DetailOnlineBadgeTip));
         });
     });
     ui.add_space(theme::GAP_XS);
@@ -29,16 +28,21 @@ pub(super) fn online_query_line(ui: &mut Ui, code: &str, date: Date, timetable: 
 pub(super) fn online_train_failed_ui(ui: &mut Ui, error: &str, retry: impl FnOnce()) {
     empty_state(
         ui,
-        "没有匹配的车次",
-        "车次号格式正确，但本地库没有收录、12306 也没查到这趟车。",
+        i18n::tr(ui.ctx(), TrKey::DetailNoMatchingTrain),
+        i18n::tr(ui.ctx(), TrKey::DetailNoMatchingTrainTip),
     );
     ui.add_space(theme::GAP_S);
     ui.vertical_centered(|ui| {
-        ui.label(meta(format!("12306：{error}")));
+        ui.label(meta(
+            i18n::tr(ui.ctx(), TrKey::DetailOnlineError).replace("{error}", error),
+        ));
         ui.add_space(theme::GAP_XS);
         if ui
-            .add(egui::Button::new(meta("重试在线查询")))
-            .on_hover_text("同一车次、同一日期再问一次 12306")
+            .add(egui::Button::new(meta(i18n::tr(
+                ui.ctx(),
+                TrKey::DetailRetryOnline,
+            ))))
+            .on_hover_text(i18n::tr(ui.ctx(), TrKey::DetailRetryOnlineTip))
             .clicked()
         {
             retry();
@@ -79,16 +83,23 @@ pub(super) fn cached_online_detail(
 pub(super) fn online_detail_failed_ui(ui: &mut Ui, code: &str, error: &str, retry: impl FnOnce()) {
     empty_state(
         ui,
-        "没拿到这天的在线时刻表",
-        "在线时刻表按日期给：换一个日期，或稍后再试。",
+        i18n::tr(ui.ctx(), TrKey::DetailOnlineTimetableMissing),
+        i18n::tr(ui.ctx(), TrKey::DetailOnlineTimetableMissingTip),
     );
     ui.add_space(theme::GAP_S);
     ui.vertical_centered(|ui| {
-        ui.label(meta(format!("{code} · 12306：{error}")));
+        ui.label(meta(
+            i18n::tr(ui.ctx(), TrKey::DetailOnlineCodeError)
+                .replace("{code}", code)
+                .replace("{error}", error),
+        ));
         ui.add_space(theme::GAP_XS);
         if ui
-            .add(egui::Button::new(meta("重试在线查询")))
-            .on_hover_text("同一车次、同一日期再问一次 12306")
+            .add(egui::Button::new(meta(i18n::tr(
+                ui.ctx(),
+                TrKey::DetailRetryOnline,
+            ))))
+            .on_hover_text(i18n::tr(ui.ctx(), TrKey::DetailRetryOnlineTip))
             .clicked()
         {
             retry();
@@ -230,10 +241,14 @@ pub(super) fn online_stop_columns(
 pub(super) fn detail_row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = theme::GAP_S;
-        ui.allocate_ui_with_layout(egui::vec2(38.0, 0.0), Layout::top_down(Align::Min), |ui| {
-            ui.add_space(1.0);
-            ui.label(meta(label).weak());
-        });
+        ui.allocate_ui_with_layout(
+            egui::vec2(theme::detail_label_width(i18n::locale(ui.ctx())), 0.0),
+            Layout::top_down(Align::Min),
+            |ui| {
+                ui.add_space(1.0);
+                ui.label(meta(label).weak());
+            },
+        );
         ui.vertical(|ui| add(ui));
     });
 }
@@ -248,7 +263,7 @@ pub(super) fn duty_segment_ui(ui: &mut Ui, segment: &DutySegment) -> Option<Stri
             text.family(fonts::bold_family())
                 .background_color(ui.visuals().selection.bg_fill),
         )
-        .on_hover_text("当前车次");
+        .on_hover_text(i18n::tr(ui.ctx(), TrKey::DetailCurrentTrain));
         None
     } else if jumpable_train_code(&segment.code) {
         // `override_text_color` 会盖掉 `Link` 的回退色，这里显式指定，
@@ -256,12 +271,14 @@ pub(super) fn duty_segment_ui(ui: &mut Ui, segment: &DutySegment) -> Option<Stri
         let text = text.color(ui.visuals().hyperlink_color);
         let clicked = ui
             .add(egui::Link::new(text))
-            .on_hover_text(format!("查看 {} 的时刻表", segment.label))
+            .on_hover_text(
+                i18n::tr(ui.ctx(), TrKey::DetailViewTimetable).replace("{train}", &segment.label),
+            )
             .clicked();
         clicked.then(|| segment.code.clone())
     } else {
         ui.label(text.weak())
-            .on_hover_text("回送 / 检测车次，没有独立时刻表");
+            .on_hover_text(i18n::tr(ui.ctx(), TrKey::DetailNonStoppingTrain));
         None
     }
 }
@@ -347,25 +364,28 @@ pub(super) fn duty_box_ui(
                             ))
                             .weak(),
                         )
-                        .on_hover_text(format!(
-                            "{} {} 开，{} {} 到（按查询当天的数据）",
-                            run.from, run.from_time, run.to, run.to_time
-                        ));
+                        .on_hover_text(
+                            i18n::tr(ui.ctx(), TrKey::DetailDutyRunHover)
+                                .replace("{from}", &run.from)
+                                .replace("{from_time}", &run.from_time)
+                                .replace("{to}", &run.to)
+                                .replace("{to_time}", &run.to_time),
+                        );
                     }
                 });
             }
             ui.label(
-                meta(format!(
-                    "有效期 {}",
-                    date_window(duty.start_date, duty.end_date)
+                meta(i18n::tr(ui.ctx(), TrKey::DetailDutyValidity).replace(
+                    "{range}",
+                    &date_window(i18n::locale(ui.ctx()), duty.start_date, duty.end_date),
                 ))
                 .weak(),
             )
-            .on_hover_text(format!(
-                "该交路有效区间：{} ~ {}",
-                date_ymd(duty.start_date),
-                date_ymd(duty.end_date)
-            ));
+            .on_hover_text(
+                i18n::tr(ui.ctx(), TrKey::DetailDutyRangeHover)
+                    .replace("{from}", &date_ymd(duty.start_date))
+                    .replace("{to}", &date_ymd(duty.end_date)),
+            );
         }
     });
 }
@@ -386,11 +406,14 @@ pub(super) fn duty_fold_button_ui(ui: &mut Ui, open: bool) -> bool {
     };
     paint_collapse_arrow(ui, rect, open, color);
     response
-        .on_hover_text(if open {
-            "收起交路明细"
-        } else {
-            "展开交路明细（每段车次的首末站与时刻）"
-        })
+        .on_hover_text(i18n::tr(
+            ui.ctx(),
+            if open {
+                TrKey::DetailFoldDuty
+            } else {
+                TrKey::DetailExpandDuty
+            },
+        ))
         .clicked()
 }
 
@@ -544,28 +567,24 @@ pub(super) fn extras_ui(
     let span_days = train.days.max(run_min / 1440 + 1);
     // 统一按小时计（可超过 24），跨天时再补 (n 天)，避免「2天11小时」与
     // 「59小时」两种口径混用。
-    let hours = run_min / 60;
-    let minutes = run_min % 60;
-    let duration = if hours > 0 {
-        format!("{hours}小时{minutes:02}分")
-    } else {
-        format!("{minutes}分")
-    };
+    let duration = llt_i18n::ui::duration(i18n::locale(ui.ctx()), run_min);
     let duration = if span_days > 1 {
-        format!("{duration} ({span_days}天)")
+        i18n::tr(ui.ctx(), TrKey::DetailDurationSpanDays)
+            .replace("{duration}", &duration)
+            .replace("{days}", &span_days.to_string())
     } else {
         duration
     };
-    detail_row(ui, "用时", |ui| {
+    detail_row(ui, i18n::tr(ui.ctx(), TrKey::DetailDurationLabel), |ui| {
         ui.label(RichText::new(&duration).size(theme::FONT_BODY))
-            .on_hover_text("首站发车到末站到达，括号内为跨天天数");
+            .on_hover_text(i18n::tr(ui.ctx(), TrKey::DetailDurationTip));
     });
 
     if !duties.is_empty() {
         let multiple = duties.len() > 1;
         let fold_id = duty_fold_id(train.index);
         let mut open = ui.data(|data| data.get_temp::<bool>(fold_id).unwrap_or(false));
-        detail_row(ui, "交路", |ui| {
+        detail_row(ui, i18n::tr(ui.ctx(), TrKey::DetailDutyLabel), |ui| {
             // 串占左边、折叠三角贴右：串换行时三角不动，不会被挤到下一行。
             ui.horizontal_top(|ui| {
                 let chain_width = (ui.available_width() - 18.0 - theme::GAP_XS).max(0.0);
@@ -607,7 +626,7 @@ pub(super) fn extras_ui(
         .map(|duty| duty.company.trim())
         .find(|company| !company.is_empty());
 
-    detail_row(ui, "车型", |ui| {
+    detail_row(ui, i18n::tr(ui.ctx(), TrKey::DetailFormationLabel), |ui| {
         match formation {
             Some(formation) => {
                 ui.add(egui::Label::new(RichText::new(formation).size(theme::FONT_BODY)).wrap())
@@ -620,7 +639,7 @@ pub(super) fn extras_ui(
         }
     });
     if let Some(company) = company {
-        detail_row(ui, "担当", |ui| {
+        detail_row(ui, i18n::tr(ui.ctx(), TrKey::DetailOperatorLabel), |ui| {
             ui.label(RichText::new(company).size(theme::FONT_BODY));
         });
     }
@@ -628,7 +647,7 @@ pub(super) fn extras_ui(
     if !dining.is_empty() {
         let cars: Vec<&str> = dining.iter().map(|car| car.coach.trim()).collect();
         let text = cars.join("、");
-        detail_row(ui, "餐车", |ui| {
+        detail_row(ui, i18n::tr(ui.ctx(), TrKey::DetailDiningLabel), |ui| {
             ui.add(
                 egui::Label::new(RichText::new(&text).size(theme::FONT_BODY))
                     .truncate()
@@ -641,7 +660,8 @@ pub(super) fn extras_ui(
     if !matched && (!duties.is_empty() || !dining.is_empty()) {
         detail_row(ui, "", |ui| {
             ui.label(
-                meta("查询日期不在上述区间内，显示的是全部区间").color(ui.visuals().warn_fg_color),
+                meta(i18n::tr(ui.ctx(), TrKey::DetailDateOutsideRange))
+                    .color(ui.visuals().warn_fg_color),
             );
         });
     }
@@ -727,7 +747,9 @@ pub(super) fn run_plan_ui(
         |ui| {
             // 弹窗自己有标题，这里只留区间与翻月。
             if with_title {
-                ui.label(bold("开行计划").size(theme::FONT_BODY));
+                ui.label(
+                    bold(i18n::tr(ui.ctx(), TrKey::DetailRunPlanTitle)).size(theme::FONT_BODY),
+                );
                 ui.add_space(theme::GAP_S);
             }
             // 开行区间画在月历下方，不再塞进抬头；翻月按钮左边只留标题。
@@ -740,15 +762,15 @@ pub(super) fn run_plan_ui(
                 ui.spacing_mut().item_spacing.x = theme::GAP_S;
                 ui.spacing_mut().interact_size = nav;
                 ui.spacing_mut().button_padding = egui::vec2(0.0, 0.0);
-                if plan_nav_button(ui, nav, true, "下一个月") {
+                if plan_nav_button(ui, nav, true, i18n::tr(ui.ctx(), TrKey::DetailNextMonth)) {
                     *plan.month = shift_month(*plan.month, 1);
                 }
                 ui.label(
-                    RichText::new(month_label(*plan.month))
+                    RichText::new(month_label(*plan.month, i18n::locale(ui.ctx())))
                         .size(theme::FONT_BODY)
                         .weak(),
                 );
-                if plan_nav_button(ui, nav, false, "上一个月") {
+                if plan_nav_button(ui, nav, false, i18n::tr(ui.ctx(), TrKey::DetailPrevMonth)) {
                     *plan.month = shift_month(*plan.month, -1);
                 }
             });
@@ -776,8 +798,18 @@ pub(super) fn run_plan_ui(
     ui.add_space(theme::GAP_XS);
     ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
     // 星期表头：只写一个字，和格子同宽，对齐天然成立。
+    let weekdays = [
+        TrKey::DetailWeekdayMon,
+        TrKey::DetailWeekdayTue,
+        TrKey::DetailWeekdayWed,
+        TrKey::DetailWeekdayThu,
+        TrKey::DetailWeekdayFri,
+        TrKey::DetailWeekdaySat,
+        TrKey::DetailWeekdaySun,
+    ];
     ui.horizontal(|ui| {
-        for name in ["一", "二", "三", "四", "五", "六", "日"] {
+        for key in weekdays {
+            let name = i18n::tr(ui.ctx(), key);
             let (rect, _) =
                 ui.allocate_exact_size(egui::vec2(cell, cell_height * 0.7), Sense::hover());
             ui.painter().text(
@@ -841,11 +873,16 @@ pub(super) fn run_plan_ui(
                     );
                 }
                 let note = if date == query_ymd {
-                    " · 查询日"
+                    format!(" {}", i18n::tr(ui.ctx(), TrKey::DetailQueryDayNote))
                 } else {
-                    ""
+                    String::new()
                 };
-                response.on_hover_text(format!("{} · {}{note}", date_ymd(date), state.label()));
+                // P1-LIB: lltdb::date::RunState::label 迁移后改用 LibRunState* Key
+                response.on_hover_text(format!(
+                    "{} · {}{note}",
+                    date_ymd(date),
+                    state.label(i18n::locale(ui.ctx()))
+                ));
             }
         });
     }
@@ -853,16 +890,41 @@ pub(super) fn run_plan_ui(
     ui.add_space(theme::GAP_XS);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = theme::GAP_XS;
-        legend_swatch(ui, SwatchKind::Filled, running_bg, running_fg, "开行");
-        legend_swatch(ui, SwatchKind::Struck, weak_fg, weak_fg, "规则停开");
-        legend_swatch(ui, SwatchKind::Plain, dim_fg, dim_fg, "区间外 / 已过期");
-        legend_swatch(ui, SwatchKind::Plain, running_fg, running_fg, "查询日");
+        legend_swatch(
+            ui,
+            SwatchKind::Filled,
+            running_bg,
+            running_fg,
+            i18n::tr(ui.ctx(), TrKey::DetailLegendRunning),
+        );
+        legend_swatch(
+            ui,
+            SwatchKind::Struck,
+            weak_fg,
+            weak_fg,
+            i18n::tr(ui.ctx(), TrKey::DetailLegendStopped),
+        );
+        legend_swatch(
+            ui,
+            SwatchKind::Plain,
+            dim_fg,
+            dim_fg,
+            i18n::tr(ui.ctx(), TrKey::DetailLegendOutOfRange),
+        );
+        legend_swatch(
+            ui,
+            SwatchKind::Plain,
+            running_fg,
+            running_fg,
+            i18n::tr(ui.ctx(), TrKey::DetailLegendQueryDay),
+        );
     });
     ui.add_space(theme::GAP_XS);
+    // P1-LIB: lltdb::date::date_window 的「起」后缀在库层迁移后需按 locale 输出
     ui.label(
-        meta(format!(
-            "开行 {}",
-            date_window(train.date_from, train.date_to)
+        meta(i18n::tr(ui.ctx(), TrKey::DetailRunningWindow).replace(
+            "{range}",
+            &date_window(i18n::locale(ui.ctx()), train.date_from, train.date_to),
         ))
         .weak(),
     );
@@ -920,8 +982,10 @@ pub(super) fn shift_month(month: i64, delta: i64) -> i64 {
 }
 
 /// `yyyymm` -> `2026 年 11 月`。
-pub(super) fn month_label(month: i64) -> String {
-    format!("{} 年 {} 月", month / 100, month % 100)
+pub(super) fn month_label(month: i64, locale: Locale) -> String {
+    ui_text(TrKey::DetailMonthLabel, locale)
+        .replace("{year}", &(month / 100).to_string())
+        .replace("{month}", &(month % 100).to_string())
 }
 
 /// 在线时刻表 → 详情 / 列集合的换算（纯逻辑，不碰库与网络）。

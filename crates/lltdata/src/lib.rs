@@ -1,4 +1,4 @@
-//! 路路通数据管线：下载数据包 → 解包 → 解码 → 写 SQLite/CSV。
+//! LLT 数据管线：下载数据包 → 解包 → 解码 → 写 SQLite/CSV。
 //!
 //! 这一层与平台无关（纯计算 + 文件 IO），`llt`（CLI）与 `llt-gui`（桌面 / Android）
 //! 共用同一套解码与写库逻辑。
@@ -47,7 +47,7 @@ mod update;
 mod xw;
 
 pub use build::{Options, Report, Stats, build};
-pub use check::{Decision, decide, local_problem};
+pub use check::{Decision, LocalProblem, decide, local_problem, local_problem_with_locale};
 pub use export::{SCHEMA_VERSION, SQLITE_FILE, replace_file};
 pub use format::train_no;
 pub use local::LocalState;

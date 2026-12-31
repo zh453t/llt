@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use llt_i18n::{Key, Locale, text};
 use serde_json::Value;
 
 /// 在线查询结果。
@@ -30,19 +31,34 @@ pub enum Error {
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Config(message) => write!(f, "在线查询配置错误：{message}"),
-            Self::Http(message) => write!(f, "在线查询网络错误：{message}"),
-            Self::Status(status) => write!(f, "在线查询返回 HTTP {status}"),
-            Self::Api(message) => write!(f, "在线查询接口错误：{message}"),
-            Self::Parse(message) => write!(f, "在线查询数据解析失败：{message}"),
-            Self::NoTelecode(station) => write!(f, "找不到车站「{station}」的电报码"),
-            Self::Rejected(reason) => write!(f, "在线查询被拒绝：{reason}"),
-        }
+        f.write_str(&self.message(Locale::ZhCn))
     }
 }
 
 impl Error {
+    /// 按语言给出用户可见的错误文案。
+    ///
+    /// 内层的 `message` / `reason` 来自 12306 原文或规范中文兜底，外层前缀走 `LibError*` 模板。
+    pub fn message(&self, locale: Locale) -> String {
+        match self {
+            Self::Config(message) => {
+                text(Key::LibErrorConfig, locale).replace("{message}", message)
+            }
+            Self::Http(message) => text(Key::LibErrorHttp, locale).replace("{message}", message),
+            Self::Status(status) => {
+                text(Key::LibErrorStatus, locale).replace("{status}", &status.to_string())
+            }
+            Self::Api(message) => text(Key::LibErrorApi, locale).replace("{message}", message),
+            Self::Parse(message) => text(Key::LibErrorParse, locale).replace("{message}", message),
+            Self::NoTelecode(station) => {
+                text(Key::LibErrorNoTelecode, locale).replace("{station}", station)
+            }
+            Self::Rejected(reason) => {
+                text(Key::LibErrorRejected, locale).replace("{reason}", reason)
+            }
+        }
+    }
+
     /// 同样的条件再发一次也不会有结果（配置错、站名没电报码、12306 拒绝查询）。
     ///
     /// 界面据此不做自动重试，只留手动「重试」：对确定性失败反复请求只会白打 12306，

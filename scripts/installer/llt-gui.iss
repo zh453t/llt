@@ -9,7 +9,7 @@
 
 ; ---- 可用 /d 覆盖的配置 ---------------------------------------------------
 #ifndef MyAppName
-  #define MyAppName "路路通"
+  #define MyAppName "LLT"
 #endif
 #ifndef MyAppVersion
   #define MyAppVersion "0.5.1"
@@ -152,7 +152,7 @@ begin
     if (not UninstallSilent) and HasUserData(Dir) then
       DeleteUserData :=
         SuppressibleMsgBox(
-          '是否同时删除路路通生成的配置文件与本地数据？' + #13#10 + #13#10 +
+          '是否同时删除 LLT 生成的配置文件与本地数据？' + #13#10 + #13#10 +
           '将删除安装目录下的：' + #13#10 +
           '  llt-gui.json、llt-fares.json' + #13#10 +
           '  llt-timetable.sqlite 及同目录下的备份 / 临时文件' + #13#10 + #13#10 +

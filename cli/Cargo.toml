@@ -2,12 +2,13 @@
 name = "llt"
 version.workspace = true
 edition.workspace = true
-description = "路路通离线时刻表数据包 an.db 的下载 / 解包 / 解码 CLI"
+description = "LLT 离线时刻表数据包 an.db 的下载 / 解包 / 解码 CLI"
 publish = false
 
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+llt-i18n.workspace = true
 lltdb.workspace = true
 lltdata.workspace = true
 lltnet.workspace = true

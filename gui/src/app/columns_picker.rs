@@ -101,16 +101,12 @@ fn column_picker_inner<C: Copy + PartialEq + Send + Sync + 'static + ColumnGroup
     let id = columns_picker_id(salt);
     let touch = theme::pointer() == theme::Pointer::Touch;
     let tip = match picked.as_ref() {
-        Some(cols) => format!(
-            "表格的列（当前 {} 列）：勾选显示哪些列、拖动调整顺序（桌面也能右键表头打开）",
-            cols.len()
-        ),
-        None => {
-            "表格的列（自动按窗口宽度挑）：勾选显示哪些列、拖动调整顺序（桌面也能右键表头打开）"
-                .to_owned()
+        Some(cols) => {
+            i18n::tr(ui.ctx(), TrKey::PickerTipPicked).replace("{count}", &cols.len().to_string())
         }
+        None => i18n::tr(ui.ctx(), TrKey::PickerTipAuto).to_owned(),
     };
-    let mut button = egui::Button::new(meta("列设置"));
+    let mut button = egui::Button::new(meta(i18n::tr(ui.ctx(), TrKey::PickerButton)));
     if let Some(size) = min_size {
         button = button.min_size(size);
     }
@@ -183,7 +179,7 @@ pub(super) fn column_page<C: Copy + PartialEq + Send + Sync + 'static + ColumnGr
         auto,
     } = table;
     // 一屏放得下整张清单：折叠分组只占一行，弹窗高度按实际行数算。
-    let mut groups: Vec<&str> = Vec::new();
+    let mut groups: Vec<TrKey> = Vec::new();
     for column in all {
         if let Some(name) = column.group()
             && !groups.contains(&name)
@@ -220,9 +216,18 @@ pub(super) fn column_page<C: Copy + PartialEq + Send + Sync + 'static + ColumnGr
             ui.set_width(inner.x);
             ui.set_min_height(inner.y);
             ui.horizontal(|ui| {
-                ui.label(bold(format!("表格列 · {title}")).size(theme::FONT_SECTION));
+                ui.label(
+                    bold(i18n::tr(ui.ctx(), TrKey::PickerTitle).replace("{title}", title))
+                        .size(theme::FONT_SECTION),
+                );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.add(egui::Button::new(setting_label("完成"))).clicked() {
+                    if ui
+                        .add(egui::Button::new(setting_label(i18n::tr(
+                            ui.ctx(),
+                            TrKey::AppDone,
+                        ))))
+                        .clicked()
+                    {
                         close = true;
                     }
                 });
@@ -314,9 +319,16 @@ pub(super) fn column_list<C: Copy + PartialEq + Send + Sync + 'static + ColumnGr
     // 「自动」行：勾着表示按窗口宽度挑列；点它清掉自定义。已经是自动时点它不做事，
     // 想改成自定义直接勾选/拖动任意一列即可。
     let auto_on = picked.is_none();
-    if column_row(ui, "自动", auto_on, false, false, compact)
-        .response
-        .clicked()
+    if column_row(
+        ui,
+        i18n::tr(ui.ctx(), TrKey::Auto),
+        auto_on,
+        false,
+        false,
+        compact,
+    )
+    .response
+    .clicked()
         && !auto_on
     {
         *picked = None;
@@ -339,7 +351,7 @@ pub(super) fn column_list<C: Copy + PartialEq + Send + Sync + 'static + ColumnGr
         let checked = visible.contains(column);
         let cell = column_row(
             ui,
-            spec(*column).head,
+            ui_text(spec(*column).head, i18n::locale(ui.ctx())),
             checked,
             checked,
             drag_from == Some(index),
@@ -355,7 +367,7 @@ pub(super) fn column_list<C: Copy + PartialEq + Send + Sync + 'static + ColumnGr
     }
 
     // 折叠分组：主清单只占一行，展开后才逐列显示；勾选/拖动仍走 column_row 那一套。
-    let mut groups: Vec<&'static str> = Vec::new();
+    let mut groups: Vec<TrKey> = Vec::new();
     for column in &order {
         if let Some(name) = column.group()
             && !groups.contains(&name)
@@ -372,7 +384,12 @@ pub(super) fn column_list<C: Copy + PartialEq + Send + Sync + 'static + ColumnGr
             .iter()
             .filter(|column| column.group() == Some(name))
             .count();
-        egui::CollapsingHeader::new(format!("{name}（已显示 {shown}/{total}）"))
+        let locale = i18n::locale(ui.ctx());
+        let group_label = i18n::tr(ui.ctx(), TrKey::PickerGroupCount)
+            .replace("{name}", ui_text(name, locale))
+            .replace("{shown}", &shown.to_string())
+            .replace("{total}", &total.to_string());
+        egui::CollapsingHeader::new(group_label)
             .id_salt((salt, "column_group", name))
             .show(ui, |ui| {
                 for (index, column) in order.iter().enumerate() {
@@ -382,7 +399,7 @@ pub(super) fn column_list<C: Copy + PartialEq + Send + Sync + 'static + ColumnGr
                     let checked = visible.contains(column);
                     let cell = column_row(
                         ui,
-                        spec(*column).head,
+                        ui_text(spec(*column).head, i18n::locale(ui.ctx())),
                         checked,
                         checked,
                         drag_from == Some(index),

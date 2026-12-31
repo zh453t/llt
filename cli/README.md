@@ -1,6 +1,6 @@
-# llt — 路路通离线时刻表 CLI
+# llt — LLT 离线时刻表 CLI
 
-`llt` 把路路通（`com.lltskb.lltskb`）的离线数据包 `an.db` 解码为 `llt-timetable.sqlite` 或 CSV，
+`llt` 把 LLT（`com.lltskb.lltskb`）的离线数据包 `an.db` 解码为 `llt-timetable.sqlite` 或 CSV，
 并提供只读查询（车次 / 停站 / 车站 / 站到站 / 票价）。查询与 GUI 共用 `crates/lltdb` 的语义。
 
 `an.db` 实际是 ZIP 容器，内含 `s.i`、`t.i`、`T0..T19.dat`、`S0..S9.dat` 等自定义二进制分片；

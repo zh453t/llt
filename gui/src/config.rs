@@ -382,13 +382,22 @@ impl Default for Settings {
 /// 返回 `(配置, 可选提示)`：文件不存在是最常见的情况，静默用默认值；
 /// 读不了或解析不了时附带一句给界面显示的话（调用方负责展示，不阻断启动）。
 pub fn load(path: &Path) -> (Settings, Option<String>) {
+    load_with_locale(path, Locale::ZhCn)
+}
+
+/// 与 [`load`] 相同，但把读取/解析失败的提示按 `locale` 输出。
+pub fn load_with_locale(path: &Path, locale: Locale) -> (Settings, Option<String>) {
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return (Settings::default(), None),
         Err(err) => {
             return (
                 Settings::default(),
-                Some(format!("读取配置 {} 失败：{err}", path.display())),
+                Some(
+                    llt_i18n::text(llt_i18n::Key::ConfigReadFailed, locale)
+                        .replace("{path}", &path.display().to_string())
+                        .replace("{error}", &err.to_string()),
+                ),
             );
         }
     };
@@ -406,11 +415,12 @@ pub fn load(path: &Path) -> (Settings, Option<String>) {
             let _ = fs::rename(path, &abandoned);
             (
                 Settings::default(),
-                Some(format!(
-                    "配置文件 {} 解析失败，已使用默认设置（原文件改名为 {}）：{err}",
-                    path.display(),
-                    abandoned.display()
-                )),
+                Some(
+                    llt_i18n::text(llt_i18n::Key::ConfigParseFailed, locale)
+                        .replace("{path}", &path.display().to_string())
+                        .replace("{abandoned}", &abandoned.display().to_string())
+                        .replace("{error}", &err.to_string()),
+                ),
             )
         }
     }

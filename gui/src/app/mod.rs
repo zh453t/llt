@@ -16,9 +16,9 @@ use crate::history::{History, OdQuery};
 use crate::online::{OnlineFare, OnlineQueries, OnlineRow};
 use crate::route;
 use crate::train_online::{State as OnlineTrainState, TrainLookup, is_valid_code};
-use crate::{columns, config, fonts, theme};
+use crate::{columns, config, fonts, i18n, theme};
 use llt_i18n::{Key as TrKey, Locale, text as ui_text};
-use lltdb::date::{date_window, date_ymd, from_ymd, weekday_cn, ymd};
+use lltdb::date::{date_window, date_ymd, from_ymd, ymd};
 use lltdb::extras::{DiningCar, Duty, DutySegment, StationSelection, ViaPoint};
 use lltdb::fare::{Fare, FareQuery, yuan};
 use lltdb::filter::{TrainClass, TrainCodeFilter, TrainCodeRow, train_letter};
@@ -369,16 +369,44 @@ fn filter_choices<'a, T: TrainCodeRow + 'a>(
 fn filter_header_ui(ui: &mut Ui, active: bool) -> bool {
     let mut clear = false;
     ui.horizontal(|ui| {
-        ui.label(meta("筛选").weak());
+        ui.label(meta(i18n::tr(ui.ctx(), TrKey::AppFilter)).weak());
         if active {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.add(egui::Button::new(meta("清除筛选"))).clicked() {
+                if ui
+                    .add(egui::Button::new(meta(i18n::tr(
+                        ui.ctx(),
+                        TrKey::AppClearFilter,
+                    ))))
+                    .clicked()
+                {
                     clear = true;
                 }
             });
         }
     });
     clear
+}
+
+/// 车次类型按钮的本地化文案（`lltdb::filter::TrainClass::label` 是 canonical 中文）。
+fn train_class_label(class: TrainClass, locale: Locale) -> &'static str {
+    match class {
+        TrainClass::HighSpeed => ui_text(TrKey::LibTrainClassHighSpeed, locale),
+        TrainClass::Regular => ui_text(TrKey::LibTrainClassRegular, locale),
+        TrainClass::Suburban => ui_text(TrKey::LibTrainClassSuburban, locale),
+    }
+}
+
+/// 日期后面的星期标签（`lltdb::date::weekday_cn` 是 canonical 中文）。
+fn weekday_label(date: Date, locale: Locale) -> &'static str {
+    match date.weekday() {
+        jiff::civil::Weekday::Monday => ui_text(TrKey::LibWeekdayMon, locale),
+        jiff::civil::Weekday::Tuesday => ui_text(TrKey::LibWeekdayTue, locale),
+        jiff::civil::Weekday::Wednesday => ui_text(TrKey::LibWeekdayWed, locale),
+        jiff::civil::Weekday::Thursday => ui_text(TrKey::LibWeekdayThu, locale),
+        jiff::civil::Weekday::Friday => ui_text(TrKey::LibWeekdayFri, locale),
+        jiff::civil::Weekday::Saturday => ui_text(TrKey::LibWeekdaySat, locale),
+        jiff::civil::Weekday::Sunday => ui_text(TrKey::LibWeekdaySun, locale),
+    }
 }
 
 /// 「X / G / T / K / C」这种字头提示文案。
@@ -394,9 +422,9 @@ fn letters_text(letters: &[char]) -> String {
 fn letter_filter_chip_ui(ui: &mut Ui, filter: &mut TrainCodeFilter, letter: char) -> bool {
     let active = filter.contains_letter(letter);
     let tip = if active {
-        format!("取消 {letter} 字头")
+        i18n::tr(ui.ctx(), TrKey::AppToggleLetterOff).replace("{letter}", &letter.to_string())
     } else {
-        format!("选中 {letter} 字头（可多选）")
+        i18n::tr(ui.ctx(), TrKey::AppToggleLetterOn).replace("{letter}", &letter.to_string())
     };
     if ui
         .selectable_label(
@@ -443,28 +471,29 @@ fn code_filter_rows_ui(ui: &mut Ui, filter: &mut TrainCodeFilter, choices: &Filt
                 ui.spacing_mut().item_spacing.y = 3.0;
                 ui.horizontal_wrapped(|ui| {
                     let all_selected = letters.iter().all(|letter| filter.contains_letter(*letter));
+                    let locale = i18n::locale(ui.ctx());
                     let tip = if all_selected {
-                        format!(
-                            "取消{}（同时取消 {}）",
-                            class.label(),
-                            letters_text(&letters)
-                        )
+                        i18n::tr(ui.ctx(), TrKey::AppClassToggleOff)
+                            .replace("{class}", train_class_label(*class, locale))
+                            .replace("{letters}", &letters_text(&letters))
                     } else {
-                        format!(
-                            "选中{}：同时选上 {}（可再单独取消某个字头）",
-                            class.label(),
-                            letters_text(&letters)
-                        )
+                        i18n::tr(ui.ctx(), TrKey::AppClassToggleOn)
+                            .replace("{class}", train_class_label(*class, locale))
+                            .replace("{letters}", &letters_text(&letters))
                     };
                     // 类型按钮占住标签列，后面的字头 chip 才能和「出发 / 到达」等行对齐。
                     let toggle = ui
                         .allocate_ui_with_layout(
-                            egui::vec2(theme::RAIL_LABEL_WIDTH, ui.spacing().interact_size.y),
+                            egui::vec2(
+                                theme::rail_label_width(locale),
+                                ui.spacing().interact_size.y,
+                            ),
                             Layout::left_to_right(Align::Center),
                             |ui| {
                                 ui.selectable_label(
                                     all_selected,
-                                    RichText::new(class.label()).size(theme::FONT_META),
+                                    RichText::new(train_class_label(*class, locale))
+                                        .size(theme::FONT_META),
                                 )
                                 .on_hover_text(tip)
                             },
@@ -497,7 +526,11 @@ fn code_filter_rows_ui(ui: &mut Ui, filter: &mut TrainCodeFilter, choices: &Filt
                 ui.spacing_mut().item_spacing.x = theme::GAP_XS;
                 ui.spacing_mut().item_spacing.y = 3.0;
                 ui.horizontal_wrapped(|ui| {
-                    form_label_cell(ui, "其他", theme::RAIL_LABEL_WIDTH);
+                    form_label_cell(
+                        ui,
+                        i18n::tr(ui.ctx(), TrKey::AppFilterOther),
+                        theme::rail_label_width(i18n::locale(ui.ctx())),
+                    );
                     let mut changed = false;
                     for letter in others {
                         changed |= letter_filter_chip_ui(ui, filter, letter);
@@ -816,17 +849,20 @@ impl LltApp {
         config_path: PathBuf,
         platform: crate::Platform,
     ) -> Self {
-        // 配置读取失败只降级，不阻断启动：返回默认值 + 一句提示。
-        let (settings, config_warning) = config::load(&config_path);
         // 系统语言只探一次并缓存；没有平台探针（测试 / 特殊构造）时回落中文。
         let system_language = platform
             .system_locale
             .as_ref()
             .and_then(|probe| probe.language_tag());
+        // 配置读取失败只降级，不阻断启动：提示按初始界面语言输出。
+        let initial_locale =
+            config::load_ui_locale(&config_path).resolve(system_language.as_deref());
+        let (settings, config_warning) = config::load_with_locale(&config_path, initial_locale);
         let locale_choice = settings.ui.locale;
         let data_locale_choice = settings.data.locale;
         let locale = locale_choice.resolve(system_language.as_deref());
         fonts::install(&cc.egui_ctx, &platform.font_dirs, locale);
+        i18n::install(&cc.egui_ctx, locale);
         theme::install(&cc.egui_ctx, platform.pointer);
         // 输入法上屏发生在别的线程：先把界面句柄交给它，它才催得动帧。
         if let Some(ime) = &platform.ime {
@@ -1318,10 +1354,11 @@ impl LltApp {
             // 只读目录（Program Files、只读共享盘）会一直失败：提示一次就够。
             if !self.save_failed {
                 self.save_failed = true;
-                self.error = Some(format!(
-                    "保存配置失败（{}）：{err}。可以用 --config 或环境变量 LLT_CONFIG 换一个可写位置。",
-                    self.config_path.display()
-                ));
+                self.error = Some(
+                    ui_text(TrKey::AppSaveConfigFailed, self.locale)
+                        .replace("{path}", &self.config_path.display().to_string())
+                        .replace("{err}", &err.to_string()),
+                );
             }
         } else {
             self.save_failed = false;
@@ -1589,7 +1626,10 @@ impl LltApp {
             match db.search_trains(&query, None) {
                 Ok(rows) => rows,
                 Err(err) => {
-                    error = Some(format!("车次查询失败：{err}"));
+                    error = Some(
+                        ui_text(TrKey::AppTrainQueryFailed, self.locale)
+                            .replace("{err}", &err.to_string()),
+                    );
                     Vec::new()
                 }
             }
@@ -1625,22 +1665,42 @@ impl LltApp {
         if let Some(db) = &self.db {
             match db.station_suggestions(&query, STATION_SUGGESTIONS) {
                 Ok(rows) => suggestions = rows,
-                Err(err) => error = Some(format!("车站查询失败：{err}")),
+                Err(err) => {
+                    error = Some(
+                        ui_text(TrKey::AppStationQueryFailed, self.locale)
+                            .replace("{err}", &err.to_string()),
+                    )
+                }
             }
             if self.station_fuzzy {
                 match db.same_city_selection(&query) {
                     Ok(selection) => fuzzy_selection = selection,
-                    Err(err) => error = Some(format!("同城查询失败：{err}")),
+                    Err(err) => {
+                        error = Some(
+                            ui_text(TrKey::AppSameCityQueryFailed, self.locale)
+                                .replace("{err}", &err.to_string()),
+                        )
+                    }
                 }
             } else {
                 match db.find_station(&query) {
                     Ok(Some(name)) => match db.station_index(&name) {
                         Ok(Some(index)) => exact_station = Some((name, index)),
                         Ok(None) => {}
-                        Err(err) => error = Some(format!("车站查询失败：{err}")),
+                        Err(err) => {
+                            error = Some(
+                                ui_text(TrKey::AppStationQueryFailed, self.locale)
+                                    .replace("{err}", &err.to_string()),
+                            )
+                        }
                     },
                     Ok(None) => {}
-                    Err(err) => error = Some(format!("车站查询失败：{err}")),
+                    Err(err) => {
+                        error = Some(
+                            ui_text(TrKey::AppStationQueryFailed, self.locale)
+                                .replace("{err}", &err.to_string()),
+                        )
+                    }
                 }
             }
         }
@@ -1697,7 +1757,12 @@ impl LltApp {
         if let Some(db) = &self.db {
             match db.station_board_multi_on(&indices, date) {
                 Ok(rows) => board = rows,
-                Err(err) => error = Some(format!("读取车站时刻表失败：{err}")),
+                Err(err) => {
+                    error = Some(
+                        ui_text(TrKey::AppStationBoardFailed, self.locale)
+                            .replace("{err}", &err.to_string()),
+                    )
+                }
             }
         }
         self.set_station_board(board);
@@ -1746,7 +1811,12 @@ impl LltApp {
             if let Some(db) = &self.db {
                 match db.station_suggestions(&from, 8) {
                     Ok(rows) => self.od_suggestions = rows,
-                    Err(err) => self.error = Some(format!("车站查询失败：{err}")),
+                    Err(err) => {
+                        self.error = Some(
+                            ui_text(TrKey::AppStationQueryFailed, self.locale)
+                                .replace("{err}", &err.to_string()),
+                        )
+                    }
                 }
             }
             return;
@@ -1760,11 +1830,21 @@ impl LltApp {
         if self.od_fuzzy {
             match db.same_city_selection(&from) {
                 Ok(selection) => from_selection = selection,
-                Err(err) => error = Some(format!("同城查询失败：{err}")),
+                Err(err) => {
+                    error = Some(
+                        ui_text(TrKey::AppSameCityQueryFailed, self.locale)
+                            .replace("{err}", &err.to_string()),
+                    )
+                }
             }
             match db.same_city_selection(&to) {
                 Ok(selection) => to_selection = selection,
-                Err(err) => error = Some(format!("同城查询失败：{err}")),
+                Err(err) => {
+                    error = Some(
+                        ui_text(TrKey::AppSameCityQueryFailed, self.locale)
+                            .replace("{err}", &err.to_string()),
+                    )
+                }
             }
         } else {
             match db.find_station(&from) {
@@ -1773,10 +1853,20 @@ impl LltApp {
                         from_selection = Some(StationSelection::single(index, name));
                     }
                     Ok(None) => {}
-                    Err(err) => error = Some(format!("车站查询失败：{err}")),
+                    Err(err) => {
+                        error = Some(
+                            ui_text(TrKey::AppStationQueryFailed, self.locale)
+                                .replace("{err}", &err.to_string()),
+                        )
+                    }
                 },
                 Ok(None) => {}
-                Err(err) => error = Some(format!("车站查询失败：{err}")),
+                Err(err) => {
+                    error = Some(
+                        ui_text(TrKey::AppStationQueryFailed, self.locale)
+                            .replace("{err}", &err.to_string()),
+                    )
+                }
             }
             match db.find_station(&to) {
                 Ok(Some(name)) => match db.station_index(&name) {
@@ -1784,10 +1874,20 @@ impl LltApp {
                         to_selection = Some(StationSelection::single(index, name));
                     }
                     Ok(None) => {}
-                    Err(err) => error = Some(format!("车站查询失败：{err}")),
+                    Err(err) => {
+                        error = Some(
+                            ui_text(TrKey::AppStationQueryFailed, self.locale)
+                                .replace("{err}", &err.to_string()),
+                        )
+                    }
                 },
                 Ok(None) => {}
-                Err(err) => error = Some(format!("车站查询失败：{err}")),
+                Err(err) => {
+                    error = Some(
+                        ui_text(TrKey::AppStationQueryFailed, self.locale)
+                            .replace("{err}", &err.to_string()),
+                    )
+                }
             }
         }
         self.error = error;
@@ -1802,13 +1902,18 @@ impl LltApp {
             let query = if field == OdField::From { &from } else { &to };
             self.od_missing = Some(field);
             self.od_message = Some(if self.od_fuzzy {
-                format!("没有找到名为「{query}」的同城组或车站，点输入框挑候选。")
+                ui_text(TrKey::AppOdStationNotFoundFuzzy, self.locale).replace("{query}", query)
             } else {
-                format!("没有名为「{query}」的车站，点输入框挑候选站。")
+                ui_text(TrKey::AppOdStationNotFound, self.locale).replace("{query}", query)
             });
             match db.station_suggestions(query, 8) {
                 Ok(rows) => self.od_suggestions = rows,
-                Err(err) => self.error = Some(format!("车站查询失败：{err}")),
+                Err(err) => {
+                    self.error = Some(
+                        ui_text(TrKey::AppStationQueryFailed, self.locale)
+                            .replace("{err}", &err.to_string()),
+                    )
+                }
             }
             return;
         }
@@ -1841,8 +1946,7 @@ impl LltApp {
         let from_set: BTreeSet<i64> = from_indices.iter().copied().collect();
         let to_set: BTreeSet<i64> = to_indices.iter().copied().collect();
         if from_set == to_set {
-            self.od_message =
-                Some("出发与到达是同城/同一车站，请选择不同的城市或车站。".to_owned());
+            self.od_message = Some(ui_text(TrKey::AppOdSameStation, self.locale).to_owned());
             return;
         }
 
@@ -1858,11 +1962,19 @@ impl LltApp {
                 self.table_cursor = TableCursor::at(self.od_results.len());
                 self.od_truncated = truncated;
                 if self.od_results.is_empty() {
-                    self.od_message =
-                        Some(format!("没有找到 {from_title} → {to_title} 的直达车次。"));
+                    self.od_message = Some(
+                        ui_text(TrKey::AppOdNoDirect, self.locale)
+                            .replace("{from}", &from_title)
+                            .replace("{to}", &to_title),
+                    );
                 }
             }
-            Err(err) => self.error = Some(format!("站站查询失败：{err}")),
+            Err(err) => {
+                self.error = Some(
+                    ui_text(TrKey::AppOdQueryFailed, self.locale)
+                        .replace("{err}", &err.to_string()),
+                )
+            }
         }
     }
 
@@ -1895,7 +2007,12 @@ impl LltApp {
         };
         match outcome {
             Ok((plans, _)) => self.od_transfers = plans,
-            Err(err) => self.error = Some(format!("中转查询失败：{err}")),
+            Err(err) => {
+                self.error = Some(
+                    ui_text(TrKey::AppTransferQueryFailed, self.locale)
+                        .replace("{err}", &err.to_string()),
+                )
+            }
         }
     }
 
@@ -1930,11 +2047,14 @@ impl LltApp {
             let resolved = self
                 .db
                 .as_ref()
-                .and_then(|db| resolve_custom_station(db, &station_query));
+                .and_then(|db| resolve_custom_station(db, &station_query, self.locale));
             let Some((indices, label, multi)) = resolved else {
                 self.route_state.custom.resolved = None;
                 self.route_state.custom.resolved_multi = false;
-                self.route_state.custom.message = Some(format!("未找到换乘站：{station_query}"));
+                self.route_state.custom.message = Some(
+                    ui_text(TrKey::AppTransferStationNotFound, self.locale)
+                        .replace("{station_query}", &station_query),
+                );
                 return;
             };
             self.route_state.custom.resolved = Some(label);
@@ -1974,7 +2094,10 @@ impl LltApp {
         match outcome {
             Ok((plans, _)) => self.custom_transfers = plans,
             Err(err) => {
-                self.route_state.custom.message = Some(format!("定制中转查询失败：{err}"));
+                self.route_state.custom.message = Some(
+                    ui_text(TrKey::AppCustomTransferFailed, self.locale)
+                        .replace("{err}", &err.to_string()),
+                );
             }
         }
     }
@@ -1993,24 +2116,27 @@ impl LltApp {
             return self
                 .od_message
                 .clone()
-                .unwrap_or_else(|| "先输入出发站和到达站，再定制中转。".to_owned());
+                .unwrap_or_else(|| ui_text(TrKey::AppCustomNeedStations, self.locale).to_owned());
         }
         let min_wait = self.route_state.custom.min_wait_min.max(0);
         let max_wait_min = self.route_state.max_wait_min();
         if min_wait > max_wait_min {
-            return format!(
-                "最低时限 {min_wait} 分超过了换乘等待上限 {} 小时，没有方案；先调小最低时限或调大上限。",
-                self.route_state.max_wait_hours()
-            );
+            return ui_text(TrKey::AppCustomWaitTooLong, self.locale)
+                .replace("{min_wait}", &min_wait.to_string())
+                .replace("{max_wait}", &self.route_state.max_wait_hours().to_string());
         }
         let station_query = normalize_station(&self.route_state.custom.station);
         if station_query.is_empty() {
             let from = self.od_from.trim();
             let to = self.od_to.trim();
             return if self.custom_is_default() {
-                format!("没有找到 {from} → {to} 的直达或中转方案，换个日期或放宽换乘等待再试。")
+                ui_text(TrKey::AppNoOdPlanDefault, self.locale)
+                    .replace("{from}", from)
+                    .replace("{to}", to)
             } else {
-                format!("没有找到 {from} → {to} 的直达或中转方案，放宽换乘等待或接续条件再试。")
+                ui_text(TrKey::AppNoOdPlanCustom, self.locale)
+                    .replace("{from}", from)
+                    .replace("{to}", to)
             };
         }
         let station = self
@@ -2019,7 +2145,7 @@ impl LltApp {
             .resolved
             .as_deref()
             .unwrap_or(station_query.as_str());
-        format!("没有在 {station} 换乘并符合接续条件的方案，放宽等待或接续条件再试。")
+        ui_text(TrKey::AppNoTransferAtStation, self.locale).replace("{station}", station)
     }
 
     /// 定制模式的结果路线。
@@ -2126,7 +2252,12 @@ impl LltApp {
         if let Some(db) = &self.db {
             match db.train_detail(index) {
                 Ok(d) => detail = Some(d),
-                Err(err) => error = Some(format!("读取车次详情失败：{err}")),
+                Err(err) => {
+                    error = Some(
+                        ui_text(TrKey::AppTrainDetailFailed, self.locale)
+                            .replace("{err}", &err.to_string()),
+                    )
+                }
             }
             // 某类附加数据缺失时返回空数组，不影响停站表。
             extras.duties = db.duties_for(index).unwrap_or_default();
@@ -2356,7 +2487,10 @@ impl LltApp {
                             if let Some(label) = back_label.as_deref() {
                                 clicked = ui
                                     .add(egui::Button::new(meta(format!("← {label}"))))
-                                    .on_hover_text(format!("回到上一处：{label}"))
+                                    .on_hover_text(
+                                        i18n::tr(ui.ctx(), TrKey::AppBackTo)
+                                            .replace("{label}", label),
+                                    )
                                     .clicked();
                                 ui.add_space(theme::GAP_XS);
                             }
@@ -2398,8 +2532,10 @@ impl LltApp {
             |ui| {
                 let response = ui.label(job);
                 if let Some(version) = version {
-                    response
-                        .on_hover_text(format!("数据包版本 {version}（库内 meta.data_version）"));
+                    response.on_hover_text(
+                        i18n::tr(ui.ctx(), TrKey::AppDataVersionTip)
+                            .replace("{version}", &date_ymd(version)),
+                    );
                 }
             },
             |ui| {
@@ -2416,16 +2552,16 @@ impl LltApp {
                     && (!self.detail_open() || rail_with_detail_fits(width))
                 {
                     let label = if self.rail_collapsed {
-                        "左栏：收起"
+                        i18n::tr(ui.ctx(), TrKey::AppRailCollapsed)
                     } else {
-                        "左栏：展开"
+                        i18n::tr(ui.ctx(), TrKey::AppRailExpanded)
                     };
                     if ui
                         .add(egui::Button::new(meta(label)))
                         .on_hover_text(if self.rail_collapsed {
-                            "点击展开左栏"
+                            i18n::tr(ui.ctx(), TrKey::AppRailClickExpand)
                         } else {
-                            "点击收起左栏"
+                            i18n::tr(ui.ctx(), TrKey::AppRailClickCollapse)
                         })
                         .clicked()
                     {
@@ -2470,7 +2606,7 @@ impl LltApp {
                     ui,
                     ColumnTable {
                         salt: "od_results",
-                        title: "站站",
+                        title: ui_text(TrKey::TabOd, self.locale),
                         picked: &mut self.od_columns,
                         auto,
                     },
@@ -2483,7 +2619,7 @@ impl LltApp {
                 ui,
                 ColumnTable {
                     salt: "train_results",
-                    title: "车次",
+                    title: ui_text(TrKey::TabTrain, self.locale),
                     picked: &mut self.train_columns,
                     auto: columns::TrainColumn::auto(width),
                 },
@@ -2495,7 +2631,7 @@ impl LltApp {
                 ui,
                 ColumnTable {
                     salt: "station_board",
-                    title: "车站",
+                    title: ui_text(TrKey::TabStation, self.locale),
                     picked: &mut self.station_columns,
                     auto: columns::StationColumn::auto(width, self.station_selected.len() > 1),
                 },
@@ -2521,8 +2657,8 @@ impl LltApp {
         }
         let next = self.od_view.switched();
         let tip = match next {
-            OdView::Route => "路线视图（包含中转车次）",
-            OdView::Table => "表格视图",
+            OdView::Route => i18n::tr(ui.ctx(), TrKey::AppRouteViewTip),
+            OdView::Table => i18n::tr(ui.ctx(), TrKey::SwitchToTable),
         };
         if ui
             .add(egui::Button::new(meta(
@@ -2645,8 +2781,11 @@ impl LltApp {
         ui.separator();
         ui.add_space(theme::GAP_S);
         if ui
-            .add_sized([width, height], egui::Button::new(meta("展开")))
-            .on_hover_text("展开左栏，显示查询控件")
+            .add_sized(
+                [width, height],
+                egui::Button::new(meta(i18n::tr(ui.ctx(), TrKey::AppExpand))),
+            )
+            .on_hover_text(i18n::tr(ui.ctx(), TrKey::AppExpandRailTip))
             .clicked()
         {
             self.landscape_collapsed = false;
@@ -2667,6 +2806,7 @@ impl LltApp {
         if next != self.locale {
             self.locale = next;
             fonts::install(ctx, &self.platform.font_dirs, next);
+            i18n::install(ctx, next);
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(
                 ui_text(TrKey::AppTitle, next).to_owned(),
             ));
@@ -2718,21 +2858,31 @@ impl LltApp {
             let color = ui.visuals().hyperlink_color;
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(format!("发现新数据 {local} → {latest}"))
-                        .size(theme::FONT_META)
-                        .color(color),
+                    RichText::new(
+                        ui_text(TrKey::AppDataFound, self.locale)
+                            .replace("{local}", local)
+                            .replace("{latest}", latest),
+                    )
+                    .size(theme::FONT_META)
+                    .color(color),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     // 横幅上的按钮要按控件高度取尺寸：触摸屏上 `small_button` 那点高度手指点不中。
                     let size = egui::vec2(0.0, theme::control_height());
                     if ui
-                        .add(egui::Button::new(meta("忽略")).min_size(size))
+                        .add(
+                            egui::Button::new(meta(ui_text(TrKey::AppIgnore, self.locale)))
+                                .min_size(size),
+                        )
                         .clicked()
                     {
                         dismiss = Some(latest.to_owned());
                     }
                     if ui
-                        .add(egui::Button::new(meta("查看")).min_size(size))
+                        .add(
+                            egui::Button::new(meta(ui_text(TrKey::AppView, self.locale)))
+                                .min_size(size),
+                        )
                         .clicked()
                     {
                         view = true;
@@ -2759,7 +2909,10 @@ impl LltApp {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(error).size(theme::FONT_META).color(color));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.small_button("忽略").clicked() {
+                    if ui
+                        .small_button(ui_text(TrKey::AppIgnore, self.locale))
+                        .clicked()
+                    {
                         dismiss = true;
                     }
                 });
@@ -2839,7 +2992,7 @@ impl LltApp {
                 "train",
                 None,
                 &mut self.train_query,
-                "车次",
+                i18n::tr(ui.ctx(), TrKey::TabTrain),
                 field_width,
             );
             self.take_focus(ui, FocusField::Train, &response);
@@ -2877,7 +3030,7 @@ impl LltApp {
                         ui,
                         ColumnTable {
                             salt: "train_results",
-                            title: "车次",
+                            title: ui_text(TrKey::TabTrain, self.locale),
                             picked: &mut self.train_columns,
                             auto: columns::TrainColumn::auto(ui.available_width()),
                         },
@@ -2899,7 +3052,7 @@ impl LltApp {
                 None,
                 ColumnTable {
                     salt: "train_results",
-                    title: "车次",
+                    title: ui_text(TrKey::TabTrain, self.locale),
                     picked: &mut self.train_columns,
                     auto,
                 },
@@ -2948,7 +3101,11 @@ impl LltApp {
         let code = normalize_code(&self.train_query);
         if code.is_empty() {
             self.train_online.cancel();
-            empty_state(ui, "车次", "输入车次号开始查询，支持部分匹配（如 902）。");
+            empty_state(
+                ui,
+                ui_text(TrKey::TabTrain, self.locale),
+                i18n::tr(ui.ctx(), TrKey::AppTrainEmptyHint),
+            );
             return;
         }
         let date = self.dates.train;
@@ -2959,8 +3116,8 @@ impl LltApp {
                 self.train_online.cancel();
                 empty_state(
                     ui,
-                    "车次格式不正确",
-                    "车次号应为 0 或 1 个字母加数字，例如 G1、54。",
+                    i18n::tr(ui.ctx(), TrKey::AppTrainBadFormat),
+                    i18n::tr(ui.ctx(), TrKey::AppTrainBadFormatHint),
                 );
                 return;
             }
@@ -2974,7 +3131,11 @@ impl LltApp {
             .filter(|train| self.train_filter_code.matches_row(*train))
             .collect();
         if filtered_results.is_empty() {
-            empty_state(ui, "当前筛选没有车次", "调整筛选条件，或清除筛选。");
+            empty_state(
+                ui,
+                i18n::tr(ui.ctx(), TrKey::AppFilterNoTrains),
+                i18n::tr(ui.ctx(), TrKey::AppFilterNoTrainsHint),
+            );
             return;
         }
         let selected_ymd = ymd(self.dates.train);
@@ -3030,7 +3191,8 @@ impl LltApp {
             |ui, column, index| {
                 let train = rows[index];
                 let running = index < running_count;
-                let window = date_window(train.date_from, train.date_to);
+                let locale = i18n::locale(ui.ctx());
+                let window = date_window(locale, train.date_from, train.date_to);
                 match column {
                     Col::Status => status_cell(ui, running),
                     Col::Code => train_code_cell(ui, &train.code, Some(window.as_str())),
@@ -3039,7 +3201,11 @@ impl LltApp {
                     }
                     Col::Route => route_cell(ui, &train.first, &train.last),
                     Col::Km => right_label(ui, format!("{} km", train.total_km)),
-                    Col::Days => right_label(ui, format!("{} 天", train.days)),
+                    Col::Days => right_label(
+                        ui,
+                        i18n::tr(ui.ctx(), TrKey::AppDays)
+                            .replace("{days}", &train.days.to_string()),
+                    ),
                     Col::Date => {
                         ui.label(meta(window.clone()));
                     }
@@ -3081,9 +3247,11 @@ impl LltApp {
                         train_columns.as_deref(),
                     );
                 }
-                OnlineTrainState::Loading => {
-                    empty_state(ui, "本地没有这趟车", "正在向 12306 查询这趟车的时刻表…")
-                }
+                OnlineTrainState::Loading => empty_state(
+                    ui,
+                    i18n::tr(ui.ctx(), TrKey::AppTrainNotFoundLocal),
+                    i18n::tr(ui.ctx(), TrKey::AppTrainOnlineLoading),
+                ),
                 OnlineTrainState::Failed(error) => {
                     let error = error.to_owned();
                     // 先画失去借用的那一半：`train_online` 已经是 `&mut`，可以重试。
@@ -3092,8 +3260,8 @@ impl LltApp {
                 // 走到这里说明查询被取消了（清空输入 / 换库），按常规空状态收尾。
                 OnlineTrainState::Idle => empty_state(
                     ui,
-                    "没有匹配的车次",
-                    "试试完整车次（G1）或去掉前缀的车次号（54）。",
+                    i18n::tr(ui.ctx(), TrKey::AppNoMatchingTrains),
+                    i18n::tr(ui.ctx(), TrKey::AppNoMatchingTrainsHint),
                 ),
             }
         }
@@ -3143,17 +3311,28 @@ impl LltApp {
             false,
             |ui, column, _| match column {
                 Col::Status => status_cell(ui, true),
-                Col::Code => train_code_cell(ui, code, Some("在线时刻表（12306）")),
+                Col::Code => train_code_cell(
+                    ui,
+                    code,
+                    Some(i18n::tr(ui.ctx(), TrKey::AppOnlineTimetable)),
+                ),
                 Col::Kind => {
                     ui.add(egui::Label::new(kind).truncate());
                 }
                 Col::Route => route_cell(ui, first, last),
                 // 在线接口没有里程。
                 Col::Km => right_label(ui, "-"),
-                Col::Days => right_label(ui, format!("{} 天", timetable.days())),
+                Col::Days => right_label(
+                    ui,
+                    i18n::tr(ui.ctx(), TrKey::AppDays)
+                        .replace("{days}", &timetable.days().to_string()),
+                ),
                 Col::Date => {
-                    ui.label(meta(format!("{day} (在线)")).color(theme::accent(ui)))
-                        .on_hover_text("12306 在线查询日期");
+                    ui.label(
+                        meta(i18n::tr(ui.ctx(), TrKey::AppOnlineDate).replace("{day}", &day))
+                            .color(theme::accent(ui)),
+                    )
+                    .on_hover_text(i18n::tr(ui.ctx(), TrKey::AppOnlineDateTip));
                 }
             },
         );
@@ -3188,7 +3367,11 @@ impl LltApp {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = theme::GAP_XS;
             ui.spacing_mut().item_spacing.y = 3.0;
-            form_label_cell(ui, "车站", theme::RAIL_LABEL_WIDTH);
+            form_label_cell(
+                ui,
+                i18n::tr(ui.ctx(), TrKey::ColumnsStation),
+                theme::rail_label_width(i18n::locale(ui.ctx())),
+            );
             for option in &self.station_options {
                 let selected = self.station_selected.contains(&option.index);
                 if ui
@@ -3199,10 +3382,22 @@ impl LltApp {
                 }
             }
             ui.add_space(theme::GAP_S);
-            if ui.add(egui::Button::new(meta("全选"))).clicked() {
+            if ui
+                .add(egui::Button::new(meta(i18n::tr(
+                    ui.ctx(),
+                    TrKey::AppSelectAll,
+                ))))
+                .clicked()
+            {
                 select_all = true;
             }
-            if ui.add(egui::Button::new(meta("全不选"))).clicked() {
+            if ui
+                .add(egui::Button::new(meta(i18n::tr(
+                    ui.ctx(),
+                    TrKey::AppSelectNone,
+                ))))
+                .clicked()
+            {
                 select_none = true;
             }
         });
@@ -3306,7 +3501,9 @@ impl LltApp {
             .filter(|_| !bar)
             .map(|title| {
                 if self.station_options.len() > 1 {
-                    format!("{} · {} 站", title, self.station_selected.len())
+                    i18n::tr(ui.ctx(), TrKey::AppStationCount)
+                        .replace("{title}", title)
+                        .replace("{count}", &self.station_selected.len().to_string())
                 } else {
                     title.clone()
                 }
@@ -3330,7 +3527,7 @@ impl LltApp {
                 "station",
                 Some("station_candidates"),
                 &mut self.station_query,
-                "车站名",
+                i18n::tr(ui.ctx(), TrKey::AppStationName),
                 field_width,
             );
             self.take_focus(ui, FocusField::Station, &response);
@@ -3353,8 +3550,8 @@ impl LltApp {
                     "station_date",
                     Some(FuzzyToggle {
                         value: &mut self.station_fuzzy,
-                        label: "模糊站名",
-                        tip: "模糊搜索：按城市/同城组匹配，包含同城所有车站",
+                        label: i18n::tr(ui.ctx(), TrKey::AppFuzzyName),
+                        tip: i18n::tr(ui.ctx(), TrKey::AppStationFuzzyTip),
                     }),
                     !bar && !self.station_query.trim().is_empty(),
                     summary.clone(),
@@ -3369,7 +3566,7 @@ impl LltApp {
                         ui,
                         ColumnTable {
                             salt: "station_board",
-                            title: "车站",
+                            title: ui_text(TrKey::TabStation, self.locale),
                             picked: &mut self.station_columns,
                             auto: columns::StationColumn::auto(
                                 ui.available_width(),
@@ -3394,12 +3591,12 @@ impl LltApp {
                 "station_date",
                 Some(FuzzyToggle {
                     value: &mut self.station_fuzzy,
-                    label: "模糊站名",
-                    tip: "模糊搜索：按城市/同城组匹配，包含同城所有车站",
+                    label: i18n::tr(ui.ctx(), TrKey::AppFuzzyName),
+                    tip: i18n::tr(ui.ctx(), TrKey::AppStationFuzzyTip),
                 }),
                 ColumnTable {
                     salt: "station_board",
-                    title: "车站",
+                    title: ui_text(TrKey::TabStation, self.locale),
                     picked: &mut self.station_columns,
                     auto,
                 },
@@ -3522,24 +3719,32 @@ impl LltApp {
             if self.station_query.trim().is_empty() {
                 empty_state(
                     ui,
-                    "车站",
-                    "输入车站名或城市名，查询在该站/同城停靠的列车。",
+                    ui_text(TrKey::TabStation, self.locale),
+                    i18n::tr(ui.ctx(), TrKey::AppStationEmptyHint),
                 );
             } else {
                 empty_state(
                     ui,
-                    "没有找到这个车站或同城组",
-                    "点输入框从候选站里挑一个；模糊模式下输入城市名可查同城所有车站。",
+                    i18n::tr(ui.ctx(), TrKey::AppStationNotFound),
+                    i18n::tr(ui.ctx(), TrKey::AppStationNotFoundHint),
                 );
             }
             return;
         }
         if self.station_selected.is_empty() {
-            empty_state(ui, "未选择车站", "在车站筛选里勾选至少一个车站。");
+            empty_state(
+                ui,
+                i18n::tr(ui.ctx(), TrKey::AppNoStationSelected),
+                i18n::tr(ui.ctx(), TrKey::AppNoStationSelectedHint),
+            );
             return;
         }
         if self.station_board.is_empty() {
-            empty_state(ui, "所选车站暂无经停列车", "换一个车站，或检查数据库。");
+            empty_state(
+                ui,
+                i18n::tr(ui.ctx(), TrKey::AppNoStationTrains),
+                i18n::tr(ui.ctx(), TrKey::AppNoStationTrainsHint),
+            );
             return;
         }
         let filtered_board: Vec<&StationStop> = self
@@ -3548,7 +3753,11 @@ impl LltApp {
             .filter(|stop| self.station_filter_code.matches_row(*stop))
             .collect();
         if filtered_board.is_empty() {
-            empty_state(ui, "当前筛选没有车次", "调整筛选条件，或清除筛选。");
+            empty_state(
+                ui,
+                i18n::tr(ui.ctx(), TrKey::AppFilterNoTrains),
+                i18n::tr(ui.ctx(), TrKey::AppFilterNoTrainsHint),
+            );
             return;
         }
 
@@ -3654,7 +3863,10 @@ impl LltApp {
             |ui, column, index| {
                 let stop = rows[index];
                 let running = index < running_count;
-                let route = format!("{} → {} · 全程车次 {}", stop.first, stop.last, stop.code);
+                let route = i18n::tr(ui.ctx(), TrKey::AppStationRoute)
+                    .replace("{first}", &stop.first)
+                    .replace("{last}", &stop.last)
+                    .replace("{code}", &stop.code);
                 // 车站页的查询日是**到站日**（按「当日在本站有车」归类）：到达不再标
                 // 「+N 天」，只有跨零点的发车（23:57 到、00:08 发）才是第二天。
                 // 行程第几天仍看 `第 N 天` 那一列。
@@ -3665,8 +3877,16 @@ impl LltApp {
                     Col::Station => station_name_cell(ui, &stop.station),
                     Col::Arrive => time_cell(ui, &stop.arrive, 0),
                     Col::Depart => time_cell(ui, &stop.depart, depart_on / (24 * 60)),
-                    Col::Dwell => right_label(ui, format!("{} 分", stop.dwell_min)),
-                    Col::Day => right_label(ui, format!("第 {} 天", stop.arrive_day())),
+                    Col::Dwell => right_label(
+                        ui,
+                        i18n::tr(ui.ctx(), TrKey::AppDwell)
+                            .replace("{dwell}", &stop.dwell_min.to_string()),
+                    ),
+                    Col::Day => right_label(
+                        ui,
+                        i18n::tr(ui.ctx(), TrKey::AppDayIndex)
+                            .replace("{day}", &stop.arrive_day().to_string()),
+                    ),
                     Col::Km => right_label(ui, format!("{} km", stop.km)),
                     Col::Kind => {
                         ui.add(egui::Label::new(&stop.kind).truncate());
@@ -3742,10 +3962,21 @@ impl LltApp {
                     ui.spacing_mut().item_spacing.x = theme::GAP_S;
                     ui.spacing_mut().item_spacing.y = 3.0;
                     for (label, picked) in [
-                        ("出发", self.od_filter_from.as_deref()),
-                        ("到达", self.od_filter_to.as_deref()),
+                        (
+                            i18n::tr(ui.ctx(), TrKey::AppOrigin),
+                            self.od_filter_from.as_deref(),
+                        ),
+                        (
+                            i18n::tr(ui.ctx(), TrKey::AppDestination),
+                            self.od_filter_to.as_deref(),
+                        ),
                     ] {
-                        let text = format!("{label}：{}", picked.unwrap_or("全部"));
+                        let text = i18n::tr(ui.ctx(), TrKey::AppFilterSummary)
+                            .replace("{label}", label)
+                            .replace(
+                                "{picked}",
+                                picked.unwrap_or(i18n::tr(ui.ctx(), TrKey::AppAll)),
+                            );
                         if ui
                             .add(egui::Button::new(
                                 RichText::new(text).size(theme::FONT_META),
@@ -3755,7 +3986,14 @@ impl LltApp {
                             self.od_filter_open = true;
                         }
                     }
-                    if active && ui.add(egui::Button::new(meta("清除筛选"))).clicked() {
+                    if active
+                        && ui
+                            .add(egui::Button::new(meta(i18n::tr(
+                                ui.ctx(),
+                                TrKey::AppClearFilter,
+                            ))))
+                            .clicked()
+                    {
                         self.od_filter_from = None;
                         self.od_filter_to = None;
                         self.od_filter_code.clear();
@@ -3769,7 +4007,7 @@ impl LltApp {
                     ui.horizontal_wrapped(|ui| {
                         changed |= Self::filter_chips(
                             ui,
-                            "出发",
+                            i18n::tr(ui.ctx(), TrKey::AppOrigin),
                             &self.od_from_options,
                             &availability.from,
                             &mut self.od_filter_from,
@@ -3784,7 +4022,7 @@ impl LltApp {
                     ui.horizontal_wrapped(|ui| {
                         changed |= Self::filter_chips(
                             ui,
-                            "到达",
+                            i18n::tr(ui.ctx(), TrKey::AppDestination),
                             &self.od_to_options,
                             &availability.to,
                             &mut self.od_filter_to,
@@ -3797,14 +4035,27 @@ impl LltApp {
                         ui.add_space(theme::GAP_XS);
                     }
                     ui.horizontal_wrapped(|ui| {
-                        if active && ui.add(egui::Button::new(meta("清除筛选"))).clicked() {
+                        if active
+                            && ui
+                                .add(egui::Button::new(meta(i18n::tr(
+                                    ui.ctx(),
+                                    TrKey::AppClearFilter,
+                                ))))
+                                .clicked()
+                        {
                             self.od_filter_from = None;
                             self.od_filter_to = None;
                             self.od_filter_code.clear();
                             self.od_filter_open = false;
                             changed = true;
                         }
-                        if ui.add(egui::Button::new(meta("收起"))).clicked() {
+                        if ui
+                            .add(egui::Button::new(meta(i18n::tr(
+                                ui.ctx(),
+                                TrKey::AppCollapse,
+                            ))))
+                            .clicked()
+                        {
                             self.od_filter_open = false;
                         }
                     });
@@ -3832,7 +4083,7 @@ impl LltApp {
                 ui.spacing_mut().item_spacing.y = 3.0;
                 changed |= Self::filter_chips(
                     ui,
-                    "出发",
+                    i18n::tr(ui.ctx(), TrKey::AppOrigin),
                     &self.od_from_options,
                     &availability.from,
                     &mut self.od_filter_from,
@@ -3849,7 +4100,7 @@ impl LltApp {
                 ui.spacing_mut().item_spacing.y = 3.0;
                 changed |= Self::filter_chips(
                     ui,
-                    "到达",
+                    i18n::tr(ui.ctx(), TrKey::AppDestination),
                     &self.od_to_options,
                     &availability.to,
                     &mut self.od_filter_to,
@@ -3941,7 +4192,7 @@ impl LltApp {
                     "od-from",
                     Some("od_candidates_from"),
                     &mut self.od_from,
-                    "出发站",
+                    i18n::tr(ui.ctx(), TrKey::ColumnsFrom),
                     field_width,
                 );
                 self.take_focus(ui, FocusField::OdFrom, &from);
@@ -3970,7 +4221,7 @@ impl LltApp {
                             .min_size(egui::vec2(swap_width, swap_width))
                             .wrap_mode(egui::TextWrapMode::Extend),
                     )
-                    .on_hover_text("对调出发站与到达站");
+                    .on_hover_text(i18n::tr(ui.ctx(), TrKey::AppSwapStations));
                 if swap.clicked() {
                     std::mem::swap(&mut self.od_from, &mut self.od_to);
                     changed = true;
@@ -3985,7 +4236,7 @@ impl LltApp {
                     "od-to",
                     Some("od_candidates_to"),
                     &mut self.od_to,
-                    "到达站",
+                    i18n::tr(ui.ctx(), TrKey::ColumnsTo),
                     field_width,
                 );
                 self.take_focus(ui, FocusField::OdTo, &to);
@@ -4008,8 +4259,8 @@ impl LltApp {
                     "od_date",
                     Some(FuzzyToggle {
                         value: &mut self.od_fuzzy,
-                        label: "模糊站名",
-                        tip: "模糊搜索：出发/到达按城市或同城组匹配所有车站",
+                        label: i18n::tr(ui.ctx(), TrKey::AppFuzzyName),
+                        tip: i18n::tr(ui.ctx(), TrKey::AppOdFuzzyTip),
                     }),
                     !bar && can_clear,
                     None,
@@ -4027,7 +4278,7 @@ impl LltApp {
                         ui,
                         ColumnTable {
                             salt: "od_results",
-                            title: "站站",
+                            title: ui_text(TrKey::TabOd, self.locale),
                             picked: &mut self.od_columns,
                             auto,
                         },
@@ -4048,12 +4299,12 @@ impl LltApp {
                 "od_date",
                 Some(FuzzyToggle {
                     value: &mut self.od_fuzzy,
-                    label: "模糊站名",
-                    tip: "模糊搜索：出发/到达按城市或同城组匹配所有车站",
+                    label: i18n::tr(ui.ctx(), TrKey::AppFuzzyName),
+                    tip: i18n::tr(ui.ctx(), TrKey::AppOdFuzzyTip),
                 }),
                 ColumnTable {
                     salt: "od_results",
-                    title: "站站",
+                    title: ui_text(TrKey::TabOd, self.locale),
                     picked: &mut self.od_columns,
                     auto,
                 },
@@ -4232,7 +4483,7 @@ impl LltApp {
                 columns[1].horizontal_wrapped(|ui| {
                     changed |= Self::filter_chips(
                         ui,
-                        "出发",
+                        i18n::tr(ui.ctx(), TrKey::AppOrigin),
                         &self.od_from_options,
                         &availability.from,
                         &mut self.od_filter_from,
@@ -4246,7 +4497,7 @@ impl LltApp {
                 columns[1].horizontal_wrapped(|ui| {
                     changed |= Self::filter_chips(
                         ui,
-                        "到达",
+                        i18n::tr(ui.ctx(), TrKey::AppDestination),
                         &self.od_to_options,
                         &availability.to,
                         &mut self.od_filter_to,
@@ -4267,7 +4518,14 @@ impl LltApp {
                 if self.online_enabled {
                     online_status(ui, &mut self.online);
                 }
-                if had_filter && ui.add(egui::Button::new(meta("清除筛选"))).clicked() {
+                if had_filter
+                    && ui
+                        .add(egui::Button::new(meta(i18n::tr(
+                            ui.ctx(),
+                            TrKey::AppClearFilter,
+                        ))))
+                        .clicked()
+                {
                     self.od_filter_from = None;
                     self.od_filter_to = None;
                     self.od_filter_code.clear();
@@ -4290,11 +4548,14 @@ impl LltApp {
     /// 和查询区的三等分操作条同一套节奏。
     fn od_rail_sections(&mut self, ui: &mut Ui) {
         rail_divider(ui);
-        form_row(ui, "视图", |ui| {
+        form_row(ui, i18n::tr(ui.ctx(), TrKey::AppViewLabel), |ui| {
             let gap = theme::GAP_S;
             let width = ((ui.available_width() - gap) / 2.0).floor().max(48.0);
             let size = egui::vec2(width, theme::control_height());
-            for (view, label) in [(OdView::Table, "表格"), (OdView::Route, "路线")] {
+            for (view, label) in [
+                (OdView::Table, i18n::tr(ui.ctx(), TrKey::AppTableView)),
+                (OdView::Route, i18n::tr(ui.ctx(), TrKey::AppRouteView)),
+            ] {
                 if ui
                     .add(
                         egui::Button::new(meta(label))
@@ -4303,8 +4564,8 @@ impl LltApp {
                             .min_size(size),
                     )
                     .on_hover_text(match view {
-                        OdView::Table => "表格视图：显示直达车次",
-                        OdView::Route => "路线视图（含中转路线）",
+                        OdView::Table => i18n::tr(ui.ctx(), TrKey::AppTableViewTip),
+                        OdView::Route => i18n::tr(ui.ctx(), TrKey::AppRouteViewTip),
                     })
                     .clicked()
                 {
@@ -4331,7 +4592,7 @@ impl LltApp {
     /// 一个开关；现在只有分隔线 + 一行。
     fn od_rail_online(&mut self, ui: &mut Ui) {
         rail_divider(ui);
-        form_row(ui, "票务", |ui| {
+        form_row(ui, i18n::tr(ui.ctx(), TrKey::AppTickets), |ui| {
             let online = &mut self.online;
             let enabled = &mut self.online_enabled;
             ui.horizontal_wrapped(|ui| {
@@ -4413,7 +4674,7 @@ impl LltApp {
             {
                 ui.add_space(theme::GAP_XS);
                 let message = self.custom_empty_message();
-                empty_state(ui, "定制中转", &message);
+                empty_state(ui, i18n::tr(ui.ctx(), TrKey::AppCustomTransfer), &message);
                 return;
             }
             self.ensure_od_fares();
@@ -4426,18 +4687,24 @@ impl LltApp {
                 ui.add_space(theme::GAP_XS);
                 if self.od_plan_query.is_none() {
                     match self.od_message.as_deref() {
-                        Some(message) => empty_state(ui, "站站", message),
-                        None => empty_state(ui, "路线", "输入出发站和到达站，查出可以走的行程。"),
+                        Some(message) => {
+                            empty_state(ui, ui_text(TrKey::TabOd, self.locale), message)
+                        }
+                        None => empty_state(
+                            ui,
+                            i18n::tr(ui.ctx(), TrKey::AppRouteView),
+                            i18n::tr(ui.ctx(), TrKey::AppRouteEmptyHint),
+                        ),
                     }
                 } else {
                     let from = self.od_from.trim();
                     let to = self.od_to.trim();
                     empty_state(
                         ui,
-                        "路线",
-                        &format!(
-                            "没有找到 {from} → {to} 的直达或中转方案，换个日期或放宽换乘等待再试。"
-                        ),
+                        i18n::tr(ui.ctx(), TrKey::AppRouteView),
+                        &i18n::tr(ui.ctx(), TrKey::AppNoOdPlanDefault)
+                            .replace("{from}", from)
+                            .replace("{to}", to),
                     );
                 }
                 return;
@@ -4496,10 +4763,13 @@ impl LltApp {
         };
         if (!custom || custom_default) && self.od_truncated {
             // 与表格上方那句同一口径：截断发生在 `lltdb` 里，开场就交代一声。
+            let limit = OD_RESULT_LIMIT.to_string();
             ui.label(
-                meta(format!(
-                    "直达车次超过 {OD_RESULT_LIMIT} 趟，只显示前 {OD_RESULT_LIMIT} 趟"
-                ))
+                meta(
+                    i18n::tr(ui.ctx(), TrKey::AppDirectTruncated)
+                        .replace("{limit}", &limit)
+                        .replace("{limit}", &limit),
+                )
                 .weak(),
             );
             ui.add_space(theme::GAP_XS);
@@ -4731,11 +5001,17 @@ impl LltApp {
             // 结果区只有这半边：没查过时说「输入…」；查过但没直达 / 站名没解析出来时
             // 在这里显示 `od_message`；真的被筛选筛空时才说「当前筛选没有车次」。
             match self.od_message.as_deref() {
-                Some(message) => empty_state(ui, "站站", message),
-                None if self.od_results.is_empty() => {
-                    empty_state(ui, "站站", "输入出发站和到达站，查询可直达的列车。")
-                }
-                None => empty_state(ui, "当前筛选没有车次", "调整筛选条件，或清除筛选。"),
+                Some(message) => empty_state(ui, ui_text(TrKey::TabOd, self.locale), message),
+                None if self.od_results.is_empty() => empty_state(
+                    ui,
+                    ui_text(TrKey::TabOd, self.locale),
+                    i18n::tr(ui.ctx(), TrKey::AppOdEmptyHint),
+                ),
+                None => empty_state(
+                    ui,
+                    i18n::tr(ui.ctx(), TrKey::AppFilterNoTrains),
+                    i18n::tr(ui.ctx(), TrKey::AppFilterNoTrainsHint),
+                ),
             }
             return;
         }
@@ -4776,11 +5052,19 @@ impl LltApp {
             None
         } else if self.od_truncated {
             // 截断发生在 lltdb 里，且当日开行的已经优先保住，这里只报「还有更晚的」。
-            Some(format!(
-                "候选超过 {OD_RESULT_LIMIT} 趟，只显示前 {OD_RESULT_LIMIT} 趟"
-            ))
+            {
+                let limit = OD_RESULT_LIMIT.to_string();
+                Some(
+                    i18n::tr(ui.ctx(), TrKey::AppCandidatesTruncated)
+                        .replace("{limit}", &limit)
+                        .replace("{limit}", &limit),
+                )
+            }
         } else if filtered.len() != self.od_results.len() {
-            Some(format!("筛选前共 {} 趟", self.od_results.len()))
+            Some(
+                i18n::tr(ui.ctx(), TrKey::AppBeforeFilterCount)
+                    .replace("{count}", &self.od_results.len().to_string()),
+            )
         } else {
             None
         };
@@ -4908,11 +5192,11 @@ impl LltApp {
         selected: &mut Option<String>,
     ) -> bool {
         let mut changed = false;
-        form_label_cell(ui, label, theme::RAIL_LABEL_WIDTH);
+        form_label_cell(ui, label, theme::rail_label_width(i18n::locale(ui.ctx())));
         if ui
             .selectable_label(
                 selected.is_none(),
-                RichText::new("全部").size(theme::FONT_META),
+                RichText::new(i18n::tr(ui.ctx(), TrKey::AppAll)).size(theme::FONT_META),
             )
             .clicked()
         {
@@ -4931,7 +5215,9 @@ impl LltApp {
                 changed = true;
             }
             if !enabled {
-                response.on_disabled_hover_text(format!("另一侧已选车站没有到{option}的直达车次"));
+                response.on_disabled_hover_text(
+                    i18n::tr(ui.ctx(), TrKey::AppNoDirectToOption).replace("{option}", option),
+                );
             }
         }
         changed
@@ -5002,7 +5288,7 @@ impl LltApp {
     /// 站站页点进来时用的是行自己的车次号 + 站站页的查询日期（不是车次页输入框里那趟）。
     fn pending_detail_ui(&mut self, ui: &mut Ui, close_label: &str) {
         let Some((code, date)) = self.detail_pending.clone() else {
-            ui.label("未选择车次");
+            ui.label(i18n::tr(ui.ctx(), TrKey::AppNoTrainSelected));
             return;
         };
         let mut close = false;
@@ -5018,10 +5304,10 @@ impl LltApp {
                     |ui| {
                         ui.label(bold(&code).size(theme::FONT_CODE));
                         ui.add_space(theme::GAP_S);
-                        ui.label(meta(format!(
-                            "在线时刻表 · {} 开行（12306）",
-                            date_ymd(ymd(date))
-                        )));
+                        ui.label(meta(
+                            i18n::tr(ui.ctx(), TrKey::AppOnlineRunningTitle)
+                                .replace("{date}", &date_ymd(ymd(date))),
+                        ));
                     },
                     |ui| {
                         if ui.add(egui::Button::new(meta(close_label))).clicked() {
@@ -5034,7 +5320,10 @@ impl LltApp {
                                 .color(ui.visuals().hyperlink_color);
                             if ui
                                 .add(egui::Link::new(text))
-                                .on_hover_text(format!("返回 {previous}"))
+                                .on_hover_text(
+                                    i18n::tr(ui.ctx(), TrKey::AppBackToPrevious)
+                                        .replace("{previous}", previous),
+                                )
                                 .clicked()
                             {
                                 back = Some(*index);
@@ -5056,7 +5345,9 @@ impl LltApp {
                 ui.horizontal(|ui| {
                     ui.add(egui::Spinner::new().size(theme::FONT_META));
                     ui.add_space(theme::GAP_S);
-                    ui.label(meta(format!("正在向 12306 查询 {code} 的停站…")));
+                    ui.label(meta(
+                        i18n::tr(ui.ctx(), TrKey::AppQueryingStops).replace("{code}", &code),
+                    ));
                 });
                 // 请求在途：界面空闲时不会自己重绘，催一帧等结果。
                 ui.ctx().request_repaint_after(Duration::from_millis(200));
@@ -5123,10 +5414,8 @@ impl LltApp {
             available: !online,
         };
         let open = online.then(|| {
-            format!(
-                "在线时刻表 · {} 开行（12306）",
-                date_ymd(detail.summary.date_from)
-            )
+            i18n::tr(ui.ctx(), TrKey::AppOnlineRunningTitle)
+                .replace("{date}", &date_ymd(detail.summary.date_from))
         });
         let mut header = HeaderState {
             open,
@@ -5149,7 +5438,7 @@ impl LltApp {
                 &mut header,
                 ColumnTable {
                     salt: "train_stops",
-                    title: "停站表",
+                    title: i18n::tr(ui.ctx(), TrKey::AppStopsTable),
                     picked: &mut self.stop_columns,
                     auto: columns::StopColumn::auto(ui.available_width()),
                 },
@@ -5243,7 +5532,7 @@ impl LltApp {
                             &mut header,
                             ColumnTable {
                                 salt: "train_stops",
-                                title: "停站表",
+                                title: i18n::tr(ui.ctx(), TrKey::AppStopsTable),
                                 picked: &mut self.stop_columns,
                                 auto: columns::StopColumn::auto(ui.available_width()),
                             },
@@ -5324,7 +5613,7 @@ impl LltApp {
                 &mut header,
                 ColumnTable {
                     salt: "train_stops",
-                    title: "停站表",
+                    title: i18n::tr(ui.ctx(), TrKey::AppStopsTable),
                     picked: &mut self.stop_columns,
                     auto: columns::StopColumn::auto(ui.available_width()),
                 },
@@ -5335,17 +5624,17 @@ impl LltApp {
             // 别再补 `separator()`）；在线详情没有经由，画一条分隔线即可。
             // 开行计划和手机端一样内嵌在杂项下方，不放进入口条。
             if has_via {
-                let summary = via_entry_summary(&extras.via);
+                let summary = via_entry_summary(&extras.via, self.locale);
                 let entries = [Entry {
                     id: "via-side",
-                    title: "经由",
+                    title: i18n::tr(ui.ctx(), TrKey::AppVia),
                     summary: &summary,
                     hint: "",
                     arrow: Some(via_side_open),
                     hover: if via_side_open {
-                        "收起经由分栏"
+                        i18n::tr(ui.ctx(), TrKey::AppViaCollapse)
                     } else {
-                        "在右侧分出经由表"
+                        i18n::tr(ui.ctx(), TrKey::AppViaSplit)
                     },
                 }];
                 if entry_bar_ui(ui, &entries) == Some("via-side") {
@@ -5484,12 +5773,15 @@ impl LltApp {
                 .show(
                     ui,
                     |ui| {
-                        ui.label(bold("经由").size(theme::FONT_SECTION));
+                        ui.label(bold(i18n::tr(ui.ctx(), TrKey::AppVia)).size(theme::FONT_SECTION));
                         ui.add_space(theme::GAP_S);
                         ui.label(bold(&code).size(theme::FONT_BODY));
                     },
                     |ui| {
-                        if ui.add(egui::Button::new(meta("关闭"))).clicked() {
+                        if ui
+                            .add(egui::Button::new(meta(i18n::tr(ui.ctx(), TrKey::AppClose))))
+                            .clicked()
+                        {
                             close = true;
                         }
                     },
@@ -5505,7 +5797,10 @@ impl LltApp {
                 .show(
                     ui,
                     |ui| {
-                        ui.checkbox(&mut stations_only, meta("只看车站"));
+                        ui.checkbox(
+                            &mut stations_only,
+                            meta(i18n::tr(ui.ctx(), TrKey::AppStationsOnly)),
+                        );
                     },
                     |ui| {
                         ui.spacing_mut().item_spacing.x = theme::GAP_XS;
@@ -5628,7 +5923,7 @@ impl LltApp {
         // 悬停提示也写了去向，旁边再挂一句解释只是噪音。
         if ui
             .add(egui::Button::new(meta(format!("← {label}"))))
-            .on_hover_text(format!("返回 {label}"))
+            .on_hover_text(i18n::tr(ui.ctx(), TrKey::AppBackToLabel).replace("{label}", &label))
             .clicked()
         {
             go_back = true;
@@ -5650,8 +5945,16 @@ impl LltApp {
         let date = ymd(self.dates.get(self.tab));
         match find_train(db, code, date) {
             Ok(Some(index)) => self.select_train(index),
-            Ok(None) => self.error = Some(format!("交路里的车次 {code} 在数据里查不到")),
-            Err(err) => self.error = Some(format!("查询车次失败：{err}")),
+            Ok(None) => {
+                self.error =
+                    Some(ui_text(TrKey::AppDutyTrainNotFound, self.locale).replace("{code}", code))
+            }
+            Err(err) => {
+                self.error = Some(
+                    ui_text(TrKey::AppLookupTrainFailed, self.locale)
+                        .replace("{err}", &err.to_string()),
+                )
+            }
         }
     }
 }
@@ -5681,7 +5984,8 @@ impl eframe::App for LltApp {
         self.poll_data(ui.ctx());
         self.online.poll();
         // 查到的站对节流写回盘上（`FLUSH_EVERY`），下次同一查询首帧就能按真价排。
-        self.online.flush_fares(&self.fares_path, clock::today());
+        self.online
+            .flush_fares(&self.fares_path, clock::today(), self.locale);
         if let Some(warning) = self.online.take_fares_warning() {
             // 和配置写失败同一个口径：只说一次，不阻断使用。
             self.error = Some(warning);
@@ -5921,7 +6225,10 @@ impl LltApp {
                     .min_size(theme::DETAIL_MIN_WIDTH)
                     .max_size(detail_max)
                     .frame(theme::detail_frame(ui))
-                    .show(ui, |ui| self.detail_ui(ui, false, "关闭"));
+                    .show(ui, |ui| {
+                        let close = i18n::tr(ui.ctx(), TrKey::AppClose);
+                        self.detail_ui(ui, false, close);
+                    });
                 side_panels += shown.response.rect.width();
             } else {
                 // 窄屏：右侧栏会把结果表挤得不可用，改为底部详情面板。
@@ -5932,7 +6239,10 @@ impl LltApp {
                     .min_size(90.0)
                     .max_size(560.0)
                     .frame(theme::detail_frame(ui))
-                    .show(ui, |ui| self.detail_ui(ui, true, "关闭"));
+                    .show(ui, |ui| {
+                        let close = i18n::tr(ui.ctx(), TrKey::AppClose);
+                        self.detail_ui(ui, true, close);
+                    });
             }
         }
         set_side_panels_width(ui, side_panels);
@@ -5968,17 +6278,26 @@ impl LltApp {
                                 ui.horizontal(|ui| {
                                     if let Some(version) = self.data_version {
                                         ui.label(
-                                            theme::mono(format!("数据 {}", date_ymd(version)))
-                                                .weak(),
+                                            theme::mono(llt_i18n::data_version(
+                                                self.locale,
+                                                &date_ymd(version),
+                                            ))
+                                            .weak(),
                                         )
-                                        .on_hover_text("数据库版本 (meta.data_version)");
+                                        .on_hover_text(i18n::tr(ui.ctx(), TrKey::AppDbVersionTip));
                                     }
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         // 右到左：先放的在最右，所以「折叠」落在浅色右边、
                                         // 紧贴它要折叠的那一栏。
                                         if ui
-                                            .add(egui::Button::new(meta("折叠")))
-                                            .on_hover_text("收起左栏，只留标签页入口")
+                                            .add(egui::Button::new(meta(i18n::tr(
+                                                ui.ctx(),
+                                                TrKey::AppFold,
+                                            ))))
+                                            .on_hover_text(i18n::tr(
+                                                ui.ctx(),
+                                                TrKey::AppFoldRailTip,
+                                            ))
                                             .clicked()
                                         {
                                             self.landscape_collapsed = true;
@@ -6029,10 +6348,11 @@ impl LltApp {
                             ui.separator();
                             ui.horizontal(|ui| {
                                 if ui
-                                    .add(egui::Button::new(meta("收起左栏")))
-                                    .on_hover_text(
-                                        "把左栏收起来，结果区占满宽度（顶栏「参数」可以再展开）",
-                                    )
+                                    .add(egui::Button::new(meta(i18n::tr(
+                                        ui.ctx(),
+                                        TrKey::AppHideRail,
+                                    ))))
+                                    .on_hover_text(i18n::tr(ui.ctx(), TrKey::AppHideRailTip))
                                     .clicked()
                                 {
                                     self.rail_collapsed = true;
@@ -6227,10 +6547,11 @@ impl LltApp {
             return;
         }
         let count = self.filter_active_count(tab);
+        let locale = self.locale;
         let label = if count > 0 {
-            format!("筛选 · {count}")
+            ui_text(TrKey::AppFilterCount, locale).replace("{count}", &count.to_string())
         } else {
-            "筛选".to_owned()
+            ui_text(TrKey::AppFilter, locale).to_owned()
         };
         let height = theme::bar_height() - 8.0;
         let mut button = egui::Button::new(meta(label))
@@ -6335,13 +6656,17 @@ impl LltApp {
                     ui,
                     |ui| {
                         ui.label(
-                            bold(format!("筛选 · {}", tab.label(locale))).size(theme::FONT_SECTION),
+                            bold(
+                                ui_text(TrKey::AppFilterSheetTitle, locale)
+                                    .replace("{tab}", tab.label(locale)),
+                            )
+                            .size(theme::FONT_SECTION),
                         );
                     },
                     |ui| {
                         if ui
                             .add(
-                                egui::Button::new(setting_label("完成"))
+                                egui::Button::new(setting_label(ui_text(TrKey::AppDone, locale)))
                                     .min_size(egui::vec2(0.0, theme::control_height())),
                             )
                             .clicked()
@@ -6385,7 +6710,7 @@ impl LltApp {
             if ui
                 .add_enabled(
                     active,
-                    egui::Button::new(setting_label("清除筛选"))
+                    egui::Button::new(setting_label(i18n::tr(ui.ctx(), TrKey::AppClearFilter)))
                         .min_size(egui::vec2(ui.available_width(), height)),
                 )
                 .clicked()
@@ -6451,13 +6776,19 @@ impl LltApp {
                     .show(
                         ui,
                         |ui| {
-                            ui.label(bold("定制中转").size(theme::FONT_SECTION));
+                            ui.label(
+                                bold(i18n::tr(ui.ctx(), TrKey::AppCustomTransfer))
+                                    .size(theme::FONT_SECTION),
+                            );
                         },
                         |ui| {
                             if ui
                                 .add(
-                                    egui::Button::new(setting_label("关闭"))
-                                        .min_size(egui::vec2(0.0, theme::control_height())),
+                                    egui::Button::new(setting_label(i18n::tr(
+                                        ui.ctx(),
+                                        TrKey::AppClose,
+                                    )))
+                                    .min_size(egui::vec2(0.0, theme::control_height())),
                                 )
                                 .clicked()
                             {
@@ -6507,14 +6838,24 @@ impl LltApp {
                         if first
                             .add_enabled(
                                 has_conditions,
-                                egui::Button::new(setting_label("清除条件")).min_size(size),
+                                egui::Button::new(setting_label(ui_text(
+                                    TrKey::AppClearConditions,
+                                    self.locale,
+                                )))
+                                .min_size(size),
                             )
                             .clicked()
                         {
                             clear = true;
                         }
                         if second
-                            .add(egui::Button::new(setting_label("完成")).min_size(size))
+                            .add(
+                                egui::Button::new(setting_label(ui_text(
+                                    TrKey::AppDone,
+                                    self.locale,
+                                )))
+                                .min_size(size),
+                            )
                             .clicked()
                         {
                             close = true;
@@ -6560,7 +6901,7 @@ impl LltApp {
                 ui,
                 ColumnTable {
                     salt: "od_results",
-                    title: "站站",
+                    title: ui_text(TrKey::TabOd, self.locale),
                     picked: &mut self.od_columns,
                     auto,
                 },
@@ -6575,8 +6916,12 @@ impl LltApp {
         // 失败时只给一个「重试」，原文（「失败，在线数据不可用：…」）进悬停：
         // 这句话太长，摆在底栏里不是折行就是挤掉计数。
         if self.online.has_error() {
-            let hover = self.online.status().unwrap_or_default();
-            if ui.small_button("重试").on_hover_text(hover).clicked() {
+            let hover = self.online.status(self.locale).unwrap_or_default();
+            if ui
+                .small_button(i18n::tr(ui.ctx(), TrKey::CellsRetry))
+                .on_hover_text(hover)
+                .clicked()
+            {
                 self.online.retry();
             }
         }
@@ -6585,7 +6930,7 @@ impl LltApp {
         // 不能让它把计数拖成两行（窄屏实测被裁成「6」「4」碎片）。
         let (running, not_running) = self.running_split();
         let font = egui::FontId::proportional(theme::FONT_META);
-        let note = self.online.status().filter(|status| {
+        let note = self.online.status(self.locale).filter(|status| {
             let needed = counts_width(ui, running, not_running)
                 + text_width(ui, NOTE_SEPARATOR, font.clone())
                 + text_width(ui, status, font.clone());
@@ -6618,7 +6963,7 @@ impl LltApp {
                 ui,
                 ColumnTable {
                     salt: "train_results",
-                    title: "车次",
+                    title: ui_text(TrKey::TabTrain, self.locale),
                     picked: &mut self.train_columns,
                     auto: columns::TrainColumn::auto(ui.available_width()),
                 },
@@ -6644,7 +6989,7 @@ impl LltApp {
                 ui,
                 ColumnTable {
                     salt: "station_board",
-                    title: "车站",
+                    title: ui_text(TrKey::TabStation, self.locale),
                     picked: &mut self.station_columns,
                     auto: columns::StationColumn::auto(
                         ui.available_width(),
@@ -7174,11 +7519,11 @@ impl LltApp {
         if wide {
             settings_column_picker_row(
                 ui,
-                "站站",
+                ui_text(TrKey::TabOd, self.locale),
                 label_width,
                 ColumnTable {
                     salt: "od_results",
-                    title: "站站",
+                    title: ui_text(TrKey::TabOd, self.locale),
                     picked: &mut self.od_columns,
                     auto: od_auto,
                 },
@@ -7188,11 +7533,11 @@ impl LltApp {
             );
             settings_column_picker_row(
                 ui,
-                "车次",
+                ui_text(TrKey::TabTrain, self.locale),
                 label_width,
                 ColumnTable {
                     salt: "train_results",
-                    title: "车次",
+                    title: ui_text(TrKey::TabTrain, self.locale),
                     picked: &mut self.train_columns,
                     auto: train_auto,
                 },
@@ -7202,11 +7547,11 @@ impl LltApp {
             );
             settings_column_picker_row(
                 ui,
-                "车站",
+                ui_text(TrKey::TabStation, self.locale),
                 label_width,
                 ColumnTable {
                     salt: "station_board",
-                    title: "车站",
+                    title: ui_text(TrKey::TabStation, self.locale),
                     picked: &mut self.station_columns,
                     auto: station_auto,
                 },
@@ -7216,11 +7561,11 @@ impl LltApp {
             );
             settings_column_picker_row(
                 ui,
-                "停站",
+                i18n::tr(ui.ctx(), TrKey::AppStops),
                 label_width,
                 ColumnTable {
                     salt: "train_stops",
-                    title: "停站",
+                    title: i18n::tr(ui.ctx(), TrKey::AppStops),
                     picked: &mut self.stop_columns,
                     auto: stop_auto,
                 },
@@ -7230,17 +7575,22 @@ impl LltApp {
             );
         } else {
             // 手机 / 窄屏：四项排成两栏两行，省掉一半纵向高度。
+            let locale = self.locale;
+            let od_title = ui_text(TrKey::TabOd, locale);
+            let train_title = ui_text(TrKey::TabTrain, locale);
+            let station_title = ui_text(TrKey::TabStation, locale);
+            let stops_title = i18n::tr(ui.ctx(), TrKey::AppStops);
             ui.columns(2, |columns| {
                 let (left_cols, right_cols) = columns.split_at_mut(1);
                 let left = &mut left_cols[0];
                 let right = &mut right_cols[0];
                 settings_column_picker_row(
                     left,
-                    "站站",
+                    od_title,
                     label_width,
                     ColumnTable {
                         salt: "od_results",
-                        title: "站站",
+                        title: od_title,
                         picked: &mut self.od_columns,
                         auto: od_auto,
                     },
@@ -7250,11 +7600,11 @@ impl LltApp {
                 );
                 settings_column_picker_row(
                     right,
-                    "车次",
+                    train_title,
                     label_width,
                     ColumnTable {
                         salt: "train_results",
-                        title: "车次",
+                        title: train_title,
                         picked: &mut self.train_columns,
                         auto: train_auto,
                     },
@@ -7266,11 +7616,11 @@ impl LltApp {
                 right.add_space(theme::GAP_XS);
                 settings_column_picker_row(
                     left,
-                    "车站",
+                    station_title,
                     label_width,
                     ColumnTable {
                         salt: "station_board",
-                        title: "车站",
+                        title: station_title,
                         picked: &mut self.station_columns,
                         auto: station_auto,
                     },
@@ -7280,11 +7630,11 @@ impl LltApp {
                 );
                 settings_column_picker_row(
                     right,
-                    "停站",
+                    stops_title,
                     label_width,
                     ColumnTable {
                         salt: "train_stops",
-                        title: "停站",
+                        title: stops_title,
                         picked: &mut self.stop_columns,
                         auto: stop_auto,
                     },
@@ -7298,9 +7648,9 @@ impl LltApp {
         let confirmed = confirm_action(
             ui,
             egui::Id::unique("settings_reset_tables"),
-            "恢复默认列与列宽",
-            "确认清除四张结果表的自定义列与列宽？",
-            "确认重置",
+            ui_text(TrKey::AppResetTables, self.locale),
+            ui_text(TrKey::AppResetTablesPrompt, self.locale),
+            ui_text(TrKey::AppConfirmReset, self.locale),
         );
         if confirmed {
             self.reset_table_columns(ui.ctx());
@@ -7333,7 +7683,7 @@ impl LltApp {
         setting_heading(ui, ui_text(TrKey::SettingsStartup, self.locale));
         ui.checkbox(
             &mut self.check_updates_on_startup,
-            setting_label("启动时检查数据更新"),
+            setting_label(ui_text(TrKey::AppStartupUpdate, self.locale)),
         );
     }
 
@@ -7342,13 +7692,13 @@ impl LltApp {
         setting_heading(ui, ui_text(TrKey::SettingsHistory, self.locale));
         let label_width = theme::SETTING_LABEL_WIDTH;
         ui.horizontal(|ui| {
-            setting_label_cell(ui, "已记录", label_width);
-            ui.label(setting_label(format!(
-                "车次 {} · 车站 {} · 站站 {}",
-                self.history.train.len(),
-                self.history.station.len(),
-                self.history.od.len()
-            )));
+            setting_label_cell(ui, ui_text(TrKey::AppRecorded, self.locale), label_width);
+            ui.label(setting_label(
+                ui_text(TrKey::AppHistorySummary, self.locale)
+                    .replace("{trains}", &self.history.train.len().to_string())
+                    .replace("{stations}", &self.history.station.len().to_string())
+                    .replace("{od}", &self.history.od.len().to_string()),
+            ));
         });
         if self.history.is_empty() {
             return;
@@ -7357,9 +7707,9 @@ impl LltApp {
         let confirmed = confirm_action(
             ui,
             egui::Id::unique("settings_clear_history"),
-            "清空搜索历史",
-            "确认清空三个查询页的全部搜索历史？当前查询词与结果不受影响。",
-            "确认清空",
+            ui_text(TrKey::AppClearHistory, self.locale),
+            ui_text(TrKey::AppClearHistoryPrompt, self.locale),
+            ui_text(TrKey::AppConfirmClear, self.locale),
         );
         if confirmed {
             self.history.clear();
@@ -7375,22 +7725,32 @@ impl LltApp {
     fn config_about_ui(&mut self, ui: &mut Ui, wide: bool) {
         setting_heading(ui, ui_text(TrKey::SettingsAboutHeading, self.locale));
         let backend = if self.platform.active_gpu.is_empty() {
-            "未知".to_owned()
+            ui_text(TrKey::AppUnknown, self.locale).to_owned()
         } else {
             self.platform.active_gpu.clone()
         };
         let version = env!("CARGO_PKG_VERSION");
-        let info_label_width = theme::SETTING_META_LABEL_WIDTH;
-        setting_info_row(ui, "应用版本", version.to_owned(), info_label_width);
-        setting_info_row(ui, "当前渲染", backend, info_label_width);
+        let info_label_width = theme::setting_meta_label_width(self.locale);
+        setting_info_row(
+            ui,
+            ui_text(TrKey::AppVersion, self.locale),
+            version.to_owned(),
+            info_label_width,
+        );
+        setting_info_row(
+            ui,
+            ui_text(TrKey::AppCurrentRenderer, self.locale),
+            backend,
+            info_label_width,
+        );
         settings_config_path_ui(ui, &self.config_path, info_label_width, !wide);
         ui.add_space(if wide { theme::GAP_S } else { theme::GAP_XS });
         let confirmed = confirm_action(
             ui,
             egui::Id::unique("settings_reset_defaults"),
-            "恢复默认设置",
-            "确认恢复默认外观、渲染后端、表格列与启动项？查询词、数据库与搜索历史不受影响。",
-            "确认恢复",
+            ui_text(TrKey::AppResetDefaults, self.locale),
+            ui_text(TrKey::AppResetDefaultsPrompt, self.locale),
+            ui_text(TrKey::AppConfirmRestore, self.locale),
         );
         if confirmed {
             self.reset_display_settings(ui.ctx());
@@ -7424,7 +7784,8 @@ impl LltApp {
     /// 推进数据页的后台任务（每帧一次，不等数据页被绘制）。
     fn poll_data(&mut self, ctx: &egui::Context) {
         let mut outcome = crate::data::DataOutcome::default();
-        self.data.poll(&self.db_path, &mut outcome);
+        self.data
+            .poll(&self.db_path, &mut outcome, i18n::locale(ctx));
         self.apply_data_outcome(outcome);
         if self.data.busy() {
             // 任务没结束前偶尔催一帧：界面空闲时不会自己重绘，进度与结果就没人来收。
@@ -7440,7 +7801,8 @@ impl LltApp {
     /// 停站表又拿 `available_height()` 算行数，两者互相喂——手指按住不放（每帧都在
     /// 重绘）时整页会一路往上跑。
     fn detail_page_ui(&mut self, ui: &mut Ui) {
-        self.detail_ui(ui, true, "返回");
+        let back = ui_text(TrKey::AppBack, self.locale);
+        self.detail_ui(ui, true, back);
     }
 
     /// 触屏的经由页：和车次详情一样是整页，替换列表与详情，不叠模态。
@@ -7484,11 +7846,18 @@ fn date_picker(ui: &mut Ui, date: &mut Date, salt: &'static str) -> bool {
     // 日期后面固定跟星期：只看「12-03」看不出是周几，排行程时要现算。
     // 星期必须整块不折行：剩余宽度不够时由外层 `horizontal_wrapped` 把整个「周五」
     // 挪到下一行；之前默认逐字折行会把「周 / 五」拆开，两半各占一行，行距也塌了。
-    ui.add(egui::Label::new(meta(weekday_cn(*date)).weak()).wrap_mode(egui::TextWrapMode::Extend));
+    let locale = i18n::locale(ui.ctx());
+    ui.add(
+        egui::Label::new(meta(weekday_label(*date, locale)).weak())
+            .wrap_mode(egui::TextWrapMode::Extend),
+    );
     let current_date = clock::today();
     if *date != current_date {
         ui.add_space(theme::GAP_XS);
-        if ui.add(egui::Button::new(meta("今天"))).clicked() {
+        if ui
+            .add(egui::Button::new(meta(ui_text(TrKey::AppToday, locale))))
+            .clicked()
+        {
             *date = current_date;
             changed = true;
         }
@@ -7512,11 +7881,11 @@ enum HistoryEntry {
 }
 
 impl HistoryEntry {
-    fn label(&self) -> String {
+    fn label(&self, locale: Locale) -> String {
         match self {
             Self::Train(code) => code.clone(),
             Self::Station(name) => name.clone(),
-            Self::Od(query) => query.label(),
+            Self::Od(query) => query.label(locale),
         }
     }
 
@@ -7584,7 +7953,9 @@ fn query_row_tail(
         out.fuzzy_changed = ui.checkbox(value, meta(label)).on_hover_text(tip).changed();
     }
     if clear {
-        out.cleared = ui.add(egui::Button::new(meta("清空"))).clicked();
+        out.cleared = ui
+            .add(egui::Button::new(meta(i18n::tr(ui.ctx(), TrKey::AppClear))))
+            .clicked();
     }
     if let Some(summary) = summary {
         ui.label(meta(summary).weak());
@@ -7631,7 +8002,8 @@ fn rail_query_options_ui<C: Copy + PartialEq + Send + Sync + 'static + ColumnGro
 ) -> RailOptionsResponse {
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = theme::GAP_S;
-        let date_changed = form_row(ui, "日期", |ui| {
+        let locale = i18n::locale(ui.ctx());
+        let date_changed = form_row(ui, ui_text(TrKey::AppDateLabel, locale), |ui| {
             // 栏宽压到最小（300）又遇到非今天的日期时，「今天」按钮放不下也不会被裁掉。
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = theme::GAP_S;
@@ -7640,7 +8012,7 @@ fn rail_query_options_ui<C: Copy + PartialEq + Send + Sync + 'static + ColumnGro
             .inner
         });
         let fuzzy_changed = fuzzy.is_some_and(|FuzzyToggle { value, label, tip }| {
-            form_row(ui, "匹配", |ui| {
+            form_row(ui, ui_text(TrKey::AppMatchLabel, locale), |ui| {
                 ui.checkbox(value, meta(label)).on_hover_text(tip).changed()
             })
         });
@@ -7654,14 +8026,17 @@ fn rail_query_options_ui<C: Copy + PartialEq + Send + Sync + 'static + ColumnGro
             history_action = history_button_ui(ui, tab, history, Some(size));
             column_picker_sized(ui, table, all, spec, screen, size);
             if ui
-                .add_enabled(can_clear, egui::Button::new(meta("清空")).min_size(size))
+                .add_enabled(
+                    can_clear,
+                    egui::Button::new(meta(ui_text(TrKey::AppClear, locale))).min_size(size),
+                )
                 .clicked()
             {
                 cleared = true;
             }
         });
         if let Some(summary) = summary {
-            form_row(ui, "当前", |ui| {
+            form_row(ui, ui_text(TrKey::AppCurrentLabel, locale), |ui| {
                 ui.label(meta(summary).weak());
             });
         }
@@ -7949,12 +8324,20 @@ pub(crate) fn normalize_station(input: &str) -> String {
 /// 返回 `(station_index 列表, 展示文案, 是否多站)`。判据：`same_city_selection`
 /// 查到站名且标题不是输入本身（如输入「北京南」返回组标题「北京」）时按单站；
 /// 输入就是组名（如「北京」）时按整组。
-fn resolve_custom_station(db: &Db, query: &str) -> Option<(Vec<i64>, String, bool)> {
+fn resolve_custom_station(
+    db: &Db,
+    query: &str,
+    locale: Locale,
+) -> Option<(Vec<i64>, String, bool)> {
     let selection = db.same_city_selection(query).ok()??;
     if let Some(index) = db.station_index(query).ok().flatten()
         && selection.title != query
     {
-        return Some((vec![index], format!("{query}（单站）"), false));
+        return Some((
+            vec![index],
+            ui_text(TrKey::AppSingleStation, locale).replace("{name}", query),
+            false,
+        ));
     }
     let indices: Vec<i64> = selection
         .stations
@@ -7966,25 +8349,32 @@ fn resolve_custom_station(db: &Db, query: &str) -> Option<(Vec<i64>, String, boo
     }
     if indices.len() == 1 {
         let name = &selection.stations[0].name;
-        return Some((indices, format!("{name}（单站）"), false));
+        return Some((
+            indices,
+            ui_text(TrKey::AppSingleStation, locale).replace("{name}", name),
+            false,
+        ));
     }
+    let sep = match locale {
+        Locale::En => ", ",
+        _ => "、",
+    };
     let mut preview = selection
         .stations
         .iter()
         .take(2)
         .map(|choice| choice.name.as_str())
         .collect::<Vec<_>>()
-        .join("、");
+        .join(sep);
     if selection.stations.len() > 2 {
-        preview.push_str(" 等");
+        preview = ui_text(TrKey::AppStationListPreviewMore, locale).replace("{preview}", &preview);
     }
     Some((
         indices,
-        format!(
-            "{}（{} 站：{preview}）",
-            selection.title,
-            selection.stations.len()
-        ),
+        ui_text(TrKey::AppStationListPreview, locale)
+            .replace("{title}", &selection.title)
+            .replace("{count}", &selection.stations.len().to_string())
+            .replace("{preview}", &preview),
         true,
     ))
 }
@@ -8043,7 +8433,12 @@ pub(crate) fn form_row_with_width<R>(
 
 /// 桌面左栏的一行表单：左侧固定宽短标签，右侧控件（整行从同一条竖线开始）。
 pub(crate) fn form_row<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
-    form_row_with_width(ui, label, theme::RAIL_LABEL_WIDTH, add)
+    form_row_with_width(
+        ui,
+        label,
+        theme::rail_label_width(i18n::locale(ui.ctx())),
+        add,
+    )
 }
 
 /// 左栏里的一小节之间那条细线（标题不再单独占一行，跟控件并在同一行）。
@@ -8064,21 +8459,6 @@ fn time_cell(ui: &mut Ui, time: &str, offset_days: i64) {
     if offset_days > 0 {
         // 站站/车站结果表的列很窄，「+1」就够了（「天」在详情/表头里有说明）。
         ui.label(meta(format!("+{offset_days}")).weak());
-    }
-}
-
-pub(crate) fn fmt_duration(minutes: i64) -> String {
-    let minutes = minutes.max(0);
-    let days = minutes / 1440;
-    let hours = (minutes % 1440) / 60;
-    let mins = minutes % 60;
-
-    if days > 0 {
-        format!("{days}天{hours}小时{mins:02}分")
-    } else if hours > 0 {
-        format!("{hours}小时{mins:02}分")
-    } else {
-        format!("{mins}分")
     }
 }
 
@@ -8192,10 +8572,11 @@ fn settings_config_path_ui(ui: &mut Ui, path: &std::path::Path, label_width: f32
     let copy_id = egui::Id::unique("settings_copy_config_path");
     let copied_at = ui.data(|data| data.get_temp::<Instant>(copy_id));
     let recently = copied_at.is_some_and(|at| at.elapsed() < Duration::from_secs(2));
+    let locale = i18n::locale(ui.ctx());
     let label = if recently {
-        "已复制"
+        ui_text(TrKey::AppCopied, locale)
     } else {
-        "复制路径"
+        ui_text(TrKey::AppCopyPath, locale)
     };
     let copy = |ui: &mut Ui| {
         if ui.add(egui::Button::new(setting_label(label))).clicked() {
@@ -8206,7 +8587,7 @@ fn settings_config_path_ui(ui: &mut Ui, path: &std::path::Path, label_width: f32
     };
     if compact {
         ui.horizontal(|ui| {
-            setting_meta_label_cell(ui, "配置文件", label_width);
+            setting_meta_label_cell(ui, ui_text(TrKey::AppConfigFile, locale), label_width);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 copy(ui);
                 ui.add(egui::Label::new(theme::mono(compact_path_text(path))).truncate())
@@ -8215,7 +8596,7 @@ fn settings_config_path_ui(ui: &mut Ui, path: &std::path::Path, label_width: f32
         });
     } else {
         ui.horizontal_top(|ui| {
-            setting_meta_label_cell(ui, "配置文件", label_width);
+            setting_meta_label_cell(ui, ui_text(TrKey::AppConfigFile, locale), label_width);
             ui.vertical(|ui| {
                 ui.add(egui::Label::new(theme::mono(path_text.clone())).wrap());
                 copy(ui);
@@ -8263,7 +8644,13 @@ fn confirm_action(
         if ui.add(egui::Button::new(bold(confirm_label))).clicked() {
             confirmed = true;
         }
-        if ui.add(egui::Button::new(setting_label("取消"))).clicked() {
+        if ui
+            .add(egui::Button::new(setting_label(i18n::tr(
+                ui.ctx(),
+                TrKey::AppCancel,
+            ))))
+            .clicked()
+        {
             ui.data_mut(|data| data.remove_temp::<bool>(id));
         }
     });
@@ -8529,14 +8916,18 @@ fn history_button_ui(
     let popup_id = history_popup_id(tab);
     let was_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
     let enabled = !items.is_empty();
+    let locale = i18n::locale(ui.ctx());
     let size = min_size
         .unwrap_or_else(|| egui::vec2(theme::chip_height() * 1.6, ui.spacing().interact_size.y));
     let button = ui
-        .add_enabled(enabled, egui::Button::new(meta("历史")).min_size(size))
+        .add_enabled(
+            enabled,
+            egui::Button::new(meta(ui_text(TrKey::HistoryButton, locale))).min_size(size),
+        )
         .on_hover_text(if enabled {
-            "最近查询（点一条直接查）"
+            ui_text(TrKey::HistoryHover, locale)
         } else {
-            "暂无搜索历史"
+            ui_text(TrKey::HistoryEmptyHover, locale)
         });
     // 再点一次「历史」收起（与点别处关闭一致），不是重新打开。
     let toggled = button.clicked().then_some(!was_open);
@@ -8589,20 +8980,29 @@ fn history_button_ui(
             egui::Sides::new().extend().show(
                 ui,
                 |ui| {
-                    ui.label(meta("最近查询").weak());
+                    ui.label(meta(ui_text(TrKey::HistoryRecent, locale)).weak());
                 },
                 |ui| {
                     let armed = ui.data(|data| data.get_temp::<bool>(clear_id).unwrap_or(false));
                     if !armed {
-                        if ui.add(egui::Button::new(meta("清空"))).clicked() {
+                        if ui
+                            .add(egui::Button::new(meta(ui_text(TrKey::AppClear, locale))))
+                            .clicked()
+                        {
                             ui.data_mut(|data| data.insert_temp(clear_id, true));
                         }
                     } else {
-                        if ui.add(egui::Button::new(meta("确认"))).clicked() {
+                        if ui
+                            .add(egui::Button::new(meta(ui_text(TrKey::AppConfirm, locale))))
+                            .clicked()
+                        {
                             action = Some(HistoryPopupAction::Clear);
                             ui.data_mut(|data| data.remove_temp::<bool>(clear_id));
                         }
-                        if ui.add(egui::Button::new(meta("取消"))).clicked() {
+                        if ui
+                            .add(egui::Button::new(meta(ui_text(TrKey::AppCancel, locale))))
+                            .clicked()
+                        {
                             ui.data_mut(|data| data.remove_temp::<bool>(clear_id));
                         }
                     }
@@ -8610,7 +9010,7 @@ fn history_button_ui(
             );
             ui.separator();
             if items.is_empty() {
-                ui.label(meta("还没有查询历史").weak());
+                ui.label(meta(ui_text(TrKey::HistoryEmpty, locale)).weak());
                 return;
             }
             egui::ScrollArea::vertical()
@@ -8620,11 +9020,13 @@ fn history_button_ui(
                     ui.spacing_mut().item_spacing.y = 2.0;
                     for (index, entry) in items.iter().enumerate() {
                         let selected = index == highlight;
-                        let row =
-                            egui::Button::new(RichText::new(entry.label()).size(theme::FONT_BODY))
-                                .selected(selected)
-                                .frame_when_inactive(selected)
-                                .min_size(egui::vec2(ui.available_width(), row_height));
+                        let row = egui::Button::new(
+                            RichText::new(entry.label(i18n::locale(ui.ctx())))
+                                .size(theme::FONT_BODY),
+                        )
+                        .selected(selected)
+                        .frame_when_inactive(selected)
+                        .min_size(egui::vec2(ui.available_width(), row_height));
                         let response = ui.add(row);
                         if response.hovered() {
                             highlight = index;
@@ -9048,7 +9450,7 @@ mod tests {
             let mut weekday_rows = None;
             for clipped in &output.shapes {
                 visit(&clipped.shape, &mut |text| {
-                    if text.galley.text() == weekday_cn(date) {
+                    if text.galley.text() == weekday_label(date, Locale::ZhCn) {
                         weekday_rows = Some(text.galley.rows.len());
                     }
                 });
@@ -9318,7 +9720,7 @@ mod tests {
                     }),
                     ColumnTable {
                         salt: "test_rail_od",
-                        title: "站站",
+                        title: ui_text(TrKey::TabOd, Locale::ZhCn),
                         picked: &mut state.columns,
                         auto: vec![columns::OdColumn::Code],
                     },

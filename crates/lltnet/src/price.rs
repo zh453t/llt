@@ -12,10 +12,16 @@
 
 use std::collections::BTreeMap;
 
+use llt_i18n::{Key, Locale, text};
 use serde_json::Value;
 
 use crate::error::{Error, Result, api_message};
 use crate::seat::SeatClass;
+
+/// 细分票价接口什么也没说时的兜底文案（规范中文取自 `Lib*` 模板）。
+fn no_prices() -> &'static str {
+    text(Key::LibErrorNoPrices, Locale::ZhCn)
+}
 
 /// 单车次细分票价的响应。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -57,18 +63,18 @@ pub fn parse_train_prices(body: &str) -> Result<TrainPrices> {
         .and_then(Value::as_i64)
         .unwrap_or_default() as i32;
     if http_status != 0 && http_status != 200 {
-        return Err(Error::Api(api_message(&root, "接口未返回票价")));
+        return Err(Error::Api(api_message(&root, no_prices())));
     }
     if root.get("status").and_then(Value::as_bool) == Some(false) {
-        return Err(Error::Api(api_message(&root, "接口未返回票价")));
+        return Err(Error::Api(api_message(&root, no_prices())));
     }
     let Some(data) = root.get("data") else {
-        return Err(Error::Api(api_message(&root, "接口未返回票价")));
+        return Err(Error::Api(api_message(&root, no_prices())));
     };
     let Some(data) = data.as_object() else {
         // `data` 是字符串时接口在用文字说明原因（与余票接口同款）。
         let text = data.as_str().map(str::trim).filter(|text| !text.is_empty());
-        return Err(Error::Api(text.unwrap_or("接口未返回票价").to_owned()));
+        return Err(Error::Api(text.unwrap_or(no_prices()).to_owned()));
     };
 
     let mut prices = BTreeMap::new();
@@ -218,7 +224,7 @@ mod tests {
         let error = parse_train_prices(r#"{"status":false,"messages":["系统忙"]}"#).unwrap_err();
         assert!(format!("{error}").contains("系统忙"));
         let error = parse_train_prices(r#"{"httpstatus":500,"data":{}}"#).unwrap_err();
-        assert!(format!("{error}").contains("接口未返回票价"));
+        assert!(format!("{error}").contains(no_prices()));
         let error = parse_train_prices(r#"{"status":true,"data":"车次不存在"}"#).unwrap_err();
         assert!(format!("{error}").contains("车次不存在"));
     }

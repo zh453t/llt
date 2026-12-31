@@ -7,6 +7,7 @@ use std::path::Path;
 
 use anyhow::{Result, anyhow, bail};
 use jiff::civil::Date;
+use llt_i18n::Locale;
 use serde_json::{Value, json};
 
 use lltdb::date::{
@@ -77,7 +78,7 @@ struct Ctx {
 impl Ctx {
     fn new(opts: &QueryOpts) -> Result<Self> {
         let date = match &opts.date {
-            Some(text) => parse_date(text).map_err(anyhow::Error::msg)?,
+            Some(text) => parse_date(text)?,
             None => today(),
         };
         let db = open_db(opts.base.db.as_deref(), opts.base.strict, opts.base.quiet)?;
@@ -169,7 +170,7 @@ fn train(args: &TrainArgs) -> Result<()> {
             format!("{} → {}", train.first, train.last),
             train.total_km.to_string(),
             train.days.to_string(),
-            date_window(train.date_from, train.date_to),
+            date_window(Locale::ZhCn, train.date_from, train.date_to),
         ]);
     }
     table.print();
@@ -229,7 +230,7 @@ fn stops(args: &StopsArgs) -> Result<()> {
                 format!("{} → {}", summary.first, summary.last),
                 format!("{} 站", detail.stops.len()),
                 format!("{} km", summary.total_km),
-                date_window(summary.date_from, summary.date_to),
+                date_window(Locale::ZhCn, summary.date_from, summary.date_to),
             ]
         )
     );
@@ -304,7 +305,7 @@ fn price(args: &PriceArgs) -> Result<()> {
 
     if args.online {
         let date = match args.date.as_deref() {
-            Some(text) => parse_date(text).map_err(|err| anyhow!("{err}"))?,
+            Some(text) => parse_date(text)?,
             None => today(),
         };
         return online_price(&db, summary, from, to, km, &label, date, args.base.json);
@@ -417,7 +418,7 @@ fn online_price(
             .iter()
             .map(|seat| {
                 json!({
-                    "seat": seat.label(),
+                    "seat": seat.label(Locale::ZhCn),
                     "code": seat.code(),
                     "price": train.price_yuan(*seat),
                     "count": train.count(*seat),
@@ -477,7 +478,7 @@ fn online_price(
             Some(count) => format!("{price}（余票 {count}）"),
             None => price,
         };
-        fields.push(seat.label(), text);
+        fields.push(seat.label(Locale::ZhCn), text);
     }
     fields.print();
     Ok(())
@@ -1063,7 +1064,10 @@ fn duty_summary(duty: &Duty) -> String {
     format!(
         "{}（{}）",
         chain_line(duty),
-        style::err(date_window(duty.start_date, duty.end_date), LABEL)
+        style::err(
+            date_window(Locale::ZhCn, duty.start_date, duty.end_date),
+            LABEL
+        )
     )
 }
 
@@ -1149,7 +1153,7 @@ fn print_details_for(
                         format!(
                             "{}（{}）",
                             car.coach,
-                            date_window(car.start_date, car.end_date)
+                            date_window(Locale::ZhCn, car.start_date, car.end_date)
                         )
                     } else {
                         car.coach.clone()
@@ -1365,7 +1369,7 @@ fn open_db(explicit: Option<&Path>, strict: bool, quiet: bool) -> Result<Db> {
             "{}  {}（{}）",
             note("数据库"),
             located.path.display(),
-            note(located.source.describe())
+            note(located.source.describe(Locale::ZhCn))
         );
     }
     Db::open(&located.path).map_err(anyhow::Error::msg)
@@ -1463,7 +1467,7 @@ fn resolve_train_index(db: &Db, code: Option<&str>, index: Option<i64>) -> Resul
             train.code,
             train.first,
             train.last,
-            note(date_window(train.date_from, train.date_to)),
+            note(date_window(Locale::ZhCn, train.date_from, train.date_to)),
         ));
     }
     if matches.len() > 10 {

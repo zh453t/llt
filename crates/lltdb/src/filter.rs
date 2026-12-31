@@ -18,6 +18,8 @@
 
 use std::collections::BTreeSet;
 
+use llt_i18n::{Key, Locale, text};
+
 use crate::transfer::TransferLeg;
 use crate::{OdResult, StationStop, TrainSummary};
 
@@ -36,13 +38,14 @@ impl TrainClass {
     /// 全部等级，顺序与界面筛选条一致（高速 → 普速 → 市郊）。
     pub const ALL: [Self; 3] = [Self::HighSpeed, Self::Regular, Self::Suburban];
 
-    /// 中文展示名。
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::HighSpeed => "高速",
-            Self::Regular => "普速",
-            Self::Suburban => "市郊",
-        }
+    /// 按语言给出展示名。
+    pub fn label(self, locale: Locale) -> &'static str {
+        let key = match self {
+            Self::HighSpeed => Key::LibTrainClassHighSpeed,
+            Self::Regular => Key::LibTrainClassRegular,
+            Self::Suburban => Key::LibTrainClassSuburban,
+        };
+        text(key, locale)
     }
 
     /// 这一等级包含的车次号首字母。
@@ -563,9 +566,19 @@ mod tests {
         assert_eq!(TrainClass::from_code("Q1"), None);
         assert_eq!(TrainClass::from_code("1461"), None);
         assert_eq!(TrainClass::from_code(""), None);
-        assert_eq!(TrainClass::label(TrainClass::HighSpeed), "高速");
-        assert_eq!(TrainClass::label(TrainClass::Regular), "普速");
-        assert_eq!(TrainClass::label(TrainClass::Suburban), "市郊");
+        assert_eq!(
+            TrainClass::label(TrainClass::HighSpeed, Locale::ZhCn),
+            "高速"
+        );
+        assert_eq!(TrainClass::label(TrainClass::Regular, Locale::ZhCn), "普速");
+        assert_eq!(
+            TrainClass::label(TrainClass::Suburban, Locale::ZhCn),
+            "市郊"
+        );
+        assert_eq!(
+            TrainClass::label(TrainClass::HighSpeed, Locale::En),
+            "High-speed"
+        );
     }
 
     #[test]

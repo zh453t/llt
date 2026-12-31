@@ -543,11 +543,10 @@ pub(super) fn remembered_table_width(ui: &Ui, salt: &str) -> Option<f32> {
 
 /// 表头格：`spec.right` 决定右对齐（数字列表头也跟着靠右）。
 pub(super) fn column_head<C>(ui: &mut Ui, spec: &columns::Spec<C>, hot: bool) {
+    let head = i18n::tr(ui.ctx(), spec.head);
     if hot {
         // 正在调宽的那一列：表头加粗 + 强调色，告诉手指改的是哪一列。
-        let text = bold(spec.head)
-            .size(theme::FONT_META)
-            .color(theme::accent(ui));
+        let text = bold(head).size(theme::FONT_META).color(theme::accent(ui));
         if spec.right {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(text);
@@ -556,9 +555,9 @@ pub(super) fn column_head<C>(ui: &mut Ui, spec: &columns::Spec<C>, hot: bool) {
             ui.label(text);
         }
     } else if spec.right {
-        table_head_right(ui, spec.head);
+        table_head_right(ui, head);
     } else {
-        table_head(ui, spec.head);
+        table_head(ui, head);
     }
 }
 

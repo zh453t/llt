@@ -18,9 +18,10 @@ use eframe::egui::{self, Align, Layout, RichText, Ui};
 use lltdata::LocalState;
 
 use crate::files::{FileEvent, FilePicker};
+use llt_i18n::{Key as TrKey, Locale, text as ui_text};
 use lltdata::{Decision, Options, Progress, RemoteVersion};
 
-use crate::{config, theme};
+use crate::{config, i18n, theme};
 
 /// 数据页用到的目录。
 ///
@@ -70,12 +71,12 @@ enum TaskKind {
 }
 
 impl TaskKind {
-    fn label(self) -> &'static str {
+    fn label(self, locale: Locale) -> &'static str {
         match self {
-            Self::Check => "检查更新",
-            Self::Build => "下载并重建",
-            Self::Import => "导入备份",
-            Self::Export => "导出备份",
+            Self::Check => ui_text(TrKey::DataTaskCheck, locale),
+            Self::Build => ui_text(TrKey::DataTaskBuild, locale),
+            Self::Import => ui_text(TrKey::DataTaskImport, locale),
+            Self::Export => ui_text(TrKey::DataTaskExport, locale),
         }
     }
 }
@@ -145,6 +146,24 @@ struct Notice {
     text: String,
 }
 
+/// 备份不能导入的原因（结构化，渲染时按界面语言输出）。
+#[derive(Debug, Clone)]
+enum BackupProblem {
+    NotOurDb,
+    SchemaMismatch { found: String, expected: i64 },
+}
+
+impl BackupProblem {
+    fn message(&self, locale: Locale) -> String {
+        match self {
+            Self::NotOurDb => ui_text(TrKey::DataNotOurDb, locale).to_owned(),
+            Self::SchemaMismatch { found, expected } => ui_text(TrKey::DataSchemaNeed, locale)
+                .replace("{found}", found)
+                .replace("{expected}", &expected.to_string()),
+        }
+    }
+}
+
 /// 备份目录里的一个文件。
 #[derive(Debug, Clone)]
 struct BackupEntry {
@@ -155,7 +174,7 @@ struct BackupEntry {
     /// 能否作为备份导入。
     importable: bool,
     /// 不能导入的原因。
-    problem: Option<String>,
+    problem: Option<BackupProblem>,
 }
 
 /// 「数据」页的全部状态。
@@ -223,9 +242,14 @@ impl DataPage {
     /// 与 [`lltdata::decide`] 同一套口径，界面用它决定要不要开库：结构过旧的库
     /// `Db::open` 也能打开，之后每条查询都会在界面上报 `no such column: …`。
     pub fn local_problem(&self) -> Option<String> {
+        self.local_problem_with_locale(Locale::ZhCn)
+    }
+
+    /// 与 [`Self::local_problem`] 同口径，按当前界面语言输出原因。
+    pub fn local_problem_with_locale(&self, locale: Locale) -> Option<String> {
         match self.local.as_ref() {
-            Some(state) => lltdata::local_problem(state),
-            None => Some("本地还没有数据库".to_owned()),
+            Some(state) => lltdata::local_problem_with_locale(state, locale),
+            None => Some(ui_text(TrKey::DataNoLocalDb, locale).to_owned()),
         }
     }
 
@@ -262,8 +286,8 @@ impl DataPage {
     ///
     /// 和 [`Self::contents`] 里那一遍是同一件事：启动时的检查、下载重建都不依赖用户
     /// 停在数据页，调用方（`LltApp::ui`）每帧也收一次，结果才不会被晾在 channel 里。
-    pub fn poll(&mut self, db_path: &Path, outcome: &mut DataOutcome) {
-        self.poll_task(db_path, outcome);
+    pub fn poll(&mut self, db_path: &Path, outcome: &mut DataOutcome, locale: Locale) {
+        self.poll_task(db_path, outcome, locale);
     }
 
     /// 库用不了时的唯一一页：没有库、结构过旧、打不开都落在这里。
@@ -278,8 +302,9 @@ impl DataPage {
         open_error: Option<&str>,
     ) -> DataOutcome {
         let mut outcome = DataOutcome::default();
+        let locale = i18n::locale(ui.ctx());
         self.pump_picker(ui.ctx(), db_path, &mut outcome);
-        self.poll_task(db_path, &mut outcome);
+        self.poll_task(db_path, &mut outcome, locale);
         egui::ScrollArea::vertical()
             .id_salt("data_recovery")
             .auto_shrink([false, false])
@@ -296,13 +321,14 @@ impl DataPage {
         open_error: Option<&str>,
         outcome: &mut DataOutcome,
     ) {
+        let locale = i18n::locale(ui.ctx());
         let missing = !db_path.is_file();
         let problem = if missing {
             None
         } else {
             // `local_problem` 说的是「库本身怎么了」；文件在、元信息也对却打不开（文件损坏、
             // 被占用）则由调用方把 `Db::open` 的原话递进来。
-            self.local_problem()
+            self.local_problem_with_locale(locale)
                 .or_else(|| open_error.map(str::to_owned))
         };
         // 结构过旧（应用升级了）与库坏了是两件事：前者只点重建，后者还得说一句「也能导入备份」。
@@ -313,20 +339,18 @@ impl DataPage {
 
         let (title, hint) = if missing {
             (
-                "还没有时刻表数据",
-                "下载一份数据，或导入之前的备份（.sqlite）。",
+                ui_text(TrKey::DataRecoveryMissingTitle, locale),
+                ui_text(TrKey::DataRecoveryMissingHint, locale),
             )
         } else if stale {
             (
-                "数据需要重建",
-                "应用更新后旧的库不再兼容，需要重新生成一份。重建会下载数据包并写出新库，\
-                 大约需要 90 MB 临时空间；界面偏好和导入过的备份都不受影响。",
+                ui_text(TrKey::DataRecoveryStaleTitle, locale),
+                ui_text(TrKey::DataRecoveryStaleHint, locale),
             )
         } else {
             (
-                "数据打不开",
-                "可以重新下载一份数据覆盖它，或导入之前的备份。重建会写出新库，\
-                 大约需要 90 MB 临时空间；界面偏好和导入过的备份都不受影响。",
+                ui_text(TrKey::DataRecoveryBrokenTitle, locale),
+                ui_text(TrKey::DataRecoveryBrokenHint, locale),
             )
         };
         heading(ui, title);
@@ -350,9 +374,9 @@ impl DataPage {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = theme::GAP_S;
                 let label = if missing {
-                    "下载数据"
+                    ui_text(TrKey::DataDownload, locale)
                 } else {
-                    "下载并重建"
+                    ui_text(TrKey::DataTaskBuild, locale)
                 };
                 let primary = egui::Button::new(
                     RichText::new(label)
@@ -366,7 +390,7 @@ impl DataPage {
                     self.start_build(ui.ctx(), db_path, true, true);
                     outcome.close_db = true;
                 }
-                if button(ui, "导入备份").clicked() {
+                if button(ui, ui_text(TrKey::DataTaskImport, locale)).clicked() {
                     self.pick_backup(ui.ctx());
                 }
             });
@@ -381,11 +405,14 @@ impl DataPage {
         {
             ui.add_space(theme::GAP_S);
             ui.label(
-                meta(format!(
-                    "重建写在 {}，文件名固定为 {}",
-                    db_path.parent().unwrap_or(db_path).display(),
-                    lltdata::SQLITE_FILE
-                ))
+                meta(
+                    ui_text(TrKey::DataRebuildPath, locale)
+                        .replace(
+                            "{path}",
+                            &db_path.parent().unwrap_or(db_path).display().to_string(),
+                        )
+                        .replace("{name}", lltdata::SQLITE_FILE),
+                )
                 .weak(),
             );
         }
@@ -393,8 +420,9 @@ impl DataPage {
 
     /// 数据小节的内容本体（不建滚动容器）：设置页会把几段放进同一个滚动区。
     pub fn contents(&mut self, ui: &mut Ui, db_path: &Path, outcome: &mut DataOutcome) {
+        let locale = i18n::locale(ui.ctx());
         self.pump_picker(ui.ctx(), db_path, outcome);
-        self.poll_task(db_path, outcome);
+        self.poll_task(db_path, outcome, locale);
         if self
             .scanned_at
             .is_none_or(|at| at.elapsed() >= SCAN_INTERVAL)
@@ -416,42 +444,57 @@ impl DataPage {
     // ------------------------------------------------------------ 分区
 
     fn current_ui(&mut self, ui: &mut Ui, db_path: &Path) {
-        heading(ui, "当前数据");
+        let locale = i18n::locale(ui.ctx());
+        heading(ui, ui_text(TrKey::DataCurrentHeading, locale));
         match &self.local {
             Some(state) if state.usable() => {
                 // 五条信息统一成「标签 + 等宽值」：标签列等宽、行高一致。
                 // 原来是「数据 / 构建于」用等宽白字连排、「大小 / 位置」用灰色小字，
                 // 读起来像五段互不相干的东西，路径还把「位置」单独挤成一行。
                 let row = ui.text_style_height(&egui::TextStyle::Monospace) + theme::GAP_XS;
+                let unknown = ui_text(TrKey::AppUnknown, locale);
                 let version = state
                     .data_version
                     .clone()
-                    .unwrap_or_else(|| "未知".to_owned());
+                    .unwrap_or_else(|| unknown.to_owned());
                 let schema = state
                     .schema_version
                     .map(|value| format!("v{value}"))
                     .unwrap_or_else(|| "v?".to_owned());
-                let built_at = state.built_at.clone().unwrap_or_else(|| "未知".to_owned());
-                info_row(ui, "版本", version, row);
-                info_row(ui, "结构版本", schema, row);
-                info_row(ui, "构建于", built_at, row);
-                info_row(ui, "大小", size_text(file_size(db_path)), row);
-                info_row(ui, "位置", db_path.display().to_string(), row);
+                let built_at = state.built_at.clone().unwrap_or_else(|| unknown.to_owned());
+                info_row(ui, ui_text(TrKey::DataVersionLabel, locale), version, row);
+                info_row(ui, ui_text(TrKey::DataSchemaLabel, locale), schema, row);
+                info_row(ui, ui_text(TrKey::DataBuiltAtLabel, locale), built_at, row);
+                info_row(
+                    ui,
+                    ui_text(TrKey::DataSizeLabel, locale),
+                    size_text(file_size(db_path)),
+                    row,
+                );
+                info_row(
+                    ui,
+                    ui_text(TrKey::DataLocationLabel, locale),
+                    db_path.display().to_string(),
+                    row,
+                );
             }
             Some(state) => {
-                ui.label(body("数据不完整：").color(ui.visuals().error_fg_color));
-                for problem in &state.problems {
-                    ui.label(meta(format!("· {problem}")));
+                ui.label(
+                    body(ui_text(TrKey::DataIncomplete, locale)).color(ui.visuals().error_fg_color),
+                );
+                for problem in lltdata::LocalProblem::parse_all(&state.problems) {
+                    ui.label(meta(format!("· {}", problem.message(locale))));
                 }
             }
             None => {
-                ui.label(theme::mono(format!("还没有数据（{}）", db_path.display())));
-                ui.label(meta("下载一份，或从备份里导入。"));
+                ui.label(theme::mono(
+                    ui_text(TrKey::DataNoDataYet, locale)
+                        .replace("{path}", &db_path.display().to_string()),
+                ));
+                ui.label(meta(ui_text(TrKey::DataDownloadOrImport, locale)));
                 if self.picker.is_none() {
                     // 桌面（绿色版）才有命令行入口，Android 上没有 argv。
-                    ui.label(meta(
-                        "也可以指定路径：llt-gui --db <path>，或环境变量 LLT_DB。",
-                    ));
+                    ui.label(meta(ui_text(TrKey::DataCustomPathHint, locale)));
                 }
             }
         }
@@ -459,7 +502,8 @@ impl DataPage {
     }
 
     fn task_ui(&mut self, ui: &mut Ui, db_path: &Path, outcome: &mut DataOutcome) {
-        heading(ui, "更新");
+        let locale = i18n::locale(ui.ctx());
+        heading(ui, ui_text(TrKey::DataUpdateHeading, locale));
         let busy = self.busy();
         // 下载重建会替换库文件：任务在跑就一直别让本进程占着 SQLite。
         if matches!(
@@ -472,20 +516,20 @@ impl DataPage {
         ui.add_enabled_ui(!busy, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = theme::GAP_S;
-                if button(ui, "检查更新").clicked() {
+                if button(ui, ui_text(TrKey::DataTaskCheck, locale)).clicked() {
                     self.start_check(ui.ctx());
                 }
                 let download_label = if self.local.is_some() {
-                    "下载并重建"
+                    ui_text(TrKey::DataTaskBuild, locale)
                 } else {
-                    "下载数据"
+                    ui_text(TrKey::DataDownload, locale)
                 };
                 if button(ui, download_label).clicked() {
                     let force = self.force;
                     self.start_build(ui.ctx(), db_path, true, force);
                     outcome.close_db = true;
                 }
-                ui.checkbox(&mut self.force, "强制重建");
+                ui.checkbox(&mut self.force, ui_text(TrKey::DataForceRebuild, locale));
             });
         });
 
@@ -495,21 +539,21 @@ impl DataPage {
     /// 正在跑的任务（进度条 + 最近几条提示）与上一次的结果：
     /// 数据页与恢复页共用同一块。
     fn progress_ui(&mut self, ui: &mut Ui) {
+        let locale = i18n::locale(ui.ctx());
         if let Some(task) = &self.task {
             ui.add_space(theme::GAP_S);
-            ui.label(body(task.kind.label()));
+            ui.label(body(task.kind.label(locale)));
             if let Some((done, total)) = task.progress.download() {
                 let ratio = total
                     .filter(|total| *total > 0)
                     .map(|total| done as f32 / total as f32)
                     .unwrap_or(0.0);
                 let text = match total.filter(|total| *total > 0) {
-                    Some(total) => format!(
-                        "下载 {:.1} / {:.1} MB",
-                        done as f64 / 1e6,
-                        total as f64 / 1e6
-                    ),
-                    None => format!("下载 {:.1} MB", done as f64 / 1e6),
+                    Some(total) => ui_text(TrKey::DataDownloadProgress, locale)
+                        .replace("{done}", &format!("{:.1}", done as f64 / 1e6))
+                        .replace("{total}", &format!("{:.1}", total as f64 / 1e6)),
+                    None => ui_text(TrKey::DataDownloadSize, locale)
+                        .replace("{done}", &format!("{:.1}", done as f64 / 1e6)),
                 };
                 ui.add(egui::ProgressBar::new(ratio).text(text));
             }
@@ -540,70 +584,86 @@ impl DataPage {
         let Some(remote) = &self.remote else {
             return;
         };
+        let locale = i18n::locale(ui.ctx());
         ui.add_space(theme::GAP_XS);
         match remote {
             Ok(remote) => {
-                let version = remote.data_version.as_deref().unwrap_or("未知");
+                let version = remote
+                    .data_version
+                    .as_deref()
+                    .unwrap_or(ui_text(TrKey::AppUnknown, locale));
                 let decision = lltdata::decide(self.local.as_ref(), Some(remote), self.force);
                 let text = match decision {
-                    Decision::UpToDate => format!("线上数据 {version} · 已是最新"),
-                    Decision::Rebuild(reason) => format!("线上数据 {version} · {reason}"),
-                    Decision::LocalNewer => format!("线上数据 {version} · 本地更新"),
+                    Decision::UpToDate => {
+                        ui_text(TrKey::DataRemoteUpToDate, locale).replace("{version}", version)
+                    }
+                    Decision::Rebuild(_) => {
+                        let reason = decision.reason_message(locale).unwrap_or_default();
+                        ui_text(TrKey::DataRemoteDecision, locale)
+                            .replace("{version}", version)
+                            .replace("{reason}", &reason)
+                    }
+                    Decision::LocalNewer => {
+                        ui_text(TrKey::DataRemoteLocalNewer, locale).replace("{version}", version)
+                    }
                 };
                 ui.label(meta(text));
             }
             Err(err) => {
                 ui.label(
-                    meta(format!("线上版本获取失败：{err}")).color(ui.visuals().error_fg_color),
+                    meta(ui_text(TrKey::DataRemoteFetchFailed, locale).replace("{err}", err))
+                        .color(ui.visuals().error_fg_color),
                 );
             }
         }
     }
 
     fn backup_ui(&mut self, ui: &mut Ui, db_path: &Path, outcome: &mut DataOutcome) {
-        heading(ui, "备份");
+        let locale = i18n::locale(ui.ctx());
+        heading(ui, ui_text(TrKey::DataBackupHeading, locale));
         let busy = self.busy();
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = theme::GAP_S;
-            if button_enabled(ui, !busy, "导出").clicked() {
+            if button_enabled(ui, !busy, ui_text(TrKey::DataExport, locale)).clicked() {
                 self.export_backup(ui.ctx(), db_path);
             }
-            if button_enabled(ui, !busy, "导入").clicked() {
+            if button_enabled(ui, !busy, ui_text(TrKey::DataImport, locale)).clicked() {
                 self.pick_backup(ui.ctx());
             }
         });
         if self.picker.is_none() {
             if self.dirs.import == self.dirs.export {
-                ui.label(theme::mono(format!(
-                    "备份目录：{}",
-                    self.dirs.import.display()
-                )));
+                ui.label(theme::mono(
+                    ui_text(TrKey::DataDirBackup, locale)
+                        .replace("{path}", &self.dirs.import.display().to_string()),
+                ));
             } else {
-                ui.label(theme::mono(format!(
-                    "导入目录：{}",
-                    self.dirs.import.display()
-                )));
-                ui.label(theme::mono(format!(
-                    "导出目录：{}",
-                    self.dirs.export.display()
-                )));
+                ui.label(theme::mono(
+                    ui_text(TrKey::DataDirImport, locale)
+                        .replace("{path}", &self.dirs.import.display().to_string()),
+                ));
+                ui.label(theme::mono(
+                    ui_text(TrKey::DataDirExport, locale)
+                        .replace("{path}", &self.dirs.export.display().to_string()),
+                ));
             }
         }
 
         if let Some(path) = self.pending_import.clone() {
             ui.add_space(theme::GAP_S);
-            ui.label(body(format!(
-                "确认导入 {}？当前库会先备份一份。",
-                file_name(&path)
-            )));
+            ui.label(body(
+                ui_text(TrKey::DataConfirmImport, locale).replace("{file}", &file_name(&path)),
+            ));
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = theme::GAP_S;
-                if button_enabled(ui, !busy, "确认导入").clicked() {
+                if button_enabled(ui, !busy, ui_text(TrKey::DataConfirmImportButton, locale))
+                    .clicked()
+                {
                     self.start_import(ui.ctx(), db_path, path.clone());
                     outcome.close_db = true;
                     self.pending_import = None;
                 }
-                if button(ui, "取消").clicked() {
+                if button(ui, ui_text(TrKey::DataCancel, locale)).clicked() {
                     self.pending_import = None;
                 }
             });
@@ -614,6 +674,7 @@ impl DataPage {
     }
 
     fn backup_list_ui(&mut self, ui: &mut Ui, _db_path: &Path, _outcome: &mut DataOutcome) {
+        let locale = i18n::locale(ui.ctx());
         let busy = self.busy();
         ui.add_space(theme::GAP_XS);
         let mut pick: Option<PathBuf> = None;
@@ -623,19 +684,21 @@ impl DataPage {
                 let version = entry
                     .data_version
                     .as_deref()
-                    .map(|version| format!("数据 {version}"))
-                    .unwrap_or_else(|| "版本未知".to_owned());
+                    .map(|version| {
+                        ui_text(TrKey::DataVersionShort, locale).replace("{version}", version)
+                    })
+                    .unwrap_or_else(|| ui_text(TrKey::DataVersionUnknown, locale).to_owned());
                 ui.label(theme::mono(format!(
                     "{} · {} · {version}",
                     file_name(&entry.path),
                     size_text(entry.bytes)
                 )));
                 if entry.importable {
-                    if button_enabled(ui, !busy, "导入").clicked() {
+                    if button_enabled(ui, !busy, ui_text(TrKey::DataImport, locale)).clicked() {
                         pick = Some(entry.path.clone());
                     }
                 } else if let Some(problem) = &entry.problem {
-                    ui.label(meta(problem.as_str()).weak());
+                    ui.label(meta(problem.message(locale)).weak());
                 }
             });
         }
@@ -647,13 +710,14 @@ impl DataPage {
     // ------------------------------------------------------------ 动作
 
     fn start_check(&mut self, ctx: &egui::Context) {
+        let locale = i18n::locale(ctx);
         let progress = Arc::new(TaskProgress::default());
         let ver_url = lltdata::DEFAULT_VERSION_URL.to_owned();
         let progress_for_thread = Arc::clone(&progress);
         let ctx = ctx.clone();
         let (tx, rx) = channel();
         std::thread::spawn(move || {
-            progress_for_thread.note("正在查询线上版本…");
+            progress_for_thread.note(ui_text(TrKey::DataCheckingRemote, locale));
             let result = lltdata::fetch(&ver_url, Duration::from_secs(20))
                 .map(TaskDone::Remote)
                 .map_err(|err| format!("{err:#}"));
@@ -677,10 +741,12 @@ impl DataPage {
         check_version: bool,
         force: bool,
     ) {
+        let locale = i18n::locale(ctx);
         let Some(dir) = db_path.parent().map(Path::to_path_buf) else {
             self.notice = Some(Notice {
                 ok: false,
-                text: format!("数据库路径没有父目录：{}", db_path.display()),
+                text: ui_text(TrKey::DataNoParentDir, locale)
+                    .replace("{path}", &db_path.display().to_string()),
             });
             return;
         };
@@ -704,12 +770,16 @@ impl DataPage {
                 .map(|report| {
                     TaskDone::Rebuilt(match report.skipped {
                         Some(reason) => reason,
-                        None => format!(
-                            "重建完成：数据 {} · 车站 {} · 车次 {}",
-                            report.data_version.as_deref().unwrap_or("未知"),
-                            report.stats.stations,
-                            report.stats.trains
-                        ),
+                        None => ui_text(TrKey::DataRebuildDone, locale)
+                            .replace(
+                                "{version}",
+                                report
+                                    .data_version
+                                    .as_deref()
+                                    .unwrap_or(ui_text(TrKey::AppUnknown, locale)),
+                            )
+                            .replace("{stations}", &report.stats.stations.to_string())
+                            .replace("{trains}", &report.stats.trains.to_string()),
                     })
                 })
                 .map_err(|err| format!("{err:#}"));
@@ -725,6 +795,7 @@ impl DataPage {
 
     /// 「导出备份」：有选择器就交给系统（用户选位置），否则写到备份目录。
     fn export_backup(&mut self, ctx: &egui::Context, db_path: &Path) {
+        let locale = i18n::locale(ctx);
         match self.picker.clone() {
             Some(picker) => {
                 if db_path.is_file() {
@@ -733,7 +804,7 @@ impl DataPage {
                 } else {
                     self.notice = Some(Notice {
                         ok: false,
-                        text: "当前没有可导出的数据库".to_owned(),
+                        text: ui_text(TrKey::DataNoExportableDb, locale).to_owned(),
                     });
                 }
             }
@@ -743,13 +814,16 @@ impl DataPage {
 
     /// 「导入备份」：有选择器就弹系统选择器，否则扫描导入目录让用户挑。
     fn pick_backup(&mut self, ctx: &egui::Context) {
+        let locale = i18n::locale(ctx);
         match self.picker.clone() {
             Some(picker) => {
                 let dir = self.dirs.import.clone();
                 if let Err(err) = std::fs::create_dir_all(&dir) {
                     self.notice = Some(Notice {
                         ok: false,
-                        text: format!("无法准备导入目录 {}：{err}", dir.display()),
+                        text: ui_text(TrKey::DataPrepareImportDirFailed, locale)
+                            .replace("{path}", &dir.display().to_string())
+                            .replace("{error}", &err.to_string()),
                     });
                     return;
                 }
@@ -760,8 +834,8 @@ impl DataPage {
             None => {
                 self.scan_backups();
                 if self.backups.is_empty() {
-                    let text =
-                        format!("{} 下没有可导入的 .sqlite 备份", self.dirs.import.display());
+                    let text = ui_text(TrKey::DataNoBackupInDir, locale)
+                        .replace("{path}", &self.dirs.import.display().to_string());
                     self.notice = Some(Notice { ok: false, text });
                 }
             }
@@ -769,6 +843,7 @@ impl DataPage {
     }
 
     fn start_export(&mut self, ctx: &egui::Context, db_path: &Path) {
+        let locale = i18n::locale(ctx);
         let source = db_path.to_path_buf();
         let target_dir = self.dirs.export.clone();
         let version = self
@@ -779,7 +854,7 @@ impl DataPage {
         let ctx = ctx.clone();
         let (tx, rx) = channel();
         std::thread::spawn(move || {
-            let result = export_backup(&source, &target_dir, version.as_deref())
+            let result = export_backup(&source, &target_dir, version.as_deref(), locale)
                 .map(TaskDone::Exported)
                 .map_err(|err| format!("{err:#}"));
             let _ = tx.send(result);
@@ -793,13 +868,14 @@ impl DataPage {
     }
 
     fn start_import(&mut self, ctx: &egui::Context, db_path: &Path, source: PathBuf) {
+        let locale = i18n::locale(ctx);
         let target = db_path.to_path_buf();
         let backup_dir = self.dirs.export.clone();
         let progress = Arc::new(TaskProgress::default());
         let ctx = ctx.clone();
         let (tx, rx) = channel();
         std::thread::spawn(move || {
-            let result = import_backup(&source, &target, &backup_dir)
+            let result = import_backup(&source, &target, &backup_dir, locale)
                 .map(TaskDone::Rebuilt)
                 .map_err(|err| format!("{err:#}"));
             let _ = tx.send(result);
@@ -832,15 +908,17 @@ impl DataPage {
                     outcome.close_db = true;
                 }
                 FileEvent::Exported(target) => {
+                    let locale = i18n::locale(ctx);
                     self.notice = Some(Notice {
                         ok: true,
-                        text: format!("已导出到 {target}"),
+                        text: ui_text(TrKey::DataExportedTo, locale).replace("{target}", &target),
                     });
                 }
                 FileEvent::Cancelled => {
+                    let locale = i18n::locale(ctx);
                     self.notice = Some(Notice {
                         ok: true,
-                        text: "已取消".to_owned(),
+                        text: ui_text(TrKey::DataCancelled, locale).to_owned(),
                     });
                 }
                 FileEvent::Failed(err) => {
@@ -854,7 +932,7 @@ impl DataPage {
     }
 
     /// 取走后台任务的结果。
-    fn poll_task(&mut self, db_path: &Path, outcome: &mut DataOutcome) {
+    fn poll_task(&mut self, db_path: &Path, outcome: &mut DataOutcome, locale: Locale) {
         let Some(task) = &self.task else {
             return;
         };
@@ -873,9 +951,10 @@ impl DataPage {
                                 None
                             }
                             TaskDone::Rebuilt(text) => Some(text),
-                            TaskDone::Exported(path) => {
-                                Some(format!("已导出到 {}", path.display()))
-                            }
+                            TaskDone::Exported(path) => Some(
+                                ui_text(TrKey::DataExportedToPath, locale)
+                                    .replace("{path}", &path.display().to_string()),
+                            ),
                         };
                         if let Some(text) = text {
                             self.notice = Some(Notice { ok: true, text });
@@ -909,7 +988,7 @@ impl DataPage {
                 self.task = None;
                 self.notice = Some(Notice {
                     ok: false,
-                    text: "后台任务意外结束".to_owned(),
+                    text: ui_text(TrKey::DataTaskEndedUnexpectedly, locale).to_owned(),
                 });
                 self.refresh(db_path);
             }
@@ -932,16 +1011,15 @@ impl DataPage {
             let state = LocalState::read(path.clone());
             let mut problem = None;
             if !state.usable() {
-                problem = Some("不是本工具的库".to_owned());
+                problem = Some(BackupProblem::NotOurDb);
             } else if !state.schema_current(lltdata::SCHEMA_VERSION) {
-                problem = Some(format!(
-                    "结构 v{}，需要 v{}",
-                    state
+                problem = Some(BackupProblem::SchemaMismatch {
+                    found: state
                         .schema_version
                         .map(|value| value.to_string())
                         .unwrap_or_else(|| "?".to_owned()),
-                    lltdata::SCHEMA_VERSION
-                ));
+                    expected: lltdata::SCHEMA_VERSION,
+                });
             }
             entries.push(BackupEntry {
                 path,
@@ -964,57 +1042,84 @@ fn export_backup(
     source: &Path,
     target_dir: &Path,
     data_version: Option<&str>,
+    locale: Locale,
 ) -> anyhow::Result<PathBuf> {
     use anyhow::Context;
     if !source.is_file() {
-        anyhow::bail!("当前没有可导出的数据库：{}", source.display());
+        anyhow::bail!(
+            "{}",
+            ui_text(TrKey::DataNoExportableDbAt, locale)
+                .replace("{path}", &source.display().to_string())
+        );
     }
-    std::fs::create_dir_all(target_dir)
-        .with_context(|| format!("无法创建导出目录 {}", target_dir.display()))?;
+    std::fs::create_dir_all(target_dir).with_context(|| {
+        ui_text(TrKey::DataCreateExportDirFailed, locale)
+            .replace("{dir}", &target_dir.display().to_string())
+    })?;
     let target = target_dir.join(backup_name(data_version, None));
     let tmp = target.with_extension("sqlite.tmp");
-    std::fs::copy(source, &tmp).with_context(|| format!("无法写入 {}", tmp.display()))?;
-    std::fs::rename(&tmp, &target).with_context(|| format!("无法写入 {}", target.display()))?;
+    let write_error = |path: &Path| {
+        ui_text(TrKey::DataWriteFailed, locale).replace("{path}", &path.display().to_string())
+    };
+    std::fs::copy(source, &tmp).with_context(|| write_error(&tmp))?;
+    std::fs::rename(&tmp, &target).with_context(|| write_error(&target))?;
     Ok(target)
 }
 
 /// 导入一份备份：先校验，再把当前库另存一份，最后原子替换。
-fn import_backup(source: &Path, target: &Path, backup_dir: &Path) -> anyhow::Result<String> {
+fn import_backup(
+    source: &Path,
+    target: &Path,
+    backup_dir: &Path,
+    locale: Locale,
+) -> anyhow::Result<String> {
     use anyhow::Context;
     let state = LocalState::read(source.to_path_buf());
     if !state.usable() {
         anyhow::bail!(
-            "{} 不是可用的备份：{}",
-            file_name(source),
-            state.problems.join("；")
+            "{}",
+            ui_text(TrKey::DataNotUsableBackup, locale)
+                .replace("{path}", &file_name(source))
+                .replace("{reason}", &state.problems.join("; "))
         );
     }
     if !state.schema_current(lltdata::SCHEMA_VERSION) {
         anyhow::bail!(
-            "备份结构版本是 {}，当前工具需要 v{}，请重新导出一份",
-            state
-                .schema_version
-                .map(|value| value.to_string())
-                .unwrap_or_else(|| "?".to_owned()),
-            lltdata::SCHEMA_VERSION
+            "{}",
+            ui_text(TrKey::DataBackupSchemaMismatch, locale)
+                .replace(
+                    "{have}",
+                    &state
+                        .schema_version
+                        .map(|value| value.to_string())
+                        .unwrap_or_else(|| "?".to_owned())
+                )
+                .replace("{need}", &lltdata::SCHEMA_VERSION.to_string())
         );
     }
 
     if target.is_file() {
         // 备份的是**当前**库，文件名里当然要写当前库的版本，不是要导入那份的。
         let current = LocalState::read(target.to_path_buf()).data_version;
-        export_backup(target, backup_dir, current.as_deref()).context("导入前备份当前库失败")?;
+        export_backup(target, backup_dir, current.as_deref(), locale)
+            .context(ui_text(TrKey::DataBackupCurrentFailed, locale))?;
     }
 
     let tmp = target.with_extension("sqlite.tmp");
-    std::fs::copy(source, &tmp).with_context(|| format!("无法写入 {}", tmp.display()))?;
-    lltdata::replace_file(&tmp, target)
-        .with_context(|| format!("无法写入 {}", target.display()))?;
-    Ok(format!(
-        "已导入 {}（数据 {}）",
-        file_name(source),
-        state.data_version.as_deref().unwrap_or("未知")
-    ))
+    let write_error = |path: &Path| {
+        ui_text(TrKey::DataWriteFailed, locale).replace("{path}", &path.display().to_string())
+    };
+    std::fs::copy(source, &tmp).with_context(|| write_error(&tmp))?;
+    lltdata::replace_file(&tmp, target).with_context(|| write_error(target))?;
+    Ok(ui_text(TrKey::DataImported, locale)
+        .replace("{file}", &file_name(source))
+        .replace(
+            "{version}",
+            state
+                .data_version
+                .as_deref()
+                .unwrap_or(ui_text(TrKey::AppUnknown, locale)),
+        ))
 }
 
 /// 备份文件名：`llt-timetable-<数据版本>-<时间>.sqlite`。
@@ -1051,7 +1156,10 @@ fn info_row(ui: &mut Ui, label: &str, value: String, row_height: f32) {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = theme::GAP_S;
         ui.allocate_ui_with_layout(
-            egui::vec2(theme::INFO_LABEL_WIDTH, row_height),
+            egui::vec2(
+                theme::info_label_width(crate::i18n::locale(ui.ctx())),
+                row_height,
+            ),
             Layout::left_to_right(Align::Center),
             |ui| {
                 ui.label(meta(label).weak());

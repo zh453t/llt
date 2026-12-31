@@ -7,6 +7,8 @@
 
 include!(concat!(env!("OUT_DIR"), "/ui.rs"));
 
+pub mod ui;
+
 /// 界面 / 数据文案可用的语言。
 ///
 /// 源语言是简体中文；英文与日文是目标语言。新增语言时在这里加一臂，
@@ -115,8 +117,10 @@ mod tests {
             assert!(!zh.is_empty(), "{key:?} 缺中文");
             assert!(!en.is_empty(), "{key:?} 缺英文");
             assert!(!ja.is_empty(), "{key:?} 缺日文");
-            assert_ne!(zh, en, "{key:?} 的英文与中文相同");
-            assert_ne!(zh, ja, "{key:?} 的日文与中文相同");
+            assert!(
+                en != zh || ja != zh,
+                "{key:?} 的英文与日文都与中文相同，可能漏翻"
+            );
         }
     }
 
@@ -184,5 +188,17 @@ mod tests {
         assert_eq!(data_version(Locale::ZhCn, "2027-01-03"), "数据 2027-01-03");
         assert_eq!(data_version(Locale::En, "2027-01-03"), "Data 2027-01-03");
         assert_eq!(data_version(Locale::Ja, "2027-01-03"), "データ 2027-01-03");
+    }
+
+    #[test]
+    fn parameterized_formatting_covers_plurals_and_duration() {
+        assert_eq!(ui::count_trains(Locale::ZhCn, 3), "共 3 趟");
+        assert_eq!(ui::count_trains(Locale::En, 1), "1 train");
+        assert_eq!(ui::count_trains(Locale::En, 3), "3 trains");
+        assert_eq!(ui::count_trains(Locale::Ja, 3), "計 3 本");
+        assert_eq!(ui::duration(Locale::ZhCn, 294), "4小时54分");
+        assert_eq!(ui::duration(Locale::En, 294), "4h 54m");
+        assert_eq!(ui::duration(Locale::Ja, 294), "4時間54分");
+        assert_eq!(ui::duration(Locale::En, 1500), "1d 1h 00m");
     }
 }

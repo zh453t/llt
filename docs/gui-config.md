@@ -60,7 +60,7 @@
 
 - 优点：代码最少（约 20 行），自动 30 秒一存、退出必存，顺带保存窗口几何与主题偏好。
 - 缺点：
-  - 落盘位置是 `%APPDATA%\<app_id>\data\app.ron`，默认 `app_id` 就是窗口标题「路路通时刻表」，得补 `.with_app_id("llt-gui")` 才能拿到干净路径；
+  - 落盘位置是 `%APPDATA%\<app_id>\data\app.ron`，默认 `app_id` 就是窗口标题「LLT 时刻表」，得补 `.with_app_id("llt-gui")` 才能拿到干净路径；
   - `app.ron` 里混着 egui 的内存镜像（面板尺寸、折叠状态、`TableBuilder` 状态……），体积大、人不可读、跨 egui 版本可能失配；
   - 业务状态和 UI 框架状态绑死：以后想换 UI 框架或想让 CLI 读同一份配置，都要再迁一次；
   - 无法只重写「业务那几条」，每次都是整块 `app.ron`；

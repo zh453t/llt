@@ -8,21 +8,20 @@ use super::*;
 /// 「票价」只在在线查询打开时出现；基础四个键固定在前，在线键追加在末尾，
 /// 这样两套选项共用同一份数组，不会出现两处各改一半。
 pub(super) const OD_SORT_OPTIONS_ALL: [(SortKey, &str); 5] = [
-    (SortKey::Depart, "出发"),
-    (SortKey::Arrive, "到达"),
-    (SortKey::Duration, "历时"),
-    (SortKey::Km, "里程"),
-    (SortKey::Fare, "票价"),
+    (SortKey::Depart, "depart"),
+    (SortKey::Arrive, "arrive"),
+    (SortKey::Duration, "duration"),
+    (SortKey::Km, "km"),
+    (SortKey::Fare, "fare"),
 ];
 pub(super) const STATION_SORT_OPTIONS: [(SortKey, &str); 3] = [
-    (SortKey::Depart, "发车"),
-    (SortKey::Arrive, "到达"),
-    (SortKey::Km, "里程"),
+    (SortKey::Depart, "depart_short"),
+    (SortKey::Arrive, "arrive"),
+    (SortKey::Km, "km"),
 ];
 
 /// 站站表「票价」chip 的说明：这里排的是 12306 实时价（一板查询覆盖全部行）。
-pub(super) const OD_FARE_SORT_TIP: &str =
-    "按 12306 实时价排；缺价的行（没查到、站点缺电报码）固定排在最后";
+pub(super) const OD_FARE_SORT_TIP: &str = "fare_sort";
 
 /// 站站排序 chips：在线查询关着时不提供「票价」。
 pub(super) fn od_sort_options(online: bool) -> &'static [(SortKey, &'static str)] {
@@ -211,7 +210,7 @@ pub(super) fn online_od_result(ticket: &OnlineTicket, date: Date) -> Option<OdRe
         train_index: ONLINE_TRAIN_INDEX,
         code: code.to_owned(),
         display_train: code.to_owned(),
-        kind: "在线".to_owned(),
+        kind: ui_text(TrKey::DetailOnlineBadge, Locale::ZhCn).to_owned(),
         first,
         last,
         depart,
@@ -304,23 +303,34 @@ pub(crate) fn sort_chips_labeled(
     label_width: Option<f32>,
 ) -> bool {
     let mut changed = false;
+    let locale = i18n::locale(ui.ctx());
     ui.scope(|ui| {
         ui.spacing_mut().interact_size.y = theme::chip_height();
         ui.spacing_mut().button_padding = theme::chip_padding();
         ui.spacing_mut().item_spacing.x = theme::GAP_XS;
         ui.horizontal_wrapped(|ui| {
             match label_width {
-                Some(width) => super::form_label_cell(ui, "排序", width),
+                Some(width) => super::form_label_cell(ui, ui_text(TrKey::SortLabel, locale), width),
                 None => {
-                    ui.label(meta("排序").weak());
+                    ui.label(meta(ui_text(TrKey::SortLabel, locale)).weak());
                 }
             }
             for (key, label) in options {
                 let active = state.key == *key;
+                let label = match *key {
+                    SortKey::Depart if *label == "depart_short" => {
+                        ui_text(TrKey::SortDepartShort, locale)
+                    }
+                    SortKey::Depart => ui_text(TrKey::SortDepart, locale),
+                    SortKey::Arrive => ui_text(TrKey::SortArrive, locale),
+                    SortKey::Duration => ui_text(TrKey::SortDuration, locale),
+                    SortKey::Km => ui_text(TrKey::SortKm, locale),
+                    SortKey::Fare => ui_text(TrKey::SortFare, locale),
+                };
                 let text = if active {
                     format!("{label} {}", if state.desc { "↓" } else { "↑" })
                 } else {
-                    (*label).to_owned()
+                    label.to_owned()
                 };
                 let response = ui.add(egui::Button::selectable(
                     active,
@@ -338,13 +348,21 @@ pub(crate) fn sort_chips_labeled(
                 let tip = tips
                     .iter()
                     .find(|(tip_key, _)| tip_key == key)
-                    .map(|(_, text)| *text);
+                    .map(|(_, text)| {
+                        if *text == OD_FARE_SORT_TIP {
+                            ui_text(TrKey::SortFareTip, locale)
+                        } else {
+                            *text
+                        }
+                    });
                 match (active, tip) {
                     (true, Some(tip)) => {
-                        response.on_hover_text(format!("{tip}\n再点一次切换升序 / 降序"));
+                        response.on_hover_text(
+                            ui_text(TrKey::SortToggleWithTip, locale).replace("{tip}", tip),
+                        );
                     }
                     (true, None) => {
-                        response.on_hover_text("再点一次切换升序 / 降序");
+                        response.on_hover_text(ui_text(TrKey::SortToggleTip, locale));
                     }
                     (false, Some(tip)) => {
                         response.on_hover_text(tip);

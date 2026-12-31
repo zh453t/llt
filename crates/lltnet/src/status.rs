@@ -4,6 +4,7 @@
 //! 「列车正常开行」/「列车运输组织调整，本日不开行」这类文案。
 //! 这一层只做「JSON → 枚举」，不发请求；HTTP 在 [`crate::Client`]。
 
+use llt_i18n::{Key, Locale, text};
 use serde_json::Value;
 
 use crate::error::{Error, Result, api_message};
@@ -30,12 +31,12 @@ impl TrainStatus {
         matches!(self, Self::NotRunning)
     }
 
-    /// 接口原始文案（`Running` / `NotRunning` 也返回对应的标准文案）。
-    pub fn message(&self) -> &str {
+    /// 按语言给出用户可见的状态文案；`Unknown` 原样返回接口原文。
+    pub fn message(&self, locale: Locale) -> String {
         match self {
-            Self::Running => "列车正常开行。",
-            Self::NotRunning => "列车运输组织调整，本日不开行。",
-            Self::Unknown(message) => message,
+            Self::Running => text(Key::LibStatusRunning, locale).to_owned(),
+            Self::NotRunning => text(Key::LibStatusNotRunning, locale).to_owned(),
+            Self::Unknown(message) => message.clone(),
         }
     }
 }
@@ -52,10 +53,16 @@ pub fn parse_train_status(body: &str) -> Result<TrainStatus> {
         .and_then(Value::as_i64)
         .unwrap_or_default();
     if http_status != 0 && http_status != 200 {
-        return Err(Error::Api(api_message(&root, "接口未返回列车状态")));
+        return Err(Error::Api(api_message(
+            &root,
+            text(Key::LibErrorNoStatus, Locale::ZhCn),
+        )));
     }
     if root.get("status").and_then(Value::as_bool) == Some(false) {
-        return Err(Error::Api(api_message(&root, "接口未返回列车状态")));
+        return Err(Error::Api(api_message(
+            &root,
+            text(Key::LibErrorNoStatus, Locale::ZhCn),
+        )));
     }
     let message = root
         .get("data")
@@ -64,7 +71,9 @@ pub fn parse_train_status(body: &str) -> Result<TrainStatus> {
         .unwrap_or_default()
         .trim();
     if message.is_empty() {
-        return Ok(TrainStatus::Unknown("接口未返回列车状态".to_owned()));
+        return Ok(TrainStatus::Unknown(
+            text(Key::LibErrorNoStatus, Locale::ZhCn).to_owned(),
+        ));
     }
     if message.contains("正常开行") {
         return Ok(TrainStatus::Running);
@@ -110,5 +119,13 @@ mod tests {
         assert!(format!("{error}").contains("系统忙请稍后"));
         let error = parse_train_status(r#"{"status":true,"httpstatus":500}"#).unwrap_err();
         assert!(format!("{error}").contains("接口未返回列车状态"));
+        assert_eq!(
+            TrainStatus::Running.message(Locale::En),
+            "Train is running as scheduled."
+        );
+        assert_eq!(
+            TrainStatus::Unknown("其他状态".to_owned()).message(Locale::En),
+            "其他状态"
+        );
     }
 }

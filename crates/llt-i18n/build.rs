@@ -144,6 +144,9 @@ fn valid_key(key: &str) -> bool {
 
 fn escape_doc(text: &str) -> String {
     text.replace(['\r', '\n', '\t'], " ")
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 fn rust_str(text: &str) -> String {

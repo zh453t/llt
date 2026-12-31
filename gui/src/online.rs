@@ -23,11 +23,13 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use jiff::civil::Date;
+use llt_i18n::{Key as TrKey, Locale, text as ui_text};
 use lltdb::OdResult;
 use lltdb::date::{from_ymd, origin_ymd};
 use lltnet::{FareSlot, OnlineTicket, SeatClass, StationCodes, TicketBoard, TrainStatus};
 
 use crate::fares::{self, StalePair};
+use crate::i18n;
 
 /// 在线查询的缓存时间。
 const CACHE_TTL: Duration = Duration::from_secs(60);
@@ -216,10 +218,10 @@ struct Failure {
 }
 
 impl Failure {
-    fn new(error: lltnet::Error) -> Self {
+    fn new(error: lltnet::Error, locale: Locale) -> Self {
         Self {
             deterministic: error.deterministic(),
-            message: error.to_string(),
+            message: error.message(locale),
         }
     }
 
@@ -508,7 +510,10 @@ impl OnlineQueries {
             } else {
                 self.tx = None;
                 self.rx = None;
-                self.last_error = Some(Failure::local("在线查询线程已退出"));
+                self.last_error = Some(Failure::local(ui_text(
+                    TrKey::OnlineWorkerExited,
+                    i18n::locale(ctx),
+                )));
                 break;
             }
         }
@@ -600,7 +605,10 @@ impl OnlineQueries {
         } else {
             self.tx = None;
             self.rx = None;
-            self.last_error = Some(Failure::local("在线查询线程已退出"));
+            self.last_error = Some(Failure::local(ui_text(
+                TrKey::OnlineWorkerExited,
+                i18n::locale(ctx),
+            )));
         }
     }
 
@@ -772,7 +780,7 @@ impl OnlineQueries {
     /// 只写成功的站对（`has_price`），并且与盘中已有的合并——这样一次查询不会把
     /// 其他日期 / 其他线路的缓存冲掉。写失败只记一条提示，**不清 dirty**：
     /// 下次节流到期再试，用户不会因为一次磁盘错误就丢掉缓存。
-    pub fn flush_fares(&mut self, path: &std::path::Path, today: Date) {
+    pub fn flush_fares(&mut self, path: &std::path::Path, today: Date, locale: Locale) {
         if !self.dirty {
             return;
         }
@@ -795,11 +803,11 @@ impl OnlineQueries {
                 self.fares_warning = None;
             }
             Err(error) => {
-                self.fares_warning = Some(format!(
-                    "在线票价缓存写不进去（{}）：{}",
-                    path.display(),
-                    error
-                ));
+                self.fares_warning = Some(
+                    ui_text(TrKey::OnlineCacheWriteFailed, locale)
+                        .replace("{path}", &path.display().to_string())
+                        .replace("{error}", &error.to_string()),
+                );
             }
         }
     }
@@ -823,10 +831,10 @@ impl OnlineQueries {
         entry.data.as_ref().ok()
     }
     /// 状态栏文案。开关自己已经写着「在线查询」，这里只写状态。
-    pub fn status(&self) -> Option<String> {
+    pub fn status(&self, locale: Locale) -> Option<String> {
         self.query.as_ref()?;
         if !self.requested.is_empty() || !self.status_requested.is_empty() {
-            return Some("查询中…".to_owned());
+            return Some(ui_text(TrKey::OnlineStatusLoading, locale).to_owned());
         }
         if let Some(error) = &self.last_error {
             // 确定性失败（12306 不卖这一天）不是「在线数据不可用」，别把这两种写成一个词；
@@ -834,14 +842,17 @@ impl OnlineQueries {
             return Some(if error.deterministic {
                 error.message.clone()
             } else {
-                format!("失败，在线数据不可用：{}", error.message)
+                ui_text(TrKey::OnlineStatusFailed, locale).replace("{message}", &error.message)
             });
         }
         self.last_success?;
         let time = crate::clock::hm();
-        let mut text = format!("{time} 更新");
+        let mut text = ui_text(TrKey::OnlineStatusUpdated, locale).replace("{time}", &time);
         if self.overflow > 0 {
-            text.push_str(&format!(" · {} 个站对未查询", self.overflow));
+            text.push_str(
+                &ui_text(TrKey::OnlineUnqueriedPairs, locale)
+                    .replace("{count}", &self.overflow.to_string()),
+            );
         }
         Some(text)
     }
@@ -856,14 +867,18 @@ impl OnlineQueries {
         if self.tx.is_some() {
             return true;
         }
+        let locale = i18n::locale(ctx);
         let Some(db) = db else {
-            self.last_error = Some(Failure::local("数据库未打开"));
+            self.last_error = Some(Failure::local(ui_text(TrKey::OnlineDbNotOpen, locale)));
             return false;
         };
         let codes = match db.station_tele_codes() {
             Ok(codes) => codes,
             Err(error) => {
-                self.last_error = Some(Failure::local(format!("读取车站电报码失败：{error}")));
+                self.last_error = Some(Failure::local(
+                    ui_text(TrKey::OnlineTelecodeReadFailed, locale)
+                        .replace("{error}", &error.to_string()),
+                ));
                 return false;
             }
         };
@@ -900,6 +915,7 @@ impl OnlineQueries {
         // 按 `REQUEST_GAP` 排队（间隔由 `Gate` 统一计），并发只是把网络等待叠起来：
         // 12 个站对从 ~12 s 降到 ~7 s，而对 12306 的请求速率与单 worker 完全一样。
         let gate = Arc::new(Gate::new(REQUEST_GAP));
+        let locale = i18n::locale(&ctx);
         for _ in 0..worker_count() {
             let queue = Arc::clone(&queue);
             let gate = Arc::clone(&gate);
@@ -932,7 +948,7 @@ impl OnlineQueries {
                             // 返回 HTML 页面，`lltnet` 会把它们分类成 `Rejected`。
                             let result = match client.tickets(&key.from, &key.to, key.date) {
                                 Ok(board) => Ok(rows_from_board(board)),
-                                Err(error) => Err(Failure::new(error)),
+                                Err(error) => Err(Failure::new(error, locale)),
                             };
                             Msg::Pair {
                                 generation,
@@ -943,7 +959,7 @@ impl OnlineQueries {
                         Job::Status { generation, key } => {
                             let result = client
                                 .train_status(&key.code, &key.from, &key.to, key.date)
-                                .map_err(|error| error.to_string());
+                                .map_err(|error| error.message(locale));
                             Msg::Status {
                                 generation,
                                 key,
@@ -991,7 +1007,7 @@ impl JobQueue {
 
     /// 上游关了：正在等的 worker 都退出。
     fn close(&self) {
-        self.jobs.lock().expect("job 队列锁").1 = true;
+        self.jobs.lock().expect("job queue lock").1 = true;
         self.wake.notify_all();
     }
 
@@ -1004,7 +1020,7 @@ impl JobQueue {
             if guard.1 {
                 return None;
             }
-            guard = self.wake.wait(guard).expect("job 队列锁");
+            guard = self.wake.wait(guard).expect("job queue lock");
         }
     }
 }
@@ -1029,7 +1045,7 @@ impl Gate {
     /// 等到轮到再走，并把下一次可发时刻推后 `gap`（加一点抖动，避免整点对齐）。
     fn wait_turn(&self) {
         let slot = {
-            let mut next = self.next_start.lock().expect("节奏闸锁");
+            let mut next = self.next_start.lock().expect("gate lock");
             let now = Instant::now();
             let slot = (*next).max(now);
             // 抖动 0–80 ms：确定性序列对服务器更「像机器人」。
@@ -1065,7 +1081,7 @@ pub(crate) fn reconcile_od_rows(
     _online: &TicketBoard,
     _date: Date,
 ) -> Vec<OdResult> {
-    unimplemented!("待实现：用 12306 站站结果校正本地结果（本地独有车次补信息）")
+    unimplemented!("not implemented yet: reconcile local OD rows with 12306 results")
 }
 
 /// 本地有、在线没有的车次：保留本地行，并把在线没有的字段由本地库补齐。
@@ -1075,7 +1091,7 @@ pub(crate) fn local_only_rows<'a>(
     _online: &TicketBoard,
 ) -> Vec<&'a OdResult> {
     unimplemented!(
-        "待实现：保留本地独有车次并补信息（当前本地共 {} 行）",
+        "not implemented yet: keep local-only trains ({} local rows)",
         local.len()
     )
 }
@@ -1143,9 +1159,10 @@ mod tests {
     #[test]
     fn rejected_dates_are_not_requeued() {
         let now = Instant::now();
-        let rejected = Failure::new(lltnet::Error::Rejected(
-            "查询日期可能超出预售期，或请求被 12306 拦下".to_owned(),
-        ));
+        let rejected = Failure::new(
+            lltnet::Error::Rejected("查询日期可能超出预售期，或请求被 12306 拦下".to_owned()),
+            Locale::ZhCn,
+        );
         let ok = Ok(HashMap::new());
         let transient = Failure::local("在线查询网络错误：timed out");
 
@@ -1185,12 +1202,13 @@ mod tests {
                 ..OnlineQueries::default()
             };
             assert!(online.has_error(), "失败一律给「重试」按钮");
-            online.status().expect("有错误就该有状态文字")
+            online.status(Locale::ZhCn).expect("有错误就该有状态文字")
         };
 
-        let rejected = status_of(Failure::new(lltnet::Error::Rejected(
-            "查询日期可能超出预售期，或请求被 12306 拦下".to_owned(),
-        )));
+        let rejected = status_of(Failure::new(
+            lltnet::Error::Rejected("查询日期可能超出预售期，或请求被 12306 拦下".to_owned()),
+            Locale::ZhCn,
+        ));
         assert_eq!(
             rejected,
             "在线查询被拒绝：查询日期可能超出预售期，或请求被 12306 拦下"
@@ -1343,7 +1361,7 @@ mod tests {
             },
         );
         online.dirty = true;
-        online.flush_fares(&path, deadline);
+        online.flush_fares(&path, deadline, Locale::ZhCn);
         assert!(path.exists(), "落盘该写出文件");
 
         // 新开一轮：这一轮没查过，盘上的价先顶上，并能给出旧价时间。

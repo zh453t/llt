@@ -1,5 +1,5 @@
 key	zh-CN	en	ja	note
-AppTitle	路路通时刻表	Lulutong Timetable	路路通時刻表	窗口标题 / 应用名
+AppTitle	LLT 时刻表	LLT Timetable	LLT 時刻表	窗口标题 / 应用名
 TabOd	站站	Journey	駅間	标签页：站站查询
 TabTrain	车次	Train	列車	标签页：车次查询
 TabStation	车站	Station	駅	标签页：车站查询
@@ -24,9 +24,662 @@ RenderBackend	渲染后端	Render backend	描画バックエンド	设置页外�
 Auto	自动	Auto	自動	自动选择渲染后端
 RestartToApply	重启后生效	Takes effect after restart	再起動後に反映	渲染后端切换提示
 Reset	重置	Reset	リセット	百分比设置行复位按钮
+LibRunStateRunning	开行	Running	運転	开行状态
+LibRunStateNotYet	未开行	Not yet	運転前	开行状态
+LibRunStateExpired	已过期	Expired	終了	开行状态
+LibRunStateStopped	规则停开	Not running	運転休止	开行状态
+LibTrainClassHighSpeed	高速	High-speed	高速	车次等级
+LibTrainClassRegular	普速	Conventional	普通	车次等级
+LibTrainClassSuburban	市郊	Suburban	近郊	车次等级
+LibWeekdayMon	周一	Mon	月曜	星期
+LibWeekdayTue	周二	Tue	火曜	星期
+LibWeekdayWed	周三	Wed	水曜	星期
+LibWeekdayThu	周四	Thu	木曜	星期
+LibWeekdayFri	周五	Fri	金曜	星期
+LibWeekdaySat	周六	Sat	土曜	星期
+LibWeekdaySun	周日	Sun	日曜	星期
+LibDateWindowFrom	起	from	以降	开行区间开放端
+LibDateWindowRange	~	~	～	开行区间连接符
+LibSeatYz	硬座	Hard seat	硬座	席别全称
+LibSeatRz	软座	Soft seat	軟座	席别全称
+LibSeatYw	硬卧	Hard sleeper	硬臥	席别全称
+LibSeatRw	软卧	Soft sleeper	軟臥	席别全称
+LibSeatGr	高级软卧	Deluxe soft sleeper	高級軟臥	席别全称
+LibSeatZy	一等座	First-class seat	一等座	席别全称
+LibSeatZe	二等座	Second-class seat	二等座	席别全称
+LibSeatTz	特等座	Premier seat	特等座	席别全称
+LibSeatGg	优选一等座	Preferred first-class seat	優選一等座	席别全称
+LibSeatYb	优一等	Premium first-class	優一等	席别全称
+LibSeatSwz	商务座	Business class	商務座	席别全称
+LibSeatSrrb	动卧	Sleeper EMU	動臥	席别全称
+LibSeatWz	无座	Standing	立席	席别全称
+LibSeatShortYz	硬座	Hard seat	硬座	余票摘要短名
+LibSeatShortRz	软座	Soft seat	軟座	余票摘要短名
+LibSeatShortYw	硬卧	Hard sleeper	硬臥	余票摘要短名
+LibSeatShortRw	软卧	Soft sleeper	軟臥	余票摘要短名
+LibSeatShortGr	高软	Deluxe sleeper	高級軟臥	余票摘要短名
+LibSeatShortZy	一等	First class	一等	余票摘要短名
+LibSeatShortZe	二等	Second class	二等	余票摘要短名
+LibSeatShortTz	特等	Premier	特等	余票摘要短名
+LibSeatShortGg	优一	Preferred	優一	余票摘要短名
+LibSeatShortYb	优一	Preferred	優一	余票摘要短名
+LibSeatShortSwz	商务	Business	商務	余票摘要短名
+LibSeatShortSrrb	动卧	Sleeper	動臥	余票摘要短名
+LibSeatShortWz	无座	Standing	立席	余票摘要短名
+LibTicketBookable	预订	Bookable	予約可	12306 购票按钮
+LibTicketPaused	暂停发售	Sales paused	発売停止	12306 购票按钮
+LibTicketStopped	列车停运	Service cancelled	運休	12306 购票按钮
+LibTicketUnavailable	当前不可购票	Unavailable	購入不可	12306 购票按钮
+LibAvailabilityAvailable	有	Available	空席あり	余票原文
+LibAvailabilitySoldOut	无	Sold out	満席	余票原文
+LibAvailabilityUnknown	不明	Unknown	不明	余票原文
+LibStatusRunning	列车正常开行。	Train is running as scheduled.	列車は通常どおり運転しています。	12306 列车状态
+LibStatusNotRunning	列车运输组织调整，本日不开行。	Service cancelled today due to operational adjustments.	輸送調整のため本日は運転しません。	12306 列车状态
+LibStatusNotFound	未查到该车次。	Train not found.	該当列車が見つかりません。	12306 列车状态
+LibErrorConfig	在线查询配置错误：{message}	Online query configuration error: {message}	オンライン照会の設定エラー：{message}	在线错误前缀
+LibErrorHttp	在线查询网络错误：{message}	Online query network error: {message}	オンライン照会の通信エラー：{message}	在线错误前缀
+LibErrorStatus	在线查询返回 HTTP {status}	Online query returned HTTP {status}	オンライン照会が HTTP {status} を返しました	在线错误前缀
+LibErrorApi	在线查询接口错误：{message}	Online query API error: {message}	オンライン照会のインターフェースエラー：{message}	在线错误前缀
+LibErrorParse	在线查询数据解析失败：{message}	Failed to parse online query data: {message}	オンライン照会データの解析に失敗：{message}	在线错误前缀
+LibErrorNoTelecode	找不到车站「{station}」的电报码	No telegraph code for station "{station}"	駅「{station}」の電報コードが見つかりません	在线错误前缀
+LibErrorRejected	在线查询被拒绝：{reason}	Online query rejected: {reason}	オンライン照会が拒否されました：{reason}	在线错误前缀
 Language	语言	Language	言語	设置页外观：界面语言
 DataLanguage	数据语言	Data language	データの言語	设置页外观：数据库内容显示语言
 FollowInterface	跟随界面	Follow interface	表示言語に合わせる	数据语言：跟随界面
 DataLanguageNote	站名、线路等为本地化显示，缺译时显示中文原名	Place and line names are localized; the original Chinese is shown when a translation is missing.	駅名・路線名などはローカライズして表示し、訳がない場合は中国語の原名を表示します。	数据语言说明
 SwitchToRoute	路线视图	Route view	路線表示	视图切换：去路线视图
 SwitchToTable	表格视图	Table view	表表示	视图切换：去表格视图
+ColumnsStatus	状态	Status	運転状況	表头
+ColumnsCode	车次	Train	列車	表头
+ColumnsFrom	出发站	From	出発駅	表头
+ColumnsDepart	出发时间	Departs	出発時刻	表头
+ColumnsTo	到达站	To	到着駅	表头
+ColumnsArrive	到达时间	Arrives	到着時刻	表头
+ColumnsDuration	历时	Duration	所要時間	表头
+ColumnsFare	票价	Fare	運賃	表头
+ColumnsTickets	余票	Availability	空席	表头
+ColumnsTicketHard	硬座余票	Hard seat	硬座の空席	表头
+ColumnsTicketSoft	软座余票	Soft seat	軟座の空席	表头
+ColumnsTicketHardSleeper	硬卧余票	Hard sleeper	硬臥の空席	表头
+ColumnsTicketSoftSleeper	软卧余票	Soft sleeper	軟臥の空席	表头
+ColumnsKm	里程	Distance	営業キロ	表头
+ColumnsKind	类型	Type	種別	表头
+ColumnsSegment	区段	Section	区間	表头
+ColumnsDate	开行日期	Run dates	運転日	表头
+ColumnsRoute	始发 → 终到	Origin → Terminus	始発 → 終着	表头
+ColumnsDays	天数	Days	日数	表头
+ColumnsStation	车站	Station	駅	表头
+ColumnsDepartShort	发车	Departs	出発	表头
+ColumnsArriveShort	到达	Arrives	到着	表头
+ColumnsDwell	停留	Stop	停車時間	表头
+ColumnsDay	第几天	Day	何日目	表头
+ColumnsKmStation	本站里程	Distance	当駅の営業キロ	表头
+ColumnsDayShort	天	Day	日	表头
+ColumnsSpeed	累计均速	Avg. speed	平均速度	表头
+ColumnsIntervalSpeed	区间均速	Section speed	区間速度	表头
+ColumnsGroupFareDetail	票价明细	Fare details	運賃の内訳	列设置折叠分组
+ColumnsGroupTicketDetail	余票明细	Availability details	空席の内訳	列设置折叠分组
+PickerTipPicked	表格的列（当前 {count} 列）：勾选显示哪些列、拖动调整顺序（桌面也能右键表头打开）	Table columns ({count} shown): check to show/hide, drag to reorder (right-click a header on desktop)	表の列（現在 {count} 列）：表示する列を選び、ドラッグで並べ替え（デスクトップではヘッダーの右クリックでも可）	列设置按钮悬停
+PickerTipAuto	表格的列（自动按窗口宽度挑）：勾选显示哪些列、拖动调整顺序（桌面也能右键表头打开）	Table columns (auto-selected by window width): check to show/hide, drag to reorder (right-click a header on desktop)	表の列（幅に応じて自動選択）：表示する列を選び、ドラッグで並べ替え（デスクトップではヘッダーの右クリックでも可）	列设置按钮悬停
+PickerButton	列设置	Columns	列の設定	列设置按钮
+PickerTitle	表格列 · {title}	Table columns · {title}	表の列 · {title}	触屏列设置整页抬头
+PickerGroupCount	{name}（已显示 {shown}/{total}）	{name} ({shown}/{total} shown)	{name}（表示中 {shown}/{total}）	列设置折叠分组
+CellsOnlineToggle	在线查询	Live lookup	リアルタイム照会	在线开关
+CellsOnlineTip	查 12306 实时票价与余票；打开后不再使用本地票价表，缺价显示 —	Fetch live fares and availability from 12306; local fares are not used while on, missing fares show —	12306 のリアルタイム運賃と空席を照会します。有効時はローカル運賃表を使わず、運賃不明は — と表示します	在线开关悬停
+CellsRetry	重试	Retry	再試行	在线失败重试
+CellsRunning	当日开行	Running today	本日運転	状态圆点悬停
+CellsNotRunning	当日不开行	Not running today	本日運転なし	状态圆点悬停
+SortDepart	出发	Depart	出発	排序 chip
+SortArrive	到达	Arrive	到着	排序 chip
+SortDuration	历时	Duration	所要時間	排序 chip
+SortKm	里程	Distance	営業キロ	排序 chip
+SortFare	票价	Fare	運賃	排序 chip
+SortDepartShort	发车	Departs	出発	车站页排序 chip
+SortFareTip	按 12306 实时价排；缺价的行（没查到、站点缺电报码）固定排在最后	Sort by live 12306 fares; rows without a fare (not found or missing station code) always go last	12306 のリアルタイム運賃順；運賃不明の行（取得失敗・駅コードなし）は常に末尾に表示します	票价排序悬停
+SortLabel	排序	Sort	並び替え	排序行标签
+SortToggleTip	再点一次切换升序 / 降序	Click again to switch ascending / descending	もう一度クリックで昇順／降順を切り替え	排序 chip 悬停
+HistoryButton	历史	History	履歴	历史按钮
+HistoryHover	最近查询（点一条直接查）	Recent queries (click one to search again)	最近の検索（クリックで再検索）	历史按钮悬停
+HistoryEmptyHover	暂无搜索历史	No search history yet	検索履歴はまだありません	历史按钮禁用悬停
+HistoryRecent	最近查询	Recent queries	最近の検索	历史下拉抬头
+HistoryEmpty	还没有查询历史	No search history yet	検索履歴はまだありません	历史下拉空态
+AppFilter	筛选	Filter	絞り込み	筛选区块标题
+AppClearFilter	清除筛选	Clear filter	絞り込みを解除	清除筛选按钮
+AppToggleLetterOff	取消 {letter} 字头	Deselect {letter} trains	{letter} 字頭を解除	字头 chip 悬停
+AppToggleLetterOn	选中 {letter} 字头（可多选）	Select {letter} trains (multiple allowed)	{letter} 字頭を選択（複数可）	字头 chip 悬停
+AppClassToggleOff	取消{class}（同时取消 {letters}）	Deselect {class} (also deselects {letters})	{class} を解除（{letters} も解除）	车次类型按钮悬停
+AppClassToggleOn	选中{class}：同时选上 {letters}（可再单独取消某个字头）	Select {class} (also selects {letters}; you can deselect individual prefixes)	{class} を選択（{letters} も選択。各字頭を個別に解除可）	车次类型按钮悬停
+AppFilterOther	其他	Other	その他	字头筛选其余行标签
+AppFilterSummary	{label}：{picked}	{label}: {picked}	{label}：{picked}	筛选摘要按钮
+AppFilterCount	筛选 · {count}	Filter · {count}	絞り込み · {count}	触摸底栏筛选按钮
+AppFilterSection	筛选 · {tab}	Filter · {tab}	絞り込み · {tab}	触摸筛选整页抬头
+AppOrigin	出发	From	出発	站站筛选 / 表单标签
+AppDestination	到达	To	到着	站站筛选 / 表单标签
+AppAll	全部	All	すべて	筛选选项
+AppClear	清空	Clear	クリア	清空按钮
+AppCollapse	收起	Collapse	折りたたむ	收起筛选
+AppDone	完成	Done	完了	完成按钮
+AppBackTo	回到上一处：{label}	Back to: {label}	前の画面へ戻る：{label}	返回上一处悬停
+AppBackToLabel	返回 {label}	Back to {label}	{label} に戻る	返回标签悬停
+AppDataVersionTip	数据包版本 {version}（库内 meta.data_version）	Data pack version {version} (meta.data_version in database)	データパック版 {version}（DB 内 meta.data_version）	顶栏版本悬停
+AppRailCollapsed	左栏：收起	Side panel: hidden	左パネル：非表示	左栏开关
+AppRailExpanded	左栏：展开	Side panel: shown	左パネル：表示	左栏开关
+AppRailClickExpand	点击展开左栏	Click to show the side panel	クリックで左パネルを表示	左栏开关悬停
+AppRailClickCollapse	点击收起左栏	Click to hide the side panel	クリックで左パネルを非表示	左栏开关悬停
+AppExpand	展开	Expand	展開	触摸展开左栏
+AppExpandRailTip	展开左栏，显示查询控件	Expand the side panel to show search controls	左パネルを展開して検索欄を表示	触摸展开左栏悬停
+AppDataFound	发现新数据 {local} → {latest}	New data available: {local} → {latest}	新しいデータがあります：{local} → {latest}	数据更新提示
+AppIgnore	忽略	Ignore	無視	忽略更新 / 错误
+AppView	查看	View	表示	查看新数据
+AppFold	折叠	Fold	折りたたむ	折叠左栏
+AppFoldRailTip	收起左栏，只留标签页入口	Hide the side panel, keeping only the tabs	左パネルを閉じてタブのみ表示	折叠左栏悬停
+AppHideRail	收起左栏	Hide side panel	左パネルを閉じる	收起左栏
+AppHideRailTip	把左栏收起来，结果区占满宽度（顶栏「参数」可以再展开）	Hide the side panel so results use the full width (use "Parameters" in the top bar to reopen)	左パネルを閉じて結果を全幅表示（上部バーの「パラメータ」で再展開できます）	收起左栏悬停
+AppDbVersionTip	数据库版本 (meta.data_version)	Database version (meta.data_version)	データベース版 (meta.data_version)	触摸端版本悬停
+AppViewLabel	视图	View	表示	左栏视图行标签
+AppTableView	表格	Table	表	视图按钮
+AppRouteView	路线	Route	路線	视图按钮 / 空态标题
+AppTableViewTip	表格视图：显示直达车次	Table view: show direct trains	表表示：直通列車を表示	视图按钮悬停
+AppRouteViewTip	路线视图（含中转路线）	Route view (including transfers)	路線表示（乗り継ぎ経路を含む）	视图按钮悬停
+AppTickets	票务	Tickets	きっぷ	左栏票务行标签
+AppToday	今天	Today	今日	日期控件回今天
+AppDateLabel	日期	Date	日付	左栏日期行标签
+AppMatchLabel	匹配	Match	一致条件	左栏匹配行标签
+AppCurrentLabel	当前	Current	現在	左栏当前摘要行标签
+AppSaveConfigFailed	保存配置失败（{path}）：{err}。可以用 --config 或环境变量 LLT_CONFIG 换一个可写位置。	Failed to save settings ({path}): {err}. Use --config or LLT_CONFIG to pick a writable location.	設定の保存に失敗しました（{path}）：{err}。--config または環境変数 LLT_CONFIG で書き込み可能な場所を指定してください。	配置写盘失败
+AppTrainQueryFailed	车次查询失败：{err}	Train query failed: {err}	列車検索に失敗：{err}	车次查询错误
+AppLookupTrainFailed	查询车次失败：{err}	Train lookup failed: {err}	列車検索に失敗：{err}	交路车次查询错误
+AppStationQueryFailed	车站查询失败：{err}	Station query failed: {err}	駅検索に失敗：{err}	车站查询错误
+AppSameCityQueryFailed	同城查询失败：{err}	Same-city lookup failed: {err}	同一都市内検索に失敗：{err}	同城查询错误
+AppStationBoardFailed	读取车站时刻表失败：{err}	Failed to read station timetable: {err}	駅時刻表の読み込みに失敗：{err}	车站时刻表错误
+AppTrainDetailFailed	读取车次详情失败：{err}	Failed to read train details: {err}	列車詳細の読み込みに失敗：{err}	车次详情错误
+AppOdQueryFailed	站站查询失败：{err}	Journey query failed: {err}	駅間検索に失敗：{err}	站站查询错误
+AppTransferQueryFailed	中转查询失败：{err}	Transfer query failed: {err}	乗り継ぎ検索に失敗：{err}	中转查询错误
+AppCustomTransferFailed	定制中转查询失败：{err}	Custom transfer query failed: {err}	カスタム乗り継ぎ検索に失敗：{err}	定制中转错误
+AppOdStationNotFoundFuzzy	没有找到名为「{query}」的同城组或车站，点输入框挑候选。	No city group or station named "{query}" was found; click the input to pick a suggestion.	「{query}」に一致する都市グループや駅が見つかりません。入力欄をクリックして候補を選んでください。	站站模糊站名未找到
+AppOdStationNotFound	没有名为「{query}」的车站，点输入框挑候选站。	No station named "{query}" was found; click the input to pick a suggestion.	「{query}」という駅が見つかりません。入力欄をクリックして駅候補を選んでください。	站站站名未找到
+AppOdSameStation	出发与到达是同城/同一车站，请选择不同的城市或车站。	Origin and destination are in the same city or station; choose different ones.	出発地と到着地が同じ都市・駅です。別の都市または駅を選んでください。	站站起讫相同
+AppOdNoDirect	没有找到 {from} → {to} 的直达车次。	No direct trains found from {from} to {to}.	{from} → {to} の直通列車が見つかりませんでした。	站站无直达
+AppTransferStationNotFound	未找到换乘站：{station_query}	No transfer station found for: {station_query}	乗換駅が見つかりません：{station_query}	换乘站未找到
+AppCustomNeedStations	先输入出发站和到达站，再定制中转。	Enter origin and destination first, then customize transfers.	まず出発駅と到着駅を入力してから、乗り継ぎをカスタマイズしてください。	定制中转缺条件
+AppCustomWaitTooLong	最低时限 {min_wait} 分超过了换乘等待上限 {max_wait} 小时，没有方案；先调小最低时限或调大上限。	Minimum connection time ({min_wait} min) exceeds the {max_wait} h transfer limit; lower the minimum or raise the limit.	最小乗換時間 {min_wait} 分が乗換待ち上限 {max_wait} 時間を超えているため経路がありません。最小値を下げるか上限を上げてください。	定制中转等待矛盾
+AppNoOdPlanDefault	没有找到 {from} → {to} 的直达或中转方案，换个日期或放宽换乘等待再试。	No direct or transfer routes found from {from} to {to}; try another date or a longer transfer window.	{from} → {to} の直通・乗り継ぎ経路が見つかりません。日付を変えるか乗換待ち時間を広げてお試しください。	路线无方案
+AppNoOdPlanCustom	没有找到 {from} → {to} 的直达或中转方案，放宽换乘等待或接续条件再试。	No direct or transfer routes found from {from} to {to}; relax the transfer window or connection conditions.	{from} → {to} の直通・乗り継ぎ経路が見つかりません。乗換待ち時間や接続条件を緩めてお試しください。	路线无方案（定制）
+AppNoTransferAtStation	没有在 {station} 换乘并符合接续条件的方案，放宽等待或接续条件再试。	No routes transfer at {station} under the current connection rules; relax the waiting or connection conditions.	{station} で乗り継ぎ、かつ接続条件に合う経路がありません。待ち時間や接続条件を緩めてお試しください。	指定换乘站无方案
+AppDutyTrainNotFound	交路里的车次 {code} 在数据里查不到	Train {code} in the duty roster is not in the database	交路内の列車 {code} がデータベースに見つかりません	交路车次缺失
+AppTrainEmptyHint	输入车次号开始查询，支持部分匹配（如 902）。	Enter a train number to search; partial matches work (e.g. 902).	列車番号を入力して検索します。部分一致にも対応（例：902）。	车次页空态
+AppTrainBadFormat	车次格式不正确	Invalid train number	列車番号の形式が正しくありません	车次格式错误
+AppTrainBadFormatHint	车次号应为 0 或 1 个字母加数字，例如 G1、54。	Use 0 or 1 letter followed by digits, e.g. G1 or 54.	列車番号は先頭に英字 0〜1 文字＋数字（例：G1、54）で入力してください。	车次格式错误说明
+AppFilterNoTrains	当前筛选没有车次	No trains match the filter	絞り込み条件に一致する列車がありません	筛选后无车次
+AppFilterNoTrainsHint	调整筛选条件，或清除筛选。	Adjust or clear the filter.	絞り込み条件を変更するか解除してください。	筛选后无车次说明
+AppDays	{days} 天	{days} d	{days} 日	车次天数格
+AppTrainNotFoundLocal	本地没有这趟车	Train not in local database	この列車はローカルDBにありません	车次本地无结果
+AppTrainOnlineLoading	正在向 12306 查询这趟车的时刻表…	Fetching this train's timetable from 12306…	12306 にこの列車の時刻表を照会中…	车次在线查询中
+AppNoMatchingTrains	没有匹配的车次	No matching trains	一致する列車がありません	车次无结果
+AppNoMatchingTrainsHint	试试完整车次（G1）或去掉前缀的车次号（54）。	Try the full number (G1) or the digits without a prefix (54).	完全な列車番号（G1）または接頭辞を除いた番号（54）をお試しください。	车次无结果说明
+AppOnlineTimetable	在线时刻表（12306）	Online timetable (12306)	オンライン時刻表（12306）	在线车次悬停
+AppOnlineDate	{day} (在线)	{day} (online)	{day}（オンライン）	在线车次日期格
+AppOnlineDateTip	12306 在线查询日期	Date queried on 12306	12306 の照会日	在线日期悬停
+AppFuzzyName	模糊站名	Fuzzy station names	あいまい駅名検索	模糊搜索开关
+AppStationFuzzyTip	模糊搜索：按城市/同城组匹配，包含同城所有车站	Fuzzy search matches city / same-city groups and includes all their stations	あいまい検索：都市・同一都市グループに一致し、グループ内の全駅を含めます	车站页模糊搜索悬停
+AppOdFuzzyTip	模糊搜索：出发/到达按城市或同城组匹配所有车站	Fuzzy search matches all stations in the origin/destination city or same-city group	あいまい検索：出発地・到着地の都市・同一都市グループの全駅を対象にします	站站页模糊搜索悬停
+AppSelectAll	全选	Select all	すべて選択	车站全选
+AppSelectNone	全不选	Select none	すべて解除	车站全不选
+AppStationCount	{title} · {count} 站	{title} · {count} stations	{title} · {count} 駅	车站当前摘要
+AppStationName	车站名	Station name	駅名	车站输入框标签
+AppStationEmptyHint	输入车站名或城市名，查询在该站/同城停靠的列车。	Enter a station or city to list trains stopping there.	駅名または都市名を入力し、その駅・同一都市に停車する列車を検索します。	车站页空态
+AppStationNotFound	没有找到这个车站或同城组	Station or city group not found	駅または都市グループが見つかりません	车站未找到
+AppStationNotFoundHint	点输入框从候选站里挑一个；模糊模式下输入城市名可查同城所有车站。	Click the input to pick a suggestion; in fuzzy mode, a city name covers all stations in that city.	入力欄をクリックして候補から選んでください。あいまい検索では都市名でグループ内の全駅を検索できます。	车站未找到说明
+AppNoStationSelected	未选择车站	No station selected	駅が選択されていません	车站未选
+AppNoStationSelectedHint	在车站筛选里勾选至少一个车站。	Select at least one station in the station filter.	駅の絞り込みで少なくとも 1 駅を選んでください。	车站未选说明
+AppNoStationTrains	所选车站暂无经停列车	No trains stop at the selected station(s)	選択した駅に停車する列車はありません	车站无结果
+AppNoStationTrainsHint	换一个车站，或检查数据库。	Try another station or check the database.	別の駅を選ぶか、データベースを確認してください。	车站无结果说明
+AppStationRoute	{first} → {last} · 全程车次 {code}	{first} → {last} · through train {code}	{first} → {last} · 全行程列車 {code}	车站行悬停
+AppDwell	{dwell} 分	{dwell} min	{dwell} 分	停留时间格
+AppDayIndex	第 {day} 天	Day {day}	第 {day} 日	车站 / 停站天数格
+AppSwapStations	对调出发站与到达站	Swap origin and destination	出発駅と到着駅を入れ替え	对调按钮悬停
+AppCustomTransfer	定制中转	Custom transfers	乗り継ぎをカスタマイズ	定制中转空态 / 抬头
+AppRouteEmptyHint	输入出发站和到达站，查出可以走的行程。	Enter origin and destination to find possible routes.	出発駅と到着駅を入力して利用できる経路を検索します。	路线空态
+AppDirectTruncated	直达车次超过 {limit} 趟，只显示前 {limit} 趟	{limit} direct trains found; showing the first {limit}	直通列車が {limit} 本を超えたため、最初の {limit} 本のみ表示します	站站结果截断提示
+AppOdEmptyHint	输入出发站和到达站，查询可直达的列车。	Enter origin and destination to find direct trains.	出発駅と到着駅を入力して直通列車を検索します。	站站空态
+AppCandidatesTruncated	候选超过 {limit} 趟，只显示前 {limit} 趟	More than {limit} candidates found; showing the first {limit}	候補が {limit} 本を超えたため、最初の {limit} 本のみ表示します	筛选前截断提示
+AppBeforeFilterCount	筛选前共 {count} 趟	{count} trains before filtering	絞り込み前は計 {count} 本	筛选前总数
+AppNoDirectToOption	另一侧已选车站没有到{option}的直达车次	No direct trains to {option} from the station selected on the other side	反対側で選択した駅から {option} への直通列車はありません	车站筛选禁用悬停
+AppNoTrainSelected	未选择车次	No train selected	列車が選択されていません	详情占位
+AppOnlineTimetableRunning	在线时刻表 · {date} 开行（12306）	Online timetable · {date} service (12306)	オンライン時刻表 · {date} 運転（12306）	在线详情抬头
+AppQueryingStops	正在向 12306 查询 {code} 的停站…	Fetching stops for {code} from 12306…	12306 に {code} の停車駅を照会中…	在线停站加载
+AppBackToPreviousTrain	回到上一个车次 {code}	Back to previous train {code}	前の列車 {code} に戻る	详情返回上一个车次悬停
+AppStopsTable	停站表	Stops	停車駅一覧	列设置标题
+AppStops	停站	Stops	停車駅	设置页停站表标签
+AppVia	经由	Route via	経由	经由入口 / 抬头
+AppViaCollapse	收起经由分栏	Hide the via panel	経由パネルを閉じる	经由分栏悬停
+AppViaSplit	在右侧分出经由表	Show the via table on the right	右側に経由表を表示	经由分栏悬停
+AppClose	关闭	Close	閉じる	弹窗关闭
+AppStationsOnly	只看车站	Stations only	駅のみ	经由筛选
+AppBack	返回	Back	戻る	触摸详情返回
+AppClearConditions	清除条件	Clear conditions	条件を解除	定制中转清除条件
+AppSingleStation	{name}（单站）	{name} (single station)	{name}（単独駅）	同城选择单站标题
+AppStationListPreviewMore	{preview} 等	{preview}, etc.	{preview} など	同城预览省略
+AppStationListPreview	{title}（{count} 站：{preview}）	{title} ({count} stations: {preview})	{title}（{count} 駅：{preview}）	同城选择标题
+AppCopied	已复制	Copied	コピー済み	复制路径反馈
+AppCopyPath	复制路径	Copy path	パスをコピー	复制路径按钮
+AppConfigFile	配置文件	Config file	設定ファイル	关于页配置路径标签
+AppCancel	取消	Cancel	キャンセル	确认弹窗取消
+AppConfirm	确认	Confirm	確認	历史下拉清空确认
+AppResetTables	恢复默认列与列宽	Restore default columns & widths	既定の列と列幅に戻す	表格设置复位
+AppResetTablesPrompt	确认清除四张结果表的自定义列与列宽？	Clear custom columns and widths for all four result tables?	4 つの結果表のカスタム列と列幅を削除しますか？	表格设置复位确认
+AppConfirmReset	确认重置	Confirm reset	リセットを確認	表格设置复位确认按钮
+AppStartupUpdate	启动时检查数据更新	Check for data updates on startup	起動時にデータ更新を確認	启动设置
+AppRecorded	已记录	Recorded	記録済み	历史设置条数标签
+AppHistoryCounts	车次 {train} · 车站 {station} · 站站 {od}	Trains {train} · Stations {station} · Journeys {od}	列車 {train} · 駅 {station} · 駅間 {od}	历史设置条数
+AppClearHistory	清空搜索历史	Clear search history	検索履歴を消去	历史设置清空
+AppClearHistoryPrompt	确认清空三个查询页的全部搜索历史？当前查询词与结果不受影响。	Clear all search history for the three query pages? Current queries and results are unaffected.	3 つの検索ページの検索履歴をすべて消去しますか？現在の入力と結果は影響を受けません。	历史设置清空确认
+AppConfirmClear	确认清空	Confirm clear	消去を確認	历史设置清空确认按钮
+AppUnknown	未知	Unknown	不明	关于页渲染后端未知
+AppVersion	应用版本	App version	アプリ版	关于页信息行
+AppCurrentRenderer	当前渲染	Renderer	描画バックエンド	关于页信息行
+AppResetDefaults	恢复默认设置	Restore default settings	既定の設定に戻す	关于页复位
+AppResetDefaultsPrompt	确认恢复默认外观、渲染后端、表格列与启动项？查询词、数据库与搜索历史不受影响。	Restore default appearance, render backend, table columns and startup options? Queries, database and search history are unaffected.	外観・描画バックエンド・表の列・起動設定を既定に戻しますか？入力語・データベース・検索履歴は影響を受けません。	关于页复位确认
+AppConfirmRestore	确认恢复	Confirm restore	復元を確認	关于页复位确认按钮
+TrainOnlineWorkerExited	在线查询线程已退出	Online query worker exited	オンライン照会スレッドが終了しました	车次在线 worker 退出
+DetailOnlineSummary	{code} · {date} · {count} 站	{code} · {date} · {count} stops	{code} · {date} · {count}駅	在线结果摘要行
+DetailOnlineBadge	在线	Online	オンライン	在线标记
+DetailOnlineBadgeTip	本地库没有这趟车，时刻来自 12306：没有里程、站台与票价	This train is not in the local database; times come from 12306 (no mileage, platforms, or fares).	この列車はローカルDBにないため、時刻は12306から取得しています（里程・ホーム・運賃はありません）。	在线标记悬停
+DetailNoMatchingTrain	没有匹配的车次	No matching train	該当する列車がありません	在线未查到空状态标题
+DetailNoMatchingTrainTip	车次号格式正确，但本地库没有收录、12306 也没查到这趟车。	The train number is valid, but it is neither in the local database nor found on 12306.	列車番号の形式は正しいですが、ローカルDBにも12306にも見つかりません。	在线未查到空状态说明
+DetailRetryOnline	重试在线查询	Retry online lookup	オンライン照会を再試行	在线失败重试按钮
+DetailRetryOnlineTip	同一车次、同一日期再问一次 12306	Ask 12306 again for the same train and date	同じ列車・同じ日付で12306に再照会します	重试按钮悬停
+DetailOnlineError	12306：{error}	12306: {error}	12306：{error}	在线错误前缀
+DetailOnlineCodeError	{code} · 12306：{error}	{code} · 12306: {error}	{code} · 12306：{error}	在线详情错误前缀
+DetailOnlineTimetableMissing	没拿到这天的在线时刻表	Online timetable unavailable for this date	この日のオンライン時刻表を取得できません	在线详情空状态标题
+DetailOnlineTimetableMissingTip	在线时刻表按日期给：换一个日期，或稍后再试。	Online timetables are provided by date: try another date or try again later.	オンライン時刻表は日付ごとに提供されます。別の日付を選ぶか、しばらくしてから再試行してください。	在线详情空状态说明
+DetailCurrentTrain	当前车次	Current train	現在の列車	交路串当前段悬停
+DetailViewTimetable	查看 {train} 的时刻表	View timetable for {train}	{train} の時刻表を見る	交路串链接悬停
+DetailNonStoppingTrain	回送 / 检测车次，没有独立时刻表	Deadhead / inspection run; no published timetable	回送・検測列車のため、単独の時刻表はありません	回送车悬停
+DetailDutyRunHover	{from} {from_time} 开，{to} {to_time} 到（按查询当天的数据）	Departs {from} {from_time}, arrives {to} {to_time} (based on the queried date)	{from} {from_time} 発、{to} {to_time} 着（照会日のデータによる）	交路明细区间悬停
+DetailDutyValidity	有效期 {range}	Valid {range}	有効期間 {range}	交路明细有效期
+DetailDutyRangeHover	该交路有效区间：{from} ~ {to}	Duty valid range: {from} ~ {to}	この運用の有効区間：{from} ~ {to}	交路有效期悬停
+DetailFoldDuty	收起交路明细	Collapse duty details	運用の詳細を折りたたむ	交路折叠按钮
+DetailExpandDuty	展开交路明细（每段车次的首末站与时刻）	Expand duty details (first/last stations and times for each segment)	運用の詳細を展開（各区間の首尾駅と時刻）	交路展开按钮
+DetailDurationSpanDays	{duration} ({days}天)	{duration} ({days}d)	{duration}（{days}日）	跨天运行时间
+DetailDurationLabel	用时	Duration	所要時間	详情标签
+DetailDurationTip	首站发车到末站到达，括号内为跨天天数	From first-station departure to last-station arrival; parentheses show days spanned	始発駅の発車から終着駅の到着まで。括弧内はまたぐ日数です	用时悬停
+DetailDutyLabel	交路	Duty	運用	详情标签
+DetailFormationLabel	车型	Train type	車両形式	详情标签
+DetailOperatorLabel	担当	Operator	担当	详情标签
+DetailDiningLabel	餐车	Dining car	食堂車	详情标签
+DetailDateOutsideRange	查询日期不在上述区间内，显示的是全部区间	Queried date is outside the listed range; showing all ranges	照会日は上記の期間外のため、全期間を表示しています	交路/餐车区间外提示
+DetailRunPlanTitle	开行计划	Running calendar	運転計画	月历标题
+DetailNextMonth	下一个月	Next month	翌月	翻月按钮
+DetailPrevMonth	上一个月	Previous month	前月	翻月按钮
+DetailWeekdayMon	一	M	月	月历星期表头
+DetailWeekdayTue	二	T	火	月历星期表头
+DetailWeekdayWed	三	W	水	月历星期表头
+DetailWeekdayThu	四	T	木	月历星期表头
+DetailWeekdayFri	五	F	金	月历星期表头
+DetailWeekdaySat	六	S	土	月历星期表头
+DetailWeekdaySun	日	S	日	月历星期表头
+DetailQueryDayNote	· 查询日	· Queried date	・照会日	日历格悬停后缀
+DetailLegendRunning	开行	Running	運転	开行图例
+DetailLegendStopped	规则停开	Not running	運転休止	开行图例
+DetailLegendOutOfRange	区间外 / 已过期	Out of range / Expired	期間外／終了	开行图例
+DetailLegendQueryDay	查询日	Queried date	照会日	开行图例
+DetailRunningWindow	开行 {range}	Running {range}	運転 {range}	开行区间文案
+DetailMonthLabel	{year} 年 {month} 月	{month}/{year}	{year}年{month}月	月历抬头
+FareSoldOutBadge	无票	Sold out	満席	卡片余票徽标
+FareStalePriceTip	{time} 查询的旧价格，正在刷新	Stale price from {time}, refreshing	{time} に照会した旧価格、更新中	盘上旧价悬停
+FareNotRunningTip	当日不开行的车次不显示在线票价与余票	Online fares and availability are not shown for trains not running that day	当日運転しない列車のオンライン運賃・空席は表示しません	在线等待状态
+FareLoadingTip	正在向 12306 查询这趟车的票价与余票…	Querying 12306 for fares and availability…	12306 にこの列車の運賃・空席を照会中…	在线等待状态
+FareNotReturnedTip	12306 没有返回这趟车的票价与余票	12306 did not return fares or availability for this train	12306 がこの列車の運賃・空席を返しませんでした	在线等待状态
+FareFailedTip	没查到 12306 实时数据，可点「重试」	No live 12306 data; click Retry	12306 のリアルタイムデータを取得できませんでした。「再試行」を押してください	在线等待状态
+FareNoPriceForPairTip	12306 没有返回这趟车的票价	12306 did not return fares for this train	12306 がこの列車の運賃を返しませんでした	票价列悬停
+FareEstimateSuffix	(估)	(est.)	(推定)	本地估算标记
+FareStaleSuffix	(旧)	(old)	(旧)	盘上旧价标记
+FareNoLocalPairTip	本地票价表里没有这段的票价	No fare for this segment in the local fare table	ローカル運賃表にこの区間の運賃がありません	票价列悬停
+FareMissingLocalTip	本地票价表里没有这档票价	No fare for this class in the local fare table	ローカル運賃表にこの席別の運賃がありません	明细票价列悬停
+FareMissingStaleTip	盘上的旧缓存里没有这档票价，正在刷新	Not in the cached old data for this class; refreshing	キャッシュされた旧データにこの席別の運賃がありません。更新中	明细票价列悬停
+FareMissingOnlineTip	12306 没有返回这档票价	12306 did not return a fare for this class	12306 がこの席別の運賃を返しませんでした	明细票价列悬停
+FareSleeperOrderNormalHard	上/中/下	Upper/Middle/Lower	上／中／下	卧铺位次
+FareSleeperOrderPkHard	下/中/上	Lower/Middle/Upper	下／中／上	卧铺位次
+FareSleeperOrderNormalSoft	上/下	Upper/Lower	上／下	卧铺位次
+FareSleeperOrderPkSoft	下/上	Lower/Upper	下／上	卧铺位次
+FareLocalHardSleeperTip	硬卧{order} {prices}	Hard sleeper {order} {prices}	硬臥{order} {prices}	本地票价悬停
+FareLocalSoftSleeperTip	软卧{order} {prices}	Soft sleeper {order} {prices}	軟臥{order} {prices}	本地票价悬停
+FarePairDefault	默认 {prices}	Default {prices}	デフォルト {prices}	两价记录
+FarePairType	车型 {type_id}：{prices}	Type {type_id}: {prices}	車両形式 {type_id}：{prices}	两价记录
+FareOfficialTip	12306 公布票价（无折扣全价）	12306 published fare (full price, no discount)	12306 公布運賃（割引なしの正価）	本地票价悬停
+FareLocalEstimateTip	本地票价表估算，仅供参考	Estimated from the local fare table; for reference only	ローカル運賃表による推定値（参考用）	本地票价悬停
+FareOnlineSeatCount	（余票 {count}）	({count} available)	（空席 {count}）	在线票价悬停
+FareHardSleeperUnsplit	（未分上中下）	(berth not split)	（上下段の別なし）	在线票价悬停
+FareSoftSleeperUnsplit	（未分上下铺）	(berth not split)	（上下段の別なし）	在线票价悬停
+FareOnlineFareTip	12306 票价	12306 fares	12306 運賃	在线票价悬停
+FareTicketAvailable	有票	Available	空席あり	明细余票文案
+FareTicketCount	{count} 张	{count} tickets	{count} 枚	明细余票文案
+FareTicketSoldOut	无票	Sold out	満席	明细余票文案
+FareSeatOfficialHard	二等座	Second-class seat	二等座	本地席位名
+FareSeatOfficialSoft	一等座	First-class seat	一等座	本地席位名
+FareSeatLocalHard	硬座	Hard seat	硬座	本地席位名
+FareSeatLocalSoft	软座	Soft seat	軟座	本地席位名
+FareHardSleeperLabel	硬卧{order}	Hard sleeper {order}	硬臥{order}	本地席位名
+FareSoftSleeperLabel	软卧{order}	Soft sleeper {order}	軟臥{order}	本地席位名
+FareCodeTipFirst	{from} → {to} · 历时 {duration}	{from} → {to} · {duration}	{from} → {to} · 所要 {duration}	车次列悬停首行
+FareCodeTipWhole	全程：{first} → {last}	Full route: {first} → {last}	全行程：{first} → {last}	车次列悬停次行
+FareCodeTipTrain	全程车次：{code}	Full-route train: {code}	全行程の列車：{code}	车次列悬停附加行
+FareCodeTipOnline	在线补录：本地库没有这趟车，点行看 12306 时刻表	Online addition: this train is not in the local database; click the row for its 12306 timetable	オンライン補完：この列車はローカルDBにありません。行をクリックして12306の時刻表を表示	车次列悬停附加行
+FareTicketAvailableShort	有	Available	有	余票短文案
+FareTicketSoldOutShort	无	Sold out	無	余票短文案
+FareNoAvailTip	12306 没有返回这趟车的余票	12306 did not return availability for this train	12306 がこの列車の空席情報を返しませんでした	余票列悬停
+FareCancelled	列车停运	Service cancelled	運休	余票列悬停
+FareUnavailable	当前不可购票	Unavailable	購入不可	余票列悬停
+FareOnlineAvailTip	12306 余票	12306 availability	12306 空席	余票列悬停
+FareStaleTicketTip	{time} 查询的旧价：盘上缓存不含余票，正在刷新	Stale price from {time}: cached data has no availability; refreshing	{time} に照会した旧価格：キャッシュに空席情報がなく、更新中	旧缓存余票悬停
+FareOnlineOffTip	打开「在线查询」后显示 12306 实时余票	Turn on Online lookup to see live 12306 availability	「オンライン照会」をオンにすると12306のリアルタイム空席を表示します	在线关闭提示
+FareSeatTip	{seat}：{ticket}	{seat}: {ticket}	{seat}：{ticket}	余票格悬停
+FareTicketPriceSuffix	（￥{price}）	(¥{price})	（￥{price}）	余票格悬停
+StopsSwitchedTrainTip	从本站起车次改为 {train}	Train number changes to {train} from this station	当駅から列車番号が {train} に変わります	停站标记悬停
+StopsTurnBadge	调向	Reverses	進行方向変更	停站标记
+StopsTurnTip	列车在本站调向（换向运行）	Train reverses direction at this station	列車は当駅で進行方向を変えます	停站标记悬停
+StopsStationTipFirst	{station} · 停留 {minutes} 分	{station} · {minutes} min stop	{station} · 停車 {minutes} 分	站名悬停首行
+StopsStationTipSecond	点击查看该站的时刻表	Click to view this station's timetable	クリックしてこの駅の時刻表を表示	站名悬停次行
+StopsDayN	第 {day} 天	Day {day}	{day} 日目	停站天数
+StopsDwellMinutes	{minutes} 分	{minutes} min	{minutes} 分	停留时长
+ViaHeaderStation	站点	Station	駅	经由表表头
+ViaHeaderLine	线路	Line	路線	经由表表头
+ViaHeaderKm	里程	Mileage	営業キロ	经由表表头
+ViaStopHere	本站停靠	Stops here	当駅に停車	经由站名悬停
+ViaPassThrough	通过（不停站）	Passes through (no stop)	通過（停車せず）	经由站名悬停
+ViaNonPassengerTip	非办客站点（线路所 / 信号所 / 未收录等）	Non-passenger point (junction, signal box, unlisted, etc.)	旅客扱いなしの地点（分岐点・信号所・未収録など）	经由站名悬停
+ViaNewLineTip	由此进入 {lines}	Continues onto {lines} from here	ここから {lines} に入ります	换线悬停
+ViaLegendStop	停站	Stops	停車	经由图例
+ViaLegendStopTip	车次在该站办理客运，站名用蓝色	The train stops for passengers here; shown in blue	この駅で旅客を扱います。駅名は青色で表示	经由图例悬停
+ViaLegendChange	换线	Line change	路線変更	经由图例
+ViaLegendChangeTip	由此进入另一条线路，线路名用橙色	Continues onto another line from here; shown in orange	ここから別の路線に入ります。路線名は橙色で表示	经由图例悬停
+ViaLegendNonPassenger	非办客	Non-passenger	旅客扱いなし	经由图例
+ViaLegendNonPassengerTip	不办理客运的站点：线路所、信号所、未收录的货运站等，可被「只看车站」隐藏	Points not serving passengers (junctions, signal boxes, unlisted freight stations, etc.); hide with Stations only	旅客扱いをしない地点（分岐点・信号所・未収録の貨物駅など）。「駅のみ表示」で非表示にできます	经由图例悬停
+ViaBack	返回	Back	戻る	经由页按钮
+ViaClose	关闭	Close	閉じる	经由页按钮
+ViaTitle	经由	Via	経由	经由页标题
+ViaEntrySummary	{count} 途经点 · {total} km	{count} points · {total} km	{count} 経由点 · {total} km	经由入口摘要
+ViaView	查看	View	表示	经由入口提示
+ViaOpenPage	打开经由页	Open the via page	経由ページを開く	经由入口悬停
+ViaStationsOnly	只看车站	Stations only	駅のみ表示	经由页勾选
+RouteSameStation	{station} 同站	{station} (same station)	{station} 同一駅	定制条件摘要
+RouteMinWaitShort	≥{minutes}分	≥{minutes}m	≥{minutes}分	定制条件摘要
+RouteNoSameCity	不同城	Different city	別都市	定制条件摘要
+RouteSortDepart	出发	Depart	出発	路线排序
+RouteSortArrive	到达	Arrive	到着	路线排序
+RouteSortDuration	历时	Duration	所要時間	路线排序
+RouteSortFare	票价	Fare	運賃	路线排序
+RouteEmptyTitle	路线	Routes	経路	路线空状态标题
+RouteEmptyTip	这个时间之后没有当天开行的车了，把「出发晚于」调早一点看看。	No trains run later today; try moving Depart after to an earlier time.	この時刻以降に当日運転する列車はありません。「出発はこれ以降」を早めてみてください。	路线空状态说明
+RouteFareFilling	票价补全 {filled}/{target}	Fares {filled}/{target}	運賃補完 {filled}/{target}	票价补全进度
+RouteFirstLegDuration	首程 {duration}	First leg {duration}	第1区間 {duration}	路线树首程历时
+RouteFullDuration	全程 {duration}	Total {duration}	全体 {duration}	路线树全程历时
+RouteConnectionCount	{count} 个接续	{count} connections	接続 {count} 本	路线树一级节点
+RouteDirect	直达	Direct	直通	路线树一级节点
+RouteViewConnections	查看 {train} 到 {to} 后的接续车次	View connecting trains after {train} reaches {to}	{train} が {to} に到着後の接続列車を見る	路线树悬停
+RouteViewDirect	查看 {train} 直达行程	View direct trip on {train}	{train} の直通行程を見る	路线树悬停
+RouteCanConnect	可接续 {count} 趟	{count} connections available	接続可能 {count} 本	路线树右栏标题
+RouteCrossStationTransfer	异站换乘 {duration}	Cross-station transfer {duration}	別駅乗換 {duration}	接续分支
+RouteTransferWait	换乘 {duration}	Transfer {duration}	乗換 {duration}	接续分支 / 卡片
+RouteTotal	合计	Total	合計	接续分支
+RouteHourTip	出发钟点的小时：拖着改，或点开直接敲	Departure hour: drag or click to type	出発時刻の時：ドラッグ、またはクリックして直接入力	时间控件悬停
+RouteHourUnit	时	h	時	时间控件单位
+RouteMinuteTip	出发钟点的分钟：拖着改，或点开直接敲	Departure minute: drag or click to type	出発時刻の分：ドラッグ、またはクリックして直接入力	时间控件悬停
+RouteMinuteUnit	分	m	分	时间控件单位
+RouteCustomLabel	定制	Custom	カスタム	路线表单标签
+RouteTransferWaitLabel	换乘等待	Transfer wait	乗換待ち	路线表单标签
+RouteCollapse	收起	Collapse	折りたたむ	参数折叠按钮
+RouteReturnToRoutes	返回路线	Back to routes	経路に戻る	定制入口
+RouteCustomConditions	定制条件	Custom conditions	カスタム条件	定制入口 / 表单标题
+RouteCustomWithSummary	定制 · {summary}	Custom · {summary}	カスタム · {summary}	定制入口摘要
+RouteCustomTransfer	定制中转	Custom transfer	乗換をカスタマイズ	定制入口
+RouteCustomExitTip	退出定制模式，回到自动中转路线	Exit custom mode and return to automatic transfer routes	カスタムモードを終了し、自動乗換経路に戻ります	定制入口悬停
+RouteCustomSheetTip	在弹窗里设置换乘站、接续等级、发车时段与最低时限	Set transfer station, connecting train class, departure window and minimum transfer time in the dialog	ダイアログで乗換駅・接続列車の種別・発車時間帯・最低乗換時間を設定します	定制入口悬停
+RouteCustomHint	指定换乘站、接续车次等级与发车时段	Specify transfer station, connecting train class and departure window	乗換駅・接続列車の種別・発車時間帯を指定します	定制入口悬停
+RouteDepartAfterLabel	出发晚于	Depart after	出発はこれ以降	路线参数标签
+RouteNow	现在	Now	現在	时间按钮
+RouteNowTip	把「出发晚于」调回当前时刻	Reset Depart after to the current time	「出発はこれ以降」を現在時刻に戻します	时间按钮悬停
+RouteHoursSuffix	小时	h	時間	换乘等待后缀
+RouteMinutesSuffix	分	m	分	最低时限后缀
+RouteWaitHoursTip	换乘时最多等多久；超过的方案不列。默认 24 小时（允许过夜）	Maximum transfer wait; longer options are hidden. Default 24 hours (overnight allowed)	乗換の最大待ち時間。これを超える案は表示しません。既定は24時間（夜通し可）	换乘等待悬停
+RouteWindowNoLimit	出发：不限	Depart: any	出発：指定なし	参数摘要 chip
+RouteWindowAfter	出发晚于 {time}	Depart after {time}	出発は {time} 以降	参数摘要 chip
+RouteWaitSummary	换乘等待 ≤ {hours} 时	Transfer wait ≤ {hours} h	乗換待ち ≤ {hours} 時間	参数摘要 chip
+RouteClearConditions	清除条件	Clear conditions	条件をクリア	定制表单按钮
+RouteCollapseConditions	收起条件	Collapse conditions	条件を折りたたむ	定制表单按钮
+RouteExpandConditions	展开条件	Expand conditions	条件を展開	定制表单按钮
+RouteTransferStationLabel	换乘站	Transfer station	乗換駅	定制表单标签
+RouteConnectingClassLabel	接续等级	Connecting class	接続列車の種別	定制表单标签
+RouteSpecifyTrainLabel	指定车次	Specify train	列車を指定	定制表单标签
+RouteConnectingDepartLabel	接续发车	Connecting depart	接続列車の出発	定制表单标签
+RouteMinWaitLabel	最低时限	Min transfer time	最低乗換時間	定制表单标签
+RouteTransferStationHint	换乘站可留空	Station (optional)	乗換駅（任意）	输入框提示
+RouteSameCity	同城	Same city	同一都市	定制表单勾选
+RouteSameCityTip	允许同城异站换乘；换乘站解析为多站城市时生效，取消后必须同站换乘	Allow transfers between different stations in the same city; applies when the transfer station resolves to a multi-station city. Uncheck to require the same station	同一都市内の別駅乗換を許可します。乗換駅が複数駅の都市として解決された場合に有効。オフにすると同一駅での乗換のみ	同城勾选悬停
+RouteClassHighSpeedTip	只看高速车次（X / G / T / K / C）	High-speed trains only (X / G / T / K / C)	高速列車のみ（X / G / T / K / C）	等级 chip 悬停
+RouteClassRegularTip	只看普速车次（D / Z / N / V / Y）	Conventional trains only (D / Z / N / V / Y)	普通列車のみ（D / Z / N / V / Y）	等级 chip 悬停
+RouteClassSuburbanTip	只看市郊车次（S）	Suburban trains only (S)	近郊列車のみ（S）	等级 chip 悬停
+RouteAnyClass	不限	Any	指定なし	等级 chip
+RouteAnyClassTip	不限制接续车次等级	No restriction on connecting train class	接続列車の種別は制限しません	等级 chip 悬停
+RouteTo	至	to	～	时间窗连接词
+RouteToTip	按换乘站当地钟点；结束早于开始表示跨午夜	Local time at the transfer station; an end earlier than the start means crossing midnight	乗換駅の現地時刻。終了が開始より早い場合は日付またぎ	时间窗悬停
+RouteCrossMidnight	跨午夜	Overnight	日付またぎ	时间窗标记
+RouteTrainHint	车次可留空	Train (optional)	列車（任意）	输入框提示
+RouteClear	清除	Clear	クリア	定制表单按钮
+RouteAllTransfersTip	所有换乘（同站 / 同城异站）都至少等待这么久	Wait at least this long for every transfer (same station or cross-station in the same city)	すべての乗換（同一駅／同一都市の別駅）で少なくともこの時間待ちます	最低时限悬停
+RouteWaitLimitLabel	上限 {hours} 时	Limit {hours} h	上限 {hours} 時間	最低时限旁提示
+RouteWaitLimitTip	换乘等待上限；超过它也不会接续	Maximum transfer wait; longer connections are excluded	乗換待ちの上限。これを超える接続は除外されます	最低时限悬停
+RouteTransferAny	换乘：不限	Transfer: any	乗換：指定なし	条件摘要 chip
+RouteTransferMultiSameCity	换乘 {station}（同城多站）	Transfer at {station} (same city, multiple stations)	乗換 {station}（同一都市の複数駅）	条件摘要 chip
+RouteTransferMultiSameStation	换乘 {station}（仅同站）	Transfer at {station} (same station only)	乗換 {station}（同一駅のみ）	条件摘要 chip
+RouteTransferAt	换乘 {station}	Transfer at {station}	乗換 {station}	条件摘要 chip
+RouteConnectingClassChip	接续 {classes}	Connecting: {classes}	接続：{classes}	条件摘要 chip
+RouteConnectingWindowChip	接续 {from}–{to}	Connecting {from}–{to}	接続 {from}–{to}	条件摘要 chip
+RouteTrainChip	车次 {train}	Train {train}	列車 {train}	条件摘要 chip
+RouteMinWaitChip	最低≥{minutes}分	Min ≥{minutes}m	最低 ≥{minutes}分	条件摘要 chip
+RouteConditionsAny	条件：不限	Conditions: any	条件：指定なし	条件摘要 chip
+RouteConnectingHourTip	接续发车的小时（按换乘站当地钟点）	Connecting departure hour (local time at the transfer station)	接続列車の発車時（乗換駅の現地時刻）	钟点控件悬停
+RouteConnectingMinuteTip	接续发车的分钟	Connecting departure minute	接続列車の発車分	钟点控件悬停
+RouteNotRunningToday	当日不开行	Not running today	当日運転なし	卡片标记
+RouteFareLegTip	本地参考价：区间票价表里的最低席别，不含在线实时价	Local reference fare: lowest class in the segment fare table, excluding live 12306 fares	ローカル参考運賃：区間運賃表の最低席別。オンライン実時運賃は含みません	段票价悬停
+RouteFareOnlineLegTip	12306 实时价（最低可订席别）	Live 12306 fare (lowest bookable class)	12306 リアルタイム運賃（予約可能な最安席別）	段票价悬停
+RouteFareStruckLegTip	12306 未返回这趟车的票价与余票；划线的是本地参考价	12306 returned no fares or availability; struck-through price is the local reference	12306 が運賃・空席を返しませんでした。取り消し線の価格はローカル参考値です	段票价悬停
+RouteFareOnlineTotalTip	12306 实时价；各段分别计价，和同里程直达票不同价	Live 12306 fares; each leg is priced separately and may differ from a direct ticket of the same distance	12306 リアルタイム運賃。各区間個別の運賃で、同距離の直通運賃とは異なる場合があります	合计悬停
+RouteFareMixedTotalTipA	这张卡里有的段还没查到 12306 实时价，合计用本地参考价补齐；	Some legs on this card have no live 12306 fare; the total uses local reference fares;	このカードの一部区間は12306のリアルタイム運賃が未取得のため、合計にはローカル参考値を使用しています；	混合合计悬停首行
+RouteFareMixedTotalTipB	各段那个价后面标着 (估) 的就是还没查到的。它只作参考：按票价排时不会和已查全	Legs marked (est.) are not yet fetched; for reference only: when sorting by fare, these are never ranked against	（推定）の付いた区間は未取得です。参考用のため、運賃順では全額取得済みのカードと直接比較しません	混合合计悬停次行
+RouteFareMixedTotalTipC	12306 实时价的卡直接比大小	cards with complete live 12306 fares	全額取得済みの12306リアルタイム運賃のカードとは比較しません	混合合计悬停末行
+RouteFareMixedMark	(估)	(est.)	(推定)	混合合计标记
+RouteFareStaleMark	(旧)	(old)	(旧)	旧价合计标记
+RouteFareStaleTotalTip	这张卡用的是上次查到的 12306 价格，正在刷新	This card uses 12306 prices from the last lookup; refreshing	このカードは前回照会した12306の価格を使用しています。更新中	旧价合计悬停
+RouteFareSortTipA	按卡片抬头那个价排：已查全 12306 实时价的卡在前，	Sort by the total on the card: cards with complete live 12306 fares first,	カードの合計で並べます。12306のリアルタイム運賃を全額取得したカードが先、	票价排序说明首行
+RouteFareSortTipB	还没查全（合计标 (估)）的卡固定在后、不拿估算和实价直接比；	incomplete cards (total marked (est.)) always last, never ranked against live fares;	未取得のカード（合計に（推定））は後ろに固定し、推定値と実価を直接比較しません；	票价排序说明次行
+RouteFareSortTipC	按票价排时会给本地价最低的几张中转卡查实时价	sorting by fare also fetches live fares for the cheapest local transfer cards	運賃順にするとローカル価格の安い乗換カードからリアルタイム運賃を照会します	票价排序说明末行
+RouteFareFillTipA	按票价排时会给本地价最低的几张中转卡查实时价：	Sorting by fare fetches live fares for the cheapest local transfer cards:	運賃順にするとローカル価格の安い乗換カードからリアルタイム運賃を照会します：	补全进度悬停首行
+RouteFareFillTipB	刚打开时还没查到的卡标着 (估)、排在后档；查全实时价的卡会升到前档，查完就稳了	At first, unfetched cards are marked (est.) and placed in the lower tier; once live fares arrive they move up and settle	最初は未取得のカードに（推定）を付けて後ろに配置し、実価が揃うと前の档に上がって安定します	补全进度悬停次行
+RouteFareTotalTip	各段分别计价的合计；中转不在通票里，和同里程直达票不同价	Total of separately priced legs; transfers are not through tickets and may differ from a direct ticket of the same distance	各区間個別の合計。乗換は通し券ではなく、同距離の直通運賃とは異なる場合があります	合计悬停
+RouteStalePriceTip	{time} 查询的旧价格	Stale price from {time}	{time} に照会した旧価格	旧价悬停
+RouteOpenTrainDetail	打开 {train} 的车次详情	Open train details for {train}	{train} の列車詳細を開く	车次链接悬停
+RouteExpand	展开	Expand	展開	段展开按钮
+RouteNoSeatFareTip	12306 没有返回这趟车各席别的票价与余票	12306 returned no class fares or availability for this train	12306 がこの列車の席別運賃・空席を返しませんでした	在线明细空状态
+RouteStaleNoAvailRefreshTip	{time} 查询的旧价，余票未缓存，正在刷新…	Stale price from {time}; availability not cached, refreshing…	{time} に照会した旧価格。空席はキャッシュになく、更新中…	旧价明细提示
+RouteStaleNoAvailTip	{time} 查询的旧价，盘上缓存不含余票	Stale price from {time}; cached data has no availability	{time} に照会した旧価格。キャッシュに空席情報がありません	旧价明细提示
+RouteLoadingFaresTip	正在查询 12306 票价与余票…	Querying 12306 for fares and availability…	12306 の運賃・空席を照会中…	在线明细查询中
+RouteNoFaresTip	12306 没有返回这趟车的票价与余票	12306 did not return fares or availability for this train	12306 がこの列車の運賃・空席を返しませんでした	在线明细未返回
+RouteQueryFailedTip	没查到 12306 票价与余票	Could not retrieve 12306 fares or availability	12306 の運賃・空席を取得できませんでした	在线明细失败
+RouteRetry	重试	Retry	再試行	在线明细重试按钮
+RouteNoLocalFareTip	本地票价表里没有这趟车的分席别参考价；打开「在线查询」可看 12306 票价与余票	No per-class reference fares for this train in the local table; turn on Online lookup for 12306 fares and availability	ローカル運賃表にこの列車の席別参考運賃がありません。「オンライン照会」で12306の運賃・空席を表示できます	本地明细空状态
+RouteOfficialFareNote	12306 公布票价（无折扣全价）；打开「在线查询」可看实时票价与余票	12306 published fare (full price, no discount); turn on Online lookup for live fares and availability	12306 公布運賃（割引なしの正価）。「オンライン照会」でリアルタイム運賃・空席を表示できます	本地明细说明
+RouteLocalEstimateNote	本地票价表估算，仅供参考；打开「在线查询」可看 12306 实时票价与余票	Estimated from the local fare table; for reference only. Turn on Online lookup for live 12306 fares and availability	ローカル運賃表による推定値（参考用）。「オンライン照会」で12306のリアルタイム運賃・空席を表示できます	本地明细说明
+RouteNoIntermediateStops	这一段中间没有经停站	No intermediate stops on this leg	この区間には中間停車駅がありません	经停展开空状态
+RouteIntermediateStops	经停	Stops	中間停車駅	经停标记
+DataTaskCheck	检查更新	Check for updates	更新を確認	数据页任务名
+DataTaskBuild	下载并重建	Download & rebuild	ダウンロードして再構築	数据页任务名
+DataTaskImport	导入备份	Import backup	バックアップをインポート	数据页任务名 / 按钮
+DataTaskExport	导出备份	Export backup	バックアップをエクスポート	数据页任务名
+DataNoLocalDb	本地还没有数据库	No local database yet	ローカルDBがまだありません	local_problem 缺库原因
+DataRecoveryMissingTitle	还没有时刻表数据	No timetable data yet	時刻表データがまだありません	恢复页标题
+DataRecoveryMissingHint	下载一份数据，或导入之前的备份（.sqlite）。	Download timetable data or import a previous backup (.sqlite).	データをダウンロードするか、以前のバックアップ（.sqlite）をインポートしてください。	恢复页说明
+DataRecoveryStaleTitle	数据需要重建	Data needs rebuilding	データの再構築が必要です	恢复页标题
+DataRecoveryStaleHintA	应用更新后旧的库不再兼容，需要重新生成一份。重建会下载数据包并写出新库，	The database is no longer compatible after an app update and must be rebuilt. Rebuilding downloads the data package and writes a new database,	アプリの更新後、旧DBは互換性がなく再構築が必要です。再構築ではデータパッケージをダウンロードして新しいDBを書き出します。	恢复页说明首行
+DataRecoveryBrokenTitle	数据打不开	Cannot open the database	データベースを開けません	恢复页标题
+DataRecoveryBrokenHintA	可以重新下载一份数据覆盖它，或导入之前的备份。重建会写出新库，	You can download fresh data to replace it or import a previous backup. Rebuilding writes a new database,	データを再ダウンロードして上書きするか、以前のバックアップをインポートできます。再構築では新しいDBを書き出します。	恢复页说明首行
+DataRecoverySpaceNote	大约需要 90 MB 临时空间；界面偏好和导入过的备份都不受影响。	using about 90 MB of temporary space; your preferences and imported backups are unaffected.	約90 MBの一時領域を使用します。画面設定とインポート済みバックアップは影響を受けません。	恢复页说明次行
+DataDownload	下载数据	Download data	データをダウンロード	恢复页 / 更新页主按钮
+DataRebuildLocation	重建写在 {dir}，文件名固定为 {file}	Rebuild writes to {dir} with the fixed filename {file}	再構築は {dir} に書き出され、ファイル名は {file} で固定されます	自定义路径提示
+DataCurrentHeading	当前数据	Current data	現在のデータ	数据页小节
+DataUnknown	未知	Unknown	不明	未知值
+DataVersionLabel	版本	Version	バージョン	信息行标签
+DataSchemaLabel	结构版本	Schema version	構造バージョン	信息行标签
+DataBuiltAtLabel	构建于	Built at	構築日時	信息行标签
+DataSizeLabel	大小	Size	サイズ	信息行标签
+DataLocationLabel	位置	Location	場所	信息行标签
+DataIncomplete	数据不完整：	Incomplete data:	データが不完全です：	数据不完整提示
+DataNoDataPath	还没有数据（{path}）	No data yet ({path})	データがありません（{path}）	无库提示
+DataDownloadOrImport	下载一份，或从备份里导入。	Download data or import from a backup.	データをダウンロードするか、バックアップからインポートしてください。	无库提示
+DataCustomPathHint	也可以指定路径：llt-gui --db <path>，或环境变量 LLT_DB。	You can also specify a path: llt-gui --db <path>, or the LLT_DB environment variable.	パスを指定することもできます：llt-gui --db <path>、または環境変数 LLT_DB。	无库提示
+DataUpdateHeading	更新	Updates	更新	数据页小节
+DataForceRebuild	强制重建	Force rebuild	強制再構築	更新页勾选
+DataDownloadProgress	下载 {done} / {total} MB	Downloading {done} / {total} MB	ダウンロード中 {done} / {total} MB	下载进度条
+DataDownloadProgressTotal	下载 {done} MB	Downloading {done} MB	ダウンロード中 {done} MB	下载进度条
+DataRemoteUpToDate	线上数据 {version} · 已是最新	Online data {version} · Up to date	オンラインデータ {version} · 最新です	线上版本结论
+DataRemoteDecision	线上数据 {version} · {reason}	Online data {version} · {reason}	オンラインデータ {version} · {reason}	线上版本结论
+DataRemoteLocalNewer	线上数据 {version} · 本地更新	Online data {version} · Local data newer	オンラインデータ {version} · ローカルの方が新しい	线上版本结论
+DataRemoteFetchFailed	线上版本获取失败：{err}	Failed to fetch online version: {err}	オンラインバージョンの取得に失敗：{err}	线上版本失败
+DataBackupHeading	备份	Backups	バックアップ	数据页小节
+DataExport	导出	Export	エクスポート	备份按钮
+DataImport	导入	Import	インポート	备份按钮
+DataBackupDir	备份目录：{dir}	Backup folder: {dir}	バックアップフォルダ：{dir}	备份目录提示
+DataImportDir	导入目录：{dir}	Import folder: {dir}	インポートフォルダ：{dir}	导入目录提示
+DataExportDir	导出目录：{dir}	Export folder: {dir}	エクスポートフォルダ：{dir}	导出目录提示
+DataConfirmImport	确认导入 {file}？当前库会先备份一份。	Import {file}? The current database will be backed up first.	{file} をインポートしますか？現在のDBを先にバックアップします。	导入确认
+DataConfirmImportButton	确认导入	Confirm import	インポートを確認	导入确认按钮
+DataCancel	取消	Cancel	キャンセル	导入确认按钮
+DataVersionUnknown	版本未知	Version unknown	バージョン不明	备份列表版本
+DataCheckingRemote	正在查询线上版本…	Checking online version…	オンラインバージョンを照会中…	后台任务提示
+DataNoParentDir	数据库路径没有父目录：{path}	Database path has no parent directory: {path}	DBパスに親ディレクトリがありません：{path}	重建错误
+DataRebuildDone	重建完成：数据 {version} · 车站 {stations} · 车次 {trains}	Rebuild complete: data {version} · {stations} stations · {trains} trains	再構築完了：データ {version} · 駅 {stations} · 列車 {trains}	重建成功通知
+DataNoExportableDb	当前没有可导出的数据库	No database available to export	エクスポート可能なDBがありません	导出错误
+DataImportDirFailed	无法准备导入目录 {dir}：{err}	Cannot prepare import folder {dir}: {err}	インポートフォルダ {dir} を準備できません：{err}	导入错误
+DataNoBackupFiles	{dir} 下没有可导入的 .sqlite 备份	No importable .sqlite backups in {dir}	{dir} にインポート可能な .sqlite バックアップがありません	导入错误
+DataExportedTo	已导出到 {target}	Exported to {target}	{target} にエクスポートしました	导出成功通知
+DataCancelled	已取消	Cancelled	キャンセルしました	选择器取消通知
+DataTaskEndedUnexpectedly	后台任务意外结束	Background task ended unexpectedly	バックグラウンドタスクが予期せず終了しました	任务异常结束通知
+DataNotOurDb	不是本工具的库	Not a database from this app	このアプリのDBではありません	备份校验原因
+DataSchemaMismatch	结构 v{have}，需要 v{need}	Schema v{have}, requires v{need}	構造 v{have}、必要 v{need}	备份校验原因
+DataNoExportableDbPath	当前没有可导出的数据库：{path}	No database available to export: {path}	エクスポート可能なDBがありません：{path}	导出错误
+DataCreateExportDirFailed	无法创建导出目录 {dir}	Cannot create export folder {dir}	エクスポートフォルダ {dir} を作成できません	导出错误
+DataWriteFailed	无法写入 {path}	Cannot write to {path}	{path} に書き込めません	文件写入错误
+DataInvalidBackup	{file} 不是可用的备份：{reason}	{file} is not a usable backup: {reason}	{file} は使用可能なバックアップではありません：{reason}	导入校验错误
+DataBackupSchemaMismatch	备份结构版本是 {have}，当前工具需要 v{need}，请重新导出一份	Backup schema version is {have}; this app requires v{need}. Please export a new backup	バックアップの構造バージョンは {have} ですが、このアプリは v{need} を必要とします。再エクスポートしてください	导入校验错误
+DataBackupCurrentFailed	导入前备份当前库失败	Failed to back up the current database before import	インポート前に現在のDBをバックアップできませんでした	导入前自动备份失败
+DataImported	已导入 {file}（数据 {version}）	Imported {file} (data {version})	{file} をインポートしました（データ {version}）	导入成功通知
+OnlineWorkerExited	在线查询线程已退出	Online query worker exited	オンライン照会スレッドが終了しました	在线 worker 退出
+OnlineCacheWriteFailed	在线票价缓存写不进去（{path}）：{error}	Cannot write the online fare cache ({path}): {error}	オンライン運賃キャッシュを書き込めません（{path}）：{error}	票价缓存写盘警告
+OnlineStatusLoading	查询中…	Querying…	照会中…	状态栏
+OnlineStatusFailed	失败，在线数据不可用：{message}	Failed; online data unavailable: {message}	失敗、オンラインデータを利用できません：{message}	状态栏
+OnlineStatusUpdated	{time} 更新	Updated {time}	{time} 更新	状态栏
+OnlineStatusOverflow	· {count} 个站对未查询	· {count} station pairs not queried	· {count} 駅対は未照会	状态栏溢出提示
+OnlineDbNotOpen	数据库未打开	Database not open	DBが開いていません	在线本地故障
+OnlineTelecodeReadFailed	读取车站电报码失败：{error}	Failed to read station telegraph codes: {error}	駅の電報コード読み取りに失敗：{error}	在线本地故障
+LibDateParseInvalid	无效日期：{input}	Invalid date: {input}	無効な日付：{input}	parse_date 数字段解析失败
+LibDateParseInvalidExample	无效日期 {input}（例：2026-11-08 或 20261108）	Invalid date {input} (e.g. 2026-11-08 or 20261108)	無効な日付 {input}（例：2026-11-08 または 20261108）	parse_date 日期非法
+LibCorruptViaKmTruncated	经由 km 增量被截断	Truncated route km delta	経由の km 増分が途中で切れています	经由解码错误
+LibCorruptViaKmOverflow	经由 km 溢出	Route km overflow	経由の km がオーバーフローしました	经由解码错误
+LibCorruptViaStationCodeTruncated	经由站点码被截断	Truncated route station code	経由の駅コードが途中で切れています	经由解码错误
+LibCorruptViaStationIndexOverflow	经由车站下标越界	Route station index out of range	経由の駅インデックスが範囲外です	经由解码错误
+LibCorruptViaStationMissing	经由车站不在 stations 表里	Route station missing from stations table	経由の駅が stations テーブルにありません	经由解码错误
+LibCorruptViaNodeMissing	经由点不在 route_nodes 表里	Route node missing from route_nodes table	経由点が route_nodes テーブルにありません	经由解码错误
+LibCorruptViaLineCodeTruncated	经由线路码被截断	Truncated route line code	経由の路線コードが途中で切れています	经由解码错误
+LibCorruptViaLineMissing	线路不在 route_lines 表里	Line missing from route_lines table	路線が route_lines テーブルにありません	经由解码错误
+LibDbOpenFailed	无法打开数据库 {path}：{error}	Failed to open database {path}: {error}	データベース {path} を開けませんでした：{error}	打开库失败
+LibDbBusyTimeout	设置 busy_timeout 失败：{error}	Failed to set busy_timeout: {error}	busy_timeout の設定に失敗しました：{error}	打开库失败
+LibDbSchemaRead	读取表结构失败：{error}	Failed to read database schema: {error}	テーブル構造の読み取りに失敗しました：{error}	打开库失败
+LibDbMissingTables	{path} 缺少 stations / trains / stops 表，可能不是 LLT 时刻表数据库。	{path} is missing the stations / trains / stops tables; it may not be an LLT timetable database.	{path} に stations / trains / stops テーブルがありません。LLT 時刻表のデータベースではない可能性があります。	打开库缺主表
+LibDbIncompatible	数据库不兼容：{error}	Incompatible database: {error}	データベースに互換性がありません：{error}	打开库结构不符
+LibPathSourceEnv	环境变量 LLT_DB	$LLT_DB	環境変数 LLT_DB	库来源说明
+LibPathSourceExeDir	可执行文件目录	executable directory	実行ファイルのディレクトリ	库来源说明
+LibPathSourceCurrentDir	当前目录	current directory	カレントディレクトリ	库来源说明
+LibPathSourceWorkspace	仓库 out/timetable	workspace out/timetable	リポジトリの out/timetable	库来源说明
+LibPathNotFoundStrict	找不到 {file}（--strict：只认 --db 与 $LLT_DB）	Cannot find {file} (--strict: only --db and $LLT_DB are used)	{file} が見つかりません（--strict：--db と $LLT_DB のみ）	严格模式找不到库
+LibPathNotFound	找不到 {file}：先运行 `llt build`，或用 --db 指定	Cannot find {file}: run `llt build` first, or specify --db	{file} が見つかりません。先に `llt build` を実行するか、--db で指定してください	找不到库
+LibPathSearched	（已查找：{paths}）	(searched: {paths})	（検索先：{paths}）	找不到库时列出搜索路径
+LibPathSearchedSep	、	,	、	搜索路径分隔符
+LibErrorConfigMissingTrainCode	车次号不能为空	Train code is required	列車番号を入力してください	在线配置错误
+LibErrorConfigMissingTelecode	车站电报码不能为空	Station telegraph code is required	駅の電報コードがありません	在线配置错误
+LibErrorConfigMissingTrainNo	内部车次号不能为空	Internal train number is required	内部列車番号がありません	在线配置错误
+LibErrorConfigMissingStationNo	上 / 下车站序号不能为空	Boarding / alighting station numbers are required	乗車駅・降車駅番号を入力してください	在线配置错误
+LibErrorConfigMissingSeatTypes	可售席别代码不能为空	Available seat class codes are required	販売席別コードがありません	在线配置错误
+LibErrorRequestNotExecuted	请求未执行	Request was not executed	リクエストが実行されませんでした	在线网络错误兜底
+LibErrorNoTickets	接口未返回余票数据	No ticket data returned by the API	API から余票データが返されませんでした	余票解析兜底
+LibErrorNoPrices	接口未返回票价	No price data returned by the API	API から運賃データが返されませんでした	票价解析兜底
+LibErrorNoStatus	接口未返回列车状态	No train status returned by the API	API から列車状態が返されませんでした	状态解析兜底
+LibErrorTrainNotFound	12306 没有「{code}」这趟车（当日可能不开行）	12306 has no train "{code}" (it may not run today)	12306 に「{code}」の列車がありません（当日は運転しない可能性があります）	车次搜索错误
+LibErrorNoTimetable	12306 当日没有这趟车的时刻表	12306 has no timetable for this train today	12306 に本日のこの列車の時刻表がありません	在线时刻表为空
+LibErrorRejectedReason	查询日期可能超出预售期，或请求被 12306 拦下	The query date may be beyond the presale window, or the request was blocked by 12306	照会日が発売期間外か、12306 にブロックされた可能性があります	12306 拒绝页
+LibErrorHtmlResponse	12306 返回了网页而不是接口数据，查询路径可能已变化	12306 returned an HTML page instead of API data; the query path may have changed	12306 が API データではなくウェブページを返しました。照会パスが変わった可能性があります	12306 返回网页
+LibProblemUnreadable	无法打开数据库	Cannot open the database	データベースを開けません	本地库问题
+LibProblemNoMeta	没有 meta 表（不是 llt build 生成的库）	No meta table (not generated by llt build)	meta テーブルがありません（llt build で生成されたデータベースではありません）	本地库问题
+LibProblemMissingTables	缺少数据表：{items}	Missing tables: {items}	テーブルが不足しています：{items}	本地库问题
+LibProblemMissingCsv	缺少 CSV 文件：{items}	Missing CSV files: {items}	CSV ファイルが不足しています：{items}	本地库问题
+LibProblemRowCountMismatch	{table} 行数不符（meta 记 {expected}，实际 {actual}）	{table} row count mismatch (meta says {expected}, actual {actual})	{table} の行数が一致しません（meta は {expected}、実際は {actual}）	本地库问题
+LibProblemSchemaTooOld	库结构版本 {found}，当前工具是 {expected}，需要重建	Database schema version {found}; this tool expects {expected} and needs to rebuild	データベースの構造バージョンは {found}、現在のツールは {expected} です。再構築が必要です	本地库问题
+LibProblemVersionUnknown	未知	unknown	不明	版本号缺失
+LibProblemUnusable	本地库不可用：{problems}	Local database is unusable: {problems}	ローカルデータベースは利用できません：{problems}	本地库问题合并
+LibProblemJoinSep	；	;	；	多条问题分隔符
+LibProblemListSep	,	,	、	表名 / 文件名分隔符
+LibDecisionForced	强制重建	Forced rebuild	強制再構築	版本比对结论
+LibDecisionNoLocalDb	本地还没有数据库	No local database yet	ローカルデータベースがまだありません	版本比对结论
+LibDecisionNoRemote	无法获取线上版本	Cannot fetch the remote version	オンラインバージョンを取得できません	版本比对结论
+LibDecisionNoRemoteData	线上版本接口没有 data 字段	Remote version response has no data field	オンラインバージョン応答に data 項目がありません	版本比对结论
+LibDecisionNoLocalVersion	本地库没有版本信息	Local database has no version information	ローカルデータベースにバージョン情報がありません	版本比对结论
+LibDecisionNewData	发现新数据 {from} → {to}	New data available: {from} → {to}	新しいデータが見つかりました：{from} → {to}	版本比对结论
+LibDecisionVersionUncomparable	版本号无法比较	Version numbers cannot be compared	バージョン番号を比較できません	版本比对结论
+LibDecisionNeedsRebuild	需要重建：{reason}	Rebuild needed: {reason}	再構築が必要：{reason}	界面结论前缀
+RouteMinWaitMin	≥{minutes}分	≥ {minutes} min	≥{minutes}分	路线定制：最低换乘时限
+RouteFirstLeg	首程 {duration}	First leg {duration}	最初の区間 {duration}	路线树摘要
+RouteTotalDuration	全程 {duration}	Total {duration}	全区間 {duration}	路线树摘要
+RouteViewConnectionsTip	查看 {train} 到 {station} 后的接续车次	View onward trains after {train} at {station}	{train} の {station} 到着後の乗り継ぎ列車を表示	路线树悬停
+RouteViewDirectTip	查看 {train} 直达行程	View direct trip on {train}	{train} の直通行程を表示	路线树悬停
+RouteOnwardAvailable	可接续 {count} 趟	{count} onward trains	乗り継ぎ可能 {count} 本	路线树分支标题
+RouteCrossStationWait	异站换乘 {duration}	Transfer between stations {duration}	駅違い乗り換え {duration}	路线分支等待
+RouteTransferWaitDuration	换乘 {duration}	Transfer {duration}	乗り換え {duration}	路线分支等待
+RouteWaitLimit	上限 {hours} 时	Max {hours} h	上限 {hours} 時間	换乘等待上限说明
+RouteConnectionsLabel	接续 {labels}	Connections: {labels}	乗り継ぎ {labels}	定制条件摘要
+RouteConnectionsWindow	接续 {from}–{to}	Connections {from}–{to}	乗り継ぎ {from}–{to}	定制条件摘要
+RouteTrainLabel	车次 {train}	Train {train}	列車 {train}	定制条件摘要
+RouteFareMixedTip	这张卡里有的段还没查到 12306 实时价，合计用本地参考价补齐；\n各段那个价后面标着 (估) 的就是还没查到的。它只作参考：按票价排时不会和已查全 \n12306 实时价的卡直接比大小	Some legs in this trip do not have live 12306 prices yet; the total uses local reference fares for them.\nLegs marked (est.) are estimates and are not compared directly with fully priced trips when sorting by fare.	このカードには 12306 のリアルタイム運賃がまだ取得できていない区間があり、合計は現地参考運賃で補っています。\n(推定) の付いた区間は参考値で、運賃順では全区间の実運賃が揃ったカードとは直接比較しません。	路线票价说明
+RouteFareSortTip	按卡片抬头那个价排：已查全 12306 实时价的卡在前，\n还没查全（合计标 (估)）的卡固定在后、不拿估算和实价直接比；\n按票价排时会给本地价最低的几张中转卡查实时价	Sorts by the price in each card header: fully live-priced trips come first;\ntrips with estimates (total marked est.) stay after them and are not compared directly with live prices;\nwhen sorting by fare, live prices are requested for the cheapest transfer cards.	カード上部の運賃で並べます。12306 の実運賃が揃ったカードが先頭、\n未取得（合計に (推定) 付き）のカードは後ろに固定し、推定値と実運賃を直接比較しません。\n運賃順のときは現地運賃が安い乗り継ぎカードから実運賃を照会します。	路线票价排序提示
+RouteFareSortPendingTip	按票价排时会给本地价最低的几张中转卡查实时价：\n刚打开时还没查到的卡标着 (估)、排在后档；查全实时价的卡会升到前档，查完就稳了	When sorting by fare, live prices are requested for the cheapest transfer cards:\ncards not yet priced are marked (est.) and ranked lower; once all live prices arrive they move up.	運賃順では現地運賃が安い乗り継ぎカードから実運賃を照会します。\n未取得のカードは (推定) として後ろに並び、実運賃が揃うと前へ移動します。	路线票价排序提示（查询中）
+RouteStalePrice	{time} 查询的旧价格	Old price from {time}	{time} 時点の旧価格	路线旧价提示
+RouteStaleUncachedTicket	{time} 查询的旧价，余票未缓存，正在刷新…	Old price from {time}; ticket counts not cached, refreshing…	{time} 時点の旧価格（余票は未キャッシュ、更新中…）	路线在线明细
+RouteStaleNoTicket	{time} 查询的旧价，盘上缓存不含余票	Old price from {time}; cached data has no ticket counts	{time} 時点の旧価格（キャッシュに余票なし）	路线在线明细
+ViaEnterLine	由此进入 {lines}	Enter {lines}	ここから {lines} へ	经由换线提示
+StopsDwellTip	{station} · 停留 {dwell} 分\n点击查看该站的时刻表	{station} · dwell {dwell} min\nClick to view this station's timetable	{station}・停車 {dwell} 分\nクリックでこの駅の時刻表を表示	停站表站名悬停
+StopsDayText	第 {day} 天	Day {day}	{day} 日目	停站表天数
+SortToggleWithTip	{tip}\n再点一次切换升序 / 降序	{tip}\nClick again to toggle ascending / descending	{tip}\nもう一度クリックで昇順／降順を切替	排序 chip 悬停
+ConfigReadFailed	读取配置 {path} 失败：{error}	Failed to read config {path}: {error}	設定 {path} の読み込みに失敗：{error}	配置读取失败
+ConfigParseFailed	配置文件 {path} 解析失败，已使用默认设置（原文件改名为 {abandoned}）：{error}	Failed to parse config {path}; using defaults (original renamed to {abandoned}): {error}	設定ファイル {path} の解析に失敗したため既定値を使用します（元ファイルは {abandoned} に改名）：{error}	配置解析失败
+OnlineUnqueriedPairs	· {count} 个站对未查询	· {count} station pairs not queried	・未照会の駅ペア {count} 件	在线状态后缀
+DataRecoveryStaleHint	应用更新后旧的库不再兼容，需要重新生成一份。重建会下载数据包并写出新库，\n                 大约需要 90 MB 临时空间；界面偏好和导入过的备份都不受影响。	The old database is no longer compatible after the app update and needs to be rebuilt. Rebuilding downloads the data package and writes a new database;\n                 about 90 MB of temporary space is needed. UI preferences and imported backups are not affected.	アプリの更新後、旧データベースは互換性がないため再構築が必要です。再構築ではデータパッケージをダウンロードして新しいデータベースを作成します。\n                 一時的に約 90 MB の空き容量が必要です。画面設定やインポート済みのバックアップには影響しません。	恢复页说明
+DataRecoveryBrokenHint	可以重新下载一份数据覆盖它，或导入之前的备份。重建会写出新库，\n                 大约需要 90 MB 临时空间；界面偏好和导入过的备份都不受影响。	You can download a fresh data package to replace it, or import a previous backup. Rebuilding writes a new database;\n                 about 90 MB of temporary space is needed. UI preferences and imported backups are not affected.	データを再ダウンロードして上書きするか、以前のバックアップをインポートできます。再構築では新しいデータベースを作成し、\n                 一時的に約 90 MB の空き容量が必要です。画面設定やインポート済みのバックアップには影響しません。	恢复页说明
+DataRebuildPath	重建写在 {path}，文件名固定为 {name}	Rebuild output: {path} (fixed file name {name})	再構築の出力先：{path}（ファイル名は {name} 固定）	数据页重建提示
+DataNoDataYet	还没有数据（{path}）	No data yet ({path})	データがまだありません（{path}）	数据页当前数据
+DataDownloadSize	下载 {done} MB	Downloading {done} MB	ダウンロード中 {done} MB	数据页下载进度
+DataDirBackup	备份目录：{path}	Backup folder: {path}	バックアップフォルダ：{path}	数据页目录
+DataDirImport	导入目录：{path}	Import folder: {path}	インポートフォルダ：{path}	数据页目录
+DataDirExport	导出目录：{path}	Export folder: {path}	エクスポートフォルダ：{path}	数据页目录
+DataVersionShort	数据 {version}	Data {version}	データ {version}	数据页版本简述
+DataPrepareImportDirFailed	无法准备导入目录 {path}：{error}	Cannot prepare import folder {path}: {error}	インポートフォルダ {path} を準備できません：{error}	数据页错误
+DataNoBackupInDir	{path} 下没有可导入的 .sqlite 备份	No importable .sqlite backup in {path}	{path} にインポート可能な .sqlite バックアップがありません	数据页备份
+DataExportedToPath	已导出到 {path}	Exported to {path}	{path} にエクスポートしました	数据页导出
+DataSchemaNeed	结构 v{found}，需要 v{expected}	Schema v{found}, need v{expected}	構造 v{found}、必要 v{expected}	数据页备份结构
+DataNoExportableDbAt	当前没有可导出的数据库：{path}	No database to export: {path}	エクスポートできるデータベースがありません：{path}	数据页导出
+DataNotUsableBackup	{path} 不是可用的备份：{reason}	{path} is not a usable backup: {reason}	{path} は利用可能なバックアップではありません：{reason}	数据页备份
+AppOnlineRunningTitle	在线时刻表 · {date} 开行（12306）	Online timetable · runs {date} (12306)	オンライン時刻表・{date} 運転（12306）	在线车次标题
+AppBackToPrevious	返回 {previous}	Back to {previous}	{previous} に戻る	详情返回按钮
+AppDataVersionShort	数据 {version}	Data {version}	データ {version}	触屏顶栏数据版本
+AppFilterSheetTitle	筛选 · {tab}	Filter · {tab}	絞り込み・{tab}	触屏筛选弹层标题
+AppHistorySummary	车次 {trains} · 车站 {stations} · 站站 {od}	Trains {trains} · Stations {stations} · Journeys {od}	列車 {trains}・駅 {stations}・駅間 {od}	设置页历史计数
+AppEtcSuffix	等	etc.	など	站名列表后缀
+AppStationGroupPreview	{names}（{count} 站：{preview}）	{names} ({count} stations: {preview})	{names}（{count} 駅：{preview}）	同城组候选摘要

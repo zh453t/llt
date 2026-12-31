@@ -18,6 +18,8 @@
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
+use llt_i18n::{Key, Locale, text};
+
 /// 数据文件名。
 pub const DB_FILE: &str = "llt-timetable.sqlite";
 
@@ -40,15 +42,20 @@ pub enum Source {
 }
 
 impl Source {
-    /// 给日志/错误信息用的中文说明。
-    pub fn describe(self) -> &'static str {
+    /// 按语言给出日志/错误信息里的来源说明。
+    pub fn describe(self, locale: Locale) -> &'static str {
         match self {
             Self::Explicit => "--db",
-            Self::Env => "环境变量 LLT_DB",
-            Self::ExeDir => "可执行文件目录",
-            Self::CurrentDir => "当前目录",
-            Self::Workspace => "仓库 out/timetable",
+            Self::Env => text(Key::LibPathSourceEnv, locale),
+            Self::ExeDir => text(Key::LibPathSourceExeDir, locale),
+            Self::CurrentDir => text(Key::LibPathSourceCurrentDir, locale),
+            Self::Workspace => text(Key::LibPathSourceWorkspace, locale),
         }
+    }
+
+    /// 中文来源说明（CLI 用的薄封装）。
+    pub fn describe_cn(self) -> &'static str {
+        self.describe(Locale::ZhCn)
     }
 }
 
@@ -61,29 +68,61 @@ pub struct Located {
     pub source: Source,
 }
 
+/// 找不到库的原因种类，用来按语言取模板。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocateErrorKind {
+    /// 严格模式：只认 `--db` / `$LLT_DB`。
+    Strict,
+    /// 全部候选路径都不存在。
+    NotFound,
+}
+
 /// 找不到（或显式路径不存在）时返回的错误，带上尝试过的所有路径。
 #[derive(Debug, Clone)]
 pub struct LocateError {
-    /// 一句话原因（显式路径不存在 / 全部候选都没有）。
+    /// 规范中文的一句话原因（兼容旧字段；完整本地化文案见 [`Self::localized`]）。
     pub message: String,
+    /// 原因种类，供界面按语言取文案。
+    pub kind: LocateErrorKind,
     /// 尝试过的路径，按查找顺序；打印错误时一起给出。
     pub searched: Vec<PathBuf>,
 }
 
+impl LocateError {
+    /// 按语言给出完整错误文案（原因 + 已查找的路径）。
+    pub fn localized(&self, locale: Locale) -> String {
+        let mut out = reason(self.kind, locale);
+        if !self.searched.is_empty() {
+            let sep = text(Key::LibPathSearchedSep, locale);
+            let sep = if sep == "," { ", " } else { sep };
+            let paths = self
+                .searched
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect::<Vec<_>>()
+                .join(sep);
+            let suffix = text(Key::LibPathSearched, locale).replace("{paths}", &paths);
+            if locale != Locale::ZhCn {
+                out.push(' ');
+            }
+            out.push_str(&suffix);
+        }
+        out
+    }
+}
+
 impl fmt::Display for LocateError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{}", self.message)?;
-        if !self.searched.is_empty() {
-            write!(formatter, "（已查找：")?;
-            for (index, path) in self.searched.iter().enumerate() {
-                if index > 0 {
-                    write!(formatter, "、")?;
-                }
-                write!(formatter, "{}", path.display())?;
-            }
-            write!(formatter, "）")?;
+        write!(formatter, "{}", self.localized(Locale::ZhCn))
+    }
+}
+
+fn reason(kind: LocateErrorKind, locale: Locale) -> String {
+    match kind {
+        LocateErrorKind::Strict => {
+            text(Key::LibPathNotFoundStrict, locale).replace("{file}", DB_FILE)
         }
-        Ok(())
+        LocateErrorKind::NotFound => text(Key::LibPathNotFound, locale).replace("{file}", DB_FILE),
     }
 }
 
@@ -110,12 +149,17 @@ pub fn find(explicit: Option<&Path>, strict: bool) -> Result<Located, LocateErro
         searched.push(path);
     }
 
-    let message = if strict {
-        format!("找不到 {DB_FILE}（--strict：只认 --db 与 $LLT_DB）")
+    let kind = if strict {
+        LocateErrorKind::Strict
     } else {
-        format!("找不到 {DB_FILE}：先运行 `llt build`，或用 --db 指定")
+        LocateErrorKind::NotFound
     };
-    Err(LocateError { message, searched })
+    let message = reason(kind, Locale::ZhCn);
+    Err(LocateError {
+        message,
+        kind,
+        searched,
+    })
 }
 
 /// 与 [`find`] 相同，但找不到时返回 `None`。
@@ -225,6 +269,11 @@ mod tests {
         assert!(err.message.contains("找不到"), "{err}");
         assert_eq!(err.searched.len(), 1);
         assert!(err.to_string().contains("no-such-file.sqlite"), "{err}");
+        assert!(
+            err.localized(Locale::En).starts_with("Cannot find"),
+            "{err}"
+        );
+        assert!(err.localized(Locale::En).contains("(searched:"), "{err}");
     }
 
     #[test]
