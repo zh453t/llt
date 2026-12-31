@@ -2,7 +2,7 @@
 name = "lltnet"
 version.workspace = true
 edition.workspace = true
-description = "LLT 在线查询：票价 / 余票接口（GUI 与 CLI 共用）"
+description = "路路通在线查询：票价 / 余票接口（GUI 与 CLI 共用）"
 publish = false
 
 [dependencies]

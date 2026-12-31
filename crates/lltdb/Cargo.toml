@@ -2,7 +2,7 @@
 name = "lltdb"
 version.workspace = true
 edition.workspace = true
-description = "LLT 离线时刻表 SQLite 的只读查询层（gui 与 cli 共用）"
+description = "路路通离线时刻表 SQLite 的只读查询层（gui 与 cli 共用）"
 publish = false
 
 [dependencies]

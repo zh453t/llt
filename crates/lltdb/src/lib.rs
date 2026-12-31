@@ -1,4 +1,4 @@
-//! LLT 离线时刻表 SQLite 的只读查询层，供 `llt-gui` 与 `llt`（CLI 的查询子命令）共用。
+//! 路路通离线时刻表 SQLite 的只读查询层，供 `llt-gui` 与 `llt`（CLI 的查询子命令）共用。
 //!
 //! 数据库由 `cli/` 的 `llt build` 生成，表结构见 `crates/lltdata/src/export.rs` 的 DDL；
 //! `meta` 表记录数据版本与 schema 版本：
@@ -21,11 +21,13 @@
 // 公开项都要有文档：这一层是 GUI / CLI / 数据管线的共同契约，`cargo doc` 应该能直接看。
 #![warn(missing_docs)]
 
+pub mod coverage;
 pub mod date;
 pub mod extras;
 pub mod fare;
 pub mod filter;
 pub mod path;
+mod search;
 pub mod transfer;
 
 use std::collections::HashMap;
@@ -318,6 +320,8 @@ pub struct Db {
     route_names: OnceLock<extras::RouteNames>,
     /// 普通票价表（113 档，第一次 `fare` 时装入，之后复用）。
     price_rates: OnceLock<Vec<[i64; 20]>>,
+    /// 站名 / 同城组搜索索引（含译名、别名、电报码，第一次搜索时装入）。
+    place_index: OnceLock<search::PlaceIndex>,
 }
 
 impl Db {
@@ -365,6 +369,7 @@ impl Db {
             ride_graph: OnceLock::new(),
             route_names: OnceLock::new(),
             price_rates: OnceLock::new(),
+            place_index: OnceLock::new(),
         })
     }
 

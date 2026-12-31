@@ -33,8 +33,8 @@ const EXAMPLES: &str = "\
 #[command(
     name = "llt",
     version,
-    about = "LLT 离线时刻表工具",
-    long_about = "把 LLT（com.lltskb.lltskb）的离线数据包 an.db 解码成 SQLite / CSV，并直接查询。\n\
+    about = "路路通离线时刻表工具",
+    long_about = "把路路通（com.lltskb.lltskb）的离线数据包 an.db 解码成 SQLite / CSV，并直接查询。\n\
                   an.db 实际是 zip 容器，内含 s.i、t.i、T0..T19.dat、S0..S9.dat 等自定义二进制分片。\n\
                   不带子命令时打印本帮助。",
     after_help = EXAMPLES
@@ -139,6 +139,10 @@ pub struct CheckArgs {
     /// 输出 JSON
     #[arg(long)]
     pub json: bool,
+
+    /// 只检查数据库内容对 llt-i18n 译表的覆盖率（不联网）
+    #[arg(long)]
+    pub i18n: bool,
 }
 
 // ---------------------------------------------------------------- query

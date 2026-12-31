@@ -1,6 +1,6 @@
-# llt — LLT 离线时刻表 CLI
+# llt — 路路通离线时刻表 CLI
 
-`llt` 把 LLT（`com.lltskb.lltskb`）的离线数据包 `an.db` 解码为 `llt-timetable.sqlite` 或 CSV，
+`llt` 把路路通（`com.lltskb.lltskb`）的离线数据包 `an.db` 解码为 `llt-timetable.sqlite` 或 CSV，
 并提供只读查询（车次 / 停站 / 车站 / 站到站 / 票价）。查询与 GUI 共用 `crates/lltdb` 的语义。
 
 `an.db` 实际是 ZIP 容器，内含 `s.i`、`t.i`、`T0..T19.dat`、`S0..S9.dat` 等自定义二进制分片；
@@ -13,6 +13,9 @@
 ```bash
 # 先看是否需要更新（只读，退出码：0 最新 / 3 有更新 / 4 本地库不可用 / 5 接口不可达）
 llt check
+
+# 只检查数据库内容对 data/i18n 译表的覆盖率（不联网；缺译退出码 6）
+llt check --i18n --db out/timetable/llt-timetable.sqlite
 
 # 生成数据库或 CSV
 llt build                                    # 已是最新则跳过；否则下载最新数据并生成 sqlite
@@ -150,3 +153,4 @@ llt query pair 佳木斯 宝林                   # 票价表里某站对的原�
 - `3` `check`：线上有更新（或库结构过旧需要重建）
 - `4` `check`：本地库缺失、结构过旧或不完整
 - `5` `check`：无法访问版本接口
+- `6` `check --i18n`：译表有缺口或餐车写法无法解析

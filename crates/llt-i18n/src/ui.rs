@@ -2,6 +2,14 @@
 
 use super::Locale;
 
+/// 并列多项（站名、餐车等）的显示分隔符：英文用逗号，中日文用顿号。
+pub fn list_separator(locale: Locale) -> &'static str {
+    match locale {
+        Locale::ZhCn | Locale::Ja => "、",
+        Locale::En => ", ",
+    }
+}
+
 /// 「共 N 趟车」这类带数量的文案；英文区分单复数。
 pub fn count_trains(locale: Locale, n: usize) -> String {
     match locale {

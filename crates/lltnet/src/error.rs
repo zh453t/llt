@@ -50,9 +50,8 @@ impl Error {
             }
             Self::Api(message) => text(Key::LibErrorApi, locale).replace("{message}", message),
             Self::Parse(message) => text(Key::LibErrorParse, locale).replace("{message}", message),
-            Self::NoTelecode(station) => {
-                text(Key::LibErrorNoTelecode, locale).replace("{station}", station)
-            }
+            Self::NoTelecode(station) => text(Key::LibErrorNoTelecode, locale)
+                .replace("{station}", llt_i18n::data::place(locale, station)),
             Self::Rejected(reason) => {
                 text(Key::LibErrorRejected, locale).replace("{reason}", reason)
             }

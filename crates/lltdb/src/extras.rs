@@ -26,6 +26,7 @@
 
 use std::collections::HashMap;
 
+use llt_i18n::data::{DiningCoach, DiningKind, dining_coach};
 use llt_i18n::{Key, Locale, text as i18n_text};
 use rusqlite::OptionalExtension;
 
@@ -157,6 +158,85 @@ impl DiningCar {
     pub fn runs_on(&self, date: i64) -> bool {
         self.start_date <= date && date <= self.end_date
     }
+
+    /// 把 `coach` 解析成结构化餐车信息；未知写法返回 `None`（调用方回退原文）。
+    pub fn parsed(&self) -> Option<DiningCoach> {
+        parse_dining_coach(&self.coach)
+    }
+
+    /// 按语言显示这一条餐车记录；中文保留原文，英 / 日结构化输出，未知写法回退原文。
+    pub fn display(&self, locale: Locale) -> String {
+        if locale == Locale::ZhCn {
+            return self.coach.trim().to_owned();
+        }
+        match self.parsed() {
+            Some(parsed) => dining_coach(locale, &parsed),
+            None => self.coach.trim().to_owned(),
+        }
+    }
+}
+
+/// 把 `dining_cars.coach` 的写法解析成 [`DiningCoach`]。
+///
+/// 文法覆盖实测 53 种写法：`无餐车` / `车号[(备选车号)]车` + 可选状态
+/// `[餐]` / `有餐座` / `有餐座(餐座已售票)` / `无餐座`。数字保留前导零（如 `04`），
+/// 解析失败返回 `None`，由显示层回退原始字符串。纯逻辑，不查库。
+pub fn parse_dining_coach(raw: &str) -> Option<DiningCoach> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if raw == "无餐车" {
+        return Some(DiningCoach {
+            coach: String::new(),
+            alt: None,
+            kind: DiningKind::NoDiningCar,
+        });
+    }
+    let (rest, kind) = if let Some(rest) = raw.strip_suffix("[餐]") {
+        (rest, DiningKind::DiningCar)
+    } else if let Some(rest) = raw.strip_suffix("(餐座已售票)") {
+        (rest.strip_suffix("有餐座")?, DiningKind::DiningSeatsSoldOut)
+    } else if let Some(rest) = raw.strip_suffix("有餐座") {
+        (rest, DiningKind::DiningSeats)
+    } else if let Some(rest) = raw.strip_suffix("无餐座") {
+        (rest, DiningKind::NoDiningSeats)
+    } else {
+        let rest = raw.strip_suffix('车')?;
+        (rest, DiningKind::CoachOnly)
+    };
+    let rest = rest.strip_suffix('车').unwrap_or(rest);
+    let (coach, alt) = parse_coach_number(rest)?;
+    Some(DiningCoach { coach, alt, kind })
+}
+
+fn parse_coach_number(text: &str) -> Option<(String, Option<String>)> {
+    let bytes = text.as_bytes();
+    let mut cursor = 0;
+    while cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
+        cursor += 1;
+    }
+    if cursor == 0 || cursor > 2 {
+        return None;
+    }
+    let coach = text[..cursor].to_owned();
+    let mut alt = None;
+    if cursor < bytes.len() {
+        if bytes[cursor] != b'(' {
+            return None;
+        }
+        cursor += 1;
+        let start = cursor;
+        while cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
+            cursor += 1;
+        }
+        if cursor == start || cursor - start > 2 || bytes.get(cursor) != Some(&b')') {
+            return None;
+        }
+        alt = Some(text[start..cursor].to_owned());
+        cursor += 1;
+    }
+    (cursor == bytes.len()).then_some((coach, alt))
 }
 
 /// 解码经由用的名称表；第一次 `via_points` 时装载，之后跟着 [`Db`] 复用。
@@ -757,6 +837,97 @@ mod tests {
         let codes = db.station_tele_codes().unwrap();
         assert_eq!(codes.get("北京南").map(String::as_str), Some("VNP"));
         assert!(db.tele_code("一步滩").unwrap().is_some());
+    }
+
+    #[test]
+    fn dining_parser_covers_all_observed_coach_forms() {
+        let samples = [
+            "5车有餐座",
+            "5车无餐座",
+            "无餐车",
+            "4车无餐座",
+            "5车",
+            "5(13)车无餐座",
+            "6车无餐座",
+            "9车有餐座",
+            "4车有餐座(餐座已售票)",
+            "05(13)车",
+            "05车",
+            "04车",
+            "08车",
+            "5(13)车",
+            "9车无餐座",
+            "09车",
+            "4(13)车无餐座",
+            "04(13)车",
+            "8车无餐座",
+            "8车有餐座",
+            "5(13)车有餐座",
+            "04(12)车",
+            "08车有餐座",
+            "09车有餐座",
+            "8(9)车有餐座",
+            "6(14)车无餐座",
+            "10车[餐]",
+            "6车[餐]",
+            "7车[餐]",
+            "12车[餐]",
+            "9车[餐]",
+            "5车[餐]",
+            "14车[餐]",
+            "07车有餐座",
+            "13车[餐]",
+            "11车[餐]",
+            "8车[餐]",
+            "4(12)车有餐座",
+            "4(12)车有餐座(餐座已售票)",
+            "4车有餐座",
+            "3车[餐]",
+            "16车[餐]",
+            "15车[餐]",
+            "12车有餐座",
+            "06车有餐座",
+            "04车有餐座",
+            "05车有餐座",
+            "10车有餐座",
+            "03车有餐座",
+            "11车有餐座",
+            "13车有餐座",
+            "15车有餐座",
+            "4车[餐]",
+        ];
+        for raw in samples {
+            let parsed = parse_dining_coach(raw).unwrap_or_else(|| panic!("应能解析：{raw}"));
+            let car = DiningCar {
+                start_date: 0,
+                end_date: 0,
+                coach: raw.to_owned(),
+            };
+            assert_eq!(car.parsed(), Some(parsed.clone()));
+            assert_eq!(car.display(Locale::ZhCn), raw, "中文保留原文");
+            assert!(!car.display(Locale::En).is_empty());
+            assert!(!car.display(Locale::Ja).is_empty());
+        }
+        // 未知写法与坏格式回退原文。
+        assert!(parse_dining_coach("未知").is_none());
+        assert!(parse_dining_coach("5车无餐座(餐座已售票)").is_none());
+        assert!(parse_dining_coach("").is_none());
+        let unknown = DiningCar {
+            start_date: 0,
+            end_date: 0,
+            coach: "新写法".to_owned(),
+        };
+        assert_eq!(unknown.display(Locale::En), "新写法");
+        let car = DiningCar {
+            start_date: 0,
+            end_date: 0,
+            coach: "05(13)车无餐座".to_owned(),
+        };
+        assert_eq!(car.display(Locale::En), "Car 5 (or 13) · no dining seats");
+        assert_eq!(
+            car.display(Locale::Ja),
+            "5号車（または13号車）・食堂座席なし"
+        );
     }
 
     #[test]

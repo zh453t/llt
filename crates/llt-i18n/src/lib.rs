@@ -1,12 +1,14 @@
-//! 三语（简体中文 / English / 日本語）界面文案与后续数据译表的公共层。
+//! 三语（简体中文 / English / 日本語）界面文案与数据库内容译表的公共层。
 //!
-//! 目前是 P0 骨架：`Locale`、由 `data/i18n/ui.tsv` 生成的 [`Key`] / [`text`]，
-//! 以及系统语言标签的解析规则。只依赖 `std`，不碰 GUI、数据库和网络。
+//! `Locale` 与由 `data/i18n/ui.tsv` 生成的 [`Key`] / [`text`] 负责界面文案；
+//! [`data`] 负责站名 / 线路 / 车种 / 担当 / 编组 / 餐车等数据库内容的运行期译表与回退。
+//! 只依赖 `std`，不碰 GUI、数据库和网络。
 
 #![warn(missing_docs)]
 
 include!(concat!(env!("OUT_DIR"), "/ui.rs"));
 
+pub mod data;
 pub mod ui;
 
 /// 界面 / 数据文案可用的语言。

@@ -2,7 +2,7 @@
 name = "llt"
 version.workspace = true
 edition.workspace = true
-description = "LLT 离线时刻表数据包 an.db 的下载 / 解包 / 解码 CLI"
+description = "路路通离线时刻表数据包 an.db 的下载 / 解包 / 解码 CLI"
 publish = false
 
 [dependencies]

@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use lltdata::{Decision, LocalState, RemoteVersion, decide, fetch, to_json};
+use lltdb::coverage::{CoverageReport, coverage};
 use serde_json::json;
 
 use crate::cli::CheckArgs;
@@ -25,9 +26,14 @@ pub const EXIT_UPDATE: i32 = 3;
 pub const EXIT_LOCAL_BROKEN: i32 = 4;
 /// 无法访问版本接口（不联网 / 服务器故障）。
 pub const EXIT_NETWORK: i32 = 5;
+/// `--i18n` 检查发现译表缺口。
+pub const EXIT_I18N: i32 = 6;
 
 /// `llt check` 的实现。
 pub fn run(args: &CheckArgs) -> Result<i32> {
+    if args.i18n {
+        return run_i18n(args);
+    }
     let local = LocalState::inspect(args.db.as_deref(), args.strict);
     let remote = fetch(&args.ver_url, Duration::from_secs(20));
 
@@ -50,6 +56,94 @@ pub fn run(args: &CheckArgs) -> Result<i32> {
             Decision::LocalNewer => EXIT_OK,
         },
     })
+}
+
+fn run_i18n(args: &CheckArgs) -> Result<i32> {
+    let path = match &args.db {
+        Some(path) => path.clone(),
+        None => {
+            lltdb::path::find(None, args.strict)
+                .map_err(|err| anyhow::anyhow!(err.localized(llt_i18n::Locale::ZhCn)))?
+                .path
+        }
+    };
+    let db = lltdb::Db::open(&path).map_err(anyhow::Error::msg)?;
+    let report = coverage(&db)?;
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&i18n_json(&report))?);
+    } else {
+        print_i18n(&report);
+    }
+    Ok(if report.is_complete() {
+        EXIT_OK
+    } else {
+        EXIT_I18N
+    })
+}
+
+fn i18n_json(report: &CoverageReport) -> serde_json::Value {
+    let domain = |value: &lltdb::coverage::DomainCoverage| {
+        json!({
+            "total": value.total,
+            "en": value.en,
+            "ja": value.ja,
+            "en_missing": value.en_missing,
+            "ja_missing": value.ja_missing,
+        })
+    };
+    json!({
+        "complete": report.is_complete(),
+        "places": domain(&report.places),
+        "lines": domain(&report.lines),
+        "train_types": domain(&report.train_types),
+        "companies": domain(&report.companies),
+        "formations": domain(&report.formations),
+        "dining": {
+            "total": report.dining_total,
+            "parsed": report.dining_parsed,
+            "unparsed": report.dining_unparsed,
+        },
+    })
+}
+
+fn print_i18n(report: &CoverageReport) {
+    let rows: [(&str, &lltdb::coverage::DomainCoverage); 5] = [
+        ("地名", &report.places),
+        ("线路", &report.lines),
+        ("车种", &report.train_types),
+        ("担当", &report.companies),
+        ("编组", &report.formations),
+    ];
+    for (name, value) in rows {
+        let line = format!(
+            "en {}/{}  ja {}/{}",
+            value.en, value.total, value.ja, value.total
+        );
+        if value.is_complete() {
+            println!("{}  {}", label(name), style::out(line, GOOD));
+        } else {
+            println!("{}  {}", label(name), style::out(line, WARN));
+        }
+    }
+    let dining = format!("解析 {}/{}", report.dining_parsed, report.dining_total);
+    if report.dining_unparsed.is_empty() {
+        println!("{}  {}", label("餐车"), style::out(dining, GOOD));
+    } else {
+        println!("{}  {}", label("餐车"), style::out(dining, WARN));
+        for coach in &report.dining_unparsed {
+            println!("          {}", style::out(format!("! {coach}"), WARN));
+        }
+    }
+    println!();
+    if report.is_complete() {
+        println!("{}  {}", label("结论"), style::out("译表覆盖完整。", GOOD));
+    } else {
+        println!(
+            "{}  {}",
+            label("结论"),
+            style::out("译表有缺口（见上表；完整缺口列表用 --json）。", WARN)
+        );
+    }
 }
 
 fn report(local: &Option<LocalState>, remote: &Result<RemoteVersion>) -> serde_json::Value {

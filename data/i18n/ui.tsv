@@ -1,5 +1,5 @@
 key	zh-CN	en	ja	note
-AppTitle	LLT 时刻表	LLT Timetable	LLT 時刻表	窗口标题 / 应用名
+AppTitle	路路通时刻表	LLT Timetable	路路通時刻表	窗口标题 / 应用名
 TabOd	站站	Journey	駅間	标签页：站站查询
 TabTrain	车次	Train	列車	标签页：车次查询
 TabStation	车站	Station	駅	标签页：车站查询
@@ -595,7 +595,7 @@ LibCorruptViaLineMissing	线路不在 route_lines 表里	Line missing from route
 LibDbOpenFailed	无法打开数据库 {path}：{error}	Failed to open database {path}: {error}	データベース {path} を開けませんでした：{error}	打开库失败
 LibDbBusyTimeout	设置 busy_timeout 失败：{error}	Failed to set busy_timeout: {error}	busy_timeout の設定に失敗しました：{error}	打开库失败
 LibDbSchemaRead	读取表结构失败：{error}	Failed to read database schema: {error}	テーブル構造の読み取りに失敗しました：{error}	打开库失败
-LibDbMissingTables	{path} 缺少 stations / trains / stops 表，可能不是 LLT 时刻表数据库。	{path} is missing the stations / trains / stops tables; it may not be an LLT timetable database.	{path} に stations / trains / stops テーブルがありません。LLT 時刻表のデータベースではない可能性があります。	打开库缺主表
+LibDbMissingTables	{path} 缺少 stations / trains / stops 表，可能不是路路通时刻表数据库。	{path} is missing the stations / trains / stops tables; it may not be an LLT timetable database.	{path} に stations / trains / stops テーブルがありません。路路通時刻表のデータベースではない可能性があります。	打开库缺主表
 LibDbIncompatible	数据库不兼容：{error}	Incompatible database: {error}	データベースに互換性がありません：{error}	打开库结构不符
 LibPathSourceEnv	环境变量 LLT_DB	$LLT_DB	環境変数 LLT_DB	库来源说明
 LibPathSourceExeDir	可执行文件目录	executable directory	実行ファイルのディレクトリ	库来源说明
@@ -683,3 +683,14 @@ AppFilterSheetTitle	筛选 · {tab}	Filter · {tab}	絞り込み・{tab}	触屏�
 AppHistorySummary	车次 {trains} · 车站 {stations} · 站站 {od}	Trains {trains} · Stations {stations} · Journeys {od}	列車 {trains}・駅 {stations}・駅間 {od}	设置页历史计数
 AppEtcSuffix	等	etc.	など	站名列表后缀
 AppStationGroupPreview	{names}（{count} 站：{preview}）	{names} ({count} stations: {preview})	{names}（{count} 駅：{preview}）	同城组候选摘要
+FileNoPicker	没有可用的文件选择器：{detail}	No file picker available: {detail}	ファイル選択画面を利用できません：{detail}	系统文件选择器异常
+FileOpenPickerFailed	无法打开文件选择器：{detail}	Cannot open file picker: {detail}	ファイル選択画面を開けません：{detail}	系统文件选择器异常
+FileOpenSaveDialogFailed	无法打开保存对话框：{detail}	Cannot open save dialog: {detail}	保存ダイアログを開けません：{detail}	系统保存对话框异常
+FileNoImportDir	没有指定导入目录	No import folder specified	インポート先フォルダが指定されていません	备份导入错误
+FileNoExportSource	没有指定要导出的数据库	No database specified for export	エクスポートするデータベースが指定されていません	备份导出错误
+FileOpenFailed	无法打开所选文件	Cannot open the selected file	選択したファイルを開けません	备份导入错误
+FileWriteFailed	无法写入所选位置	Cannot write to the selected location	選択した保存先に書き込めません	备份导出错误
+FileImportFailed	导入失败：{detail}	Import failed: {detail}	インポートに失敗しました：{detail}	备份导入错误
+FileExportFailed	导出失败：{detail}	Export failed: {detail}	エクスポートに失敗しました：{detail}	备份导出错误
+FilePickerFailed	文件选择失败	File picker failed	ファイル選択に失敗しました	系统文件选择器异常
+FileGenericFailed	文件操作失败：{detail}	File operation failed: {detail}	ファイル操作に失敗しました：{detail}	系统文件选择器异常

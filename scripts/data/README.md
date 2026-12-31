@@ -38,7 +38,7 @@ py scripts/data/make_fixture.py --out out/tmp.sqlite  # 写到别处看看
 
 从 12306「公布票价」接口（`otn/leftTicketPrice/queryAllPublicPrice`）同步官方公布票价到
 `llt-timetable.sqlite` 的 `public_fares` 表；`lltdb::Db::fare` 优先返回它（来源标
-`12306 公布票价`），没同步到的区间仍回落到 LLT 估算。来源调研见
+`12306 公布票价`），没同步到的区间仍回落到路路通估算。来源调研见
 [`docs/fare-sources.md`](../../docs/fare-sources.md)。
 
 ```powershell
@@ -49,3 +49,50 @@ py scripts/data/sync_fares.py --only 北京南,上海虹桥 --force    # 只验�
 
 缓存库默认是 `--db` 同目录的 `llt-fares.sqlite`（`--cache` 可改）；`--limit` / `--date`
 / `--force` 分别限制本轮请求数、指定查询日期、忽略已同步进度。
+
+
+## `i18n_check.py`
+
+检查数据库内容对 `data/i18n/*.tsv` 运行期译表的覆盖率，并校验 TSV 结构
+（表头、列数、非空且唯一的 `ref`）。统计口径与 `llt check --i18n` 一致：
+地名（`stations ∪ route_nodes ∪ city_nodes`）、线路原子名、车种、担当、含中文编组、
+餐车文法；只报告缺口，不修改数据。
+
+```powershell
+py scripts/data/i18n_check.py                              # 默认 out/timetable（没有则 fixtures）
+py scripts/data/i18n_check.py --db out/timetable/llt-timetable.sqlite --strict
+py scripts/data/i18n_check.py --json --list-missing 20
+```
+
+`--strict` 在有缺口或 TSV 结构错误时返回 1；加 `--fonts` 同时检查随包粗体字体 cmap 是否覆盖对应语言文字（需要 fontTools）。发版前在完整库上跑一次，缺译项按
+`ref` 补进对应 TSV 即可，不需要重建数据库。
+
+
+## `make_bold_font.py`
+
+重新生成 Android 随包粗体子集（当前用于日文 `llt-bold-jp.otf`）。源字体需自行下载
+（OFL 1.1）：Noto Sans CJK JP Bold，例如
+`https://cdn.jsdelivr.net/gh/notofonts/noto-cjk@main/Sans/OTF/Japanese/NotoSansCJKjp-Bold.otf`。
+
+```powershell
+py scripts/data/make_bold_font.py --lang ja --source out/NotoSansCJKjp-Bold.otf
+```
+
+收录范围：假名 + JIS X 0208 + `data/i18n/*.tsv` + 源码字符 + 夹具 / 本机完整库字符；
+输出到 `android/app/src/main/assets/fonts/llt-bold-jp.otf`，并做 `直骨今広駅車漢` 等 cmap 自检。
+数据译表新增大量新字符后重跑一次即可（中文字体 `llt-bold.otf` 沿用旧子集）。
+
+
+## `i18n_gen_data.py`
+
+从本机完整库重新生成 `data/i18n/{places,lines,companies,formations}.tsv`（开发期工具，
+需要 `pypinyin`、`jieba`、`opencc`；不引入运行时依赖）：
+
+```powershell
+py scripts/data/i18n_gen_data.py --db out/timetable/llt-timetable.sqlite
+```
+
+- 人工覆盖（大站英文、港澳台、少数民族片假名、多音字、编组结构词与自由备注）写在脚本顶部；
+- 已有 `source=manual` 的地名/线路条目与夹具专用条目（测试线）保留；
+- 生成后跑 `i18n_check.py --strict --fonts` 验证覆盖率与随包粗体 cmap；
+- 输出变化后重新子集化 `llt-bold*.otf`（`make_bold_font.py`）。
