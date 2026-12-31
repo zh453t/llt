@@ -8,7 +8,7 @@
 | 路径 | 包 | 作用 |
 |---|---|---|
 | `crates/lltdata` | `lltdata` | 数据管线：下载 / 解包 / 解码 / 写库 / 版本比对 |
-| `crates/llt-i18n` | `llt-i18n` | 三语界面文案（`data/i18n/ui.tsv` 生成 `Key`）与系统语言解析；只依赖 std |
+| `crates/llt-i18n` | `llt-i18n` | 三语界面文案（`data/i18n/ui.tsv` 生成 `Key`）、运行期内容译表与系统语言解析；只依赖 std |
 | `crates/lltdb` | `lltdb` | 只读查询层（站站 / 车次 / 车站 / 停站 / 经由 / 交路 / 餐车 / 票价），只依赖 `rusqlite` 与 `jiff` |
 | `crates/lltnet` | `lltnet` | 在线实时票价 / 余票 / 列车状态、车次搜索 / 在线时刻表、站名电报码；只有网络与 DTO，不碰 GUI、不写库 |
 | `cli` | `llt` | 命令行：`build` / `check` / `query` |
@@ -135,7 +135,7 @@ emulator -avd llt -no-window -gpu swiftshader_indirect -no-audio -no-snapshot
   `files` / `control` / `system_locale` / `font_dirs` / `gpu`），新增能力往这个结构体加字段。
   唯一例外是字体族：`gui/src/fonts.rs` 用 `cfg(target_os)` 挑候选字体。
 - **多语言**：界面文案从 `llt-i18n` 取（源 `data/i18n/ui.tsv`，三语缺一编译失败）；库层不产出
-  面向用户的整句，状态 / 配置 / 历史继续存 canonical 中文；完整规则随 i18n 后续阶段落到 `docs/i18n.md`。
+  面向用户的整句，状态 / 配置 / 历史继续存 canonical 中文；数据内容译表与完整规则见 `docs/i18n.md`。
 - **尺寸与阈值**：控件 / 行高、可点热区、滚动条宽度都从 `theme` 取；宽度阈值集中在
   `WIDE_MIN_WIDTH` / `STACKED_DETAIL_MAX_WIDTH` 等常量，不要写字面量。
 - **缩进用 `MarginF32`**：`egui::Margin` 字段是 `i8`，软键盘 357 点会被截断到 127。
@@ -157,6 +157,7 @@ emulator -avd llt -no-window -gpu swiftshader_indirect -no-audio -no-snapshot
 - `docs/gui-notes.md`：从 `gui/AGENTS.md` 抽出的详细规则与历次踩坑原因（改具体功能区时查）。
 - `docs/agent-workflow.md`：单 / 多 agent 工作流、worktree + 独立 target、Android 验证节奏。
 - `docs/llt-format-reverse-engineering.md`：`an.db` 二进制格式与各项判定口径（开行、跨天、同城）。
+- `docs/i18n.md`：三语界面文案与数据译表结构、canonical 边界、覆盖率检查。
 - `docs/android.md`：APK 构建、系统栏 / 输入法 / 文件选择器的接入方式，验证记录与已知限制。
 - `docs/gui-config.md`：`llt-gui.json` 的方案、字段、写入时机与取舍。
 - `docs/fare-sources.md`：票价来源调研与 12306 公布票价同步（`public_fares`）。

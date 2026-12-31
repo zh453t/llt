@@ -27,7 +27,7 @@
 | `gui/src/test_ui.rs` | `#[cfg(test)]` 无头 kittest Harness（字体、主题、缺字策略） | 新增 kittest 测试辅助 |
 | `gui/examples/inspect_client.rs` | 运行中 GUI 的 inspection 协议客户端：树/点击/输入/尺寸/截图/smoke | 场景脚本调试、扩展 `scenario.ps1` |
 | `android/` | 独立 Cargo 包：NativeActivity、JNI、Kotlin、Gradle、`Platform` 的 Android 组装 | 仅 Android 平台层/打包 |
-| `crates/llt-i18n` | 三语界面文案（`data/i18n/ui.tsv` → `Key` / `text`）与系统语言标签解析 | 新增界面文案、加语言、改系统语言回落 |
+| `crates/llt-i18n` | 三语界面文案（`data/i18n/ui.tsv` → `Key` / `text`）、数据译表（`data/i18n/*.tsv`）与系统语言标签解析 | 新增界面文案、补数据译表、加语言、改系统语言回落 |
 | `crates/lltdb` | 只读 SQLite 查询语义：开行、跨天、同城、经由、票价、直达/中转 | 查询口径与 SQL |
 | `crates/lltnet` | 12306 网络层与 DTO 解析（不碰 GUI/DB） | 接口/解析/错误分类 |
 | `crates/lltdata` | 数据下载、解包、解码、写库、版本判定、备份导出 | 数据管线与 schema |

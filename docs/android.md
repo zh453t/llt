@@ -138,17 +138,24 @@ Android 没有 fontconfig，系统字体都在 `/system/fonts`（中文是 `Noto
 `system_fonts` 可按需回退**（eframe 的系统字体发现只服务桌面），所以候选表必须自己覆盖到，
 否则汉字就是豆腐块。
 
-**粗体随 APK 带一份**：系统里只有 Regular，标题、表头、车次号这些本该加粗的地方会退化成
-普通字重（`RichText::strong()` 只改颜色，而我们把 `override_text_color` 设成了正文色，
-连颜色也看不出来）。
+**粗体随 APK 带两份（中文 + 日文）**：系统里只有 Regular，标题、表头、车次号这些本该
+加粗的地方会退化。而且中文粗体子集只有 GB2312 / 中文文案字符，没有假名、`駅`/`語`/`間`
+这类日文字形，不能拿来顶日文粗体。
 
-做法：用 Noto Sans SC Bold（OFL-1.1）按「数据库里的全部汉字 + 源码里的界面文案 +
-GB2312 一级字库」做子集，得到 **919 KB** 的 `llt-bold.otf`，放在
-`android/app/src/main/assets/fonts/`；启动时解到 `files/fonts/`（大小不一致才重写），
-路径通过 `Platform::font_dirs` 交给 `fonts::install`。它在 Android 的每个候选里都充当
-**同族粗体**（`FAMILIES` 的第二个字段），同时挂在两条字体链的**末尾**当符号兜底：
-系统 CJK 不一定有 `⇌`（交换按钮）这类符号，只有前面所有字体都缺字时才轮到它。
-许可证随包放在同一个目录的 `OFL.txt`。
+- `llt-bold.otf`：Noto Sans SC Bold 子集（**约 2.1 MB**，8477 字符），中文界面 /
+  英文数据的同族粗体；由 `scripts/data/make_bold_font.py --lang zh` 按 GB2312 + 三语 TSV +
+  源码 + 库内字符生成；
+- `llt-bold-jp.otf`：Noto Sans CJK JP Bold 子集（**约 4.3 MB**，8184 字符，
+  `scripts/data/make_bold_font.py --lang ja` 生成），收录 JIS X 0208 + 假名 + 三语 TSV /
+  源码 / 库内站名等字符，汉字与假名用日文字形，做日文界面 / 日文数据的同族粗体；
+  源字库缺的少量不可见控制/格式字符忽略。两份粗体都过 `i18n_check.py --fonts` cmap 检查。
+
+两份都放在 `android/app/src/main/assets/fonts/`，启动时 `android/src/lib.rs` 的
+`install_font` 把它们都解到 `files/fonts/`（大小不一致才重写），路径通过
+`Platform::font_dirs` 交给 `fonts::install`；`FAMILIES_ZH` / `FAMILIES_JA` 的第二个字段分别
+按文件名取对应粗体（缺 JP 粗体时退回日文常规体，不拿 SC 粗体顶日文字形）。中文粗体还挂在
+两条字体链的**末尾**当符号兜底：系统 CJK 不一定有 `⇌`（交换按钮）这类符号，只有前面所有
+字体都缺字时才轮到它。许可证随包放在同一个目录的 `OFL.txt`（两份均为 SIL OFL 1.1）。
 
 > 等宽族的汉字回退：egui 默认的 `Monospace` 只有 Hack（纯 ASCII），「数据 / 路径」这类
 > 等宽文字里的汉字会变豆腐块，所以把**常规**中文字体插在 `Hack` / `Ubuntu-Light` 之后
@@ -209,6 +216,16 @@ GB2312 一级字库」做子集，得到 **919 KB** 的 `llt-bold.otf`，放在
 `Activity.onActivityResult` 里回来，而 `NativeActivity` 不转发——所以入口是
 `MainActivity extends NativeActivity`。字节拷贝也放在 Java 侧（`ContentResolver` 的流是
 一等公民，从 Rust 逐块过 JNI 慢一个数量级），Rust 只收「本地路径」/「用户选的位置」。
+
+### 2.6.1 备份错误码
+
+`MainActivity` 的导入 / 导出失败不再把中文提示写死在 Java 侧：`nativeBackupFailed(code, detail)`
+只传 ASCII 错误码（`no_picker` / `open_picker_failed` / `no_import_dir` / `no_export_source` /
+`open_failed` / `write_failed` / `import_failed` / `export_failed` / `open_save_dialog_failed`）与
+平台原始异常 detail，Rust 侧 `FileErrorCode::message(locale, detail)` 按当前界面语言拼好显示；
+`e.getMessage()` 仍原样保留为 detail。应用名资源有 `values`（`路路通 (NG)`）、`values-en`
+（`LLT (NG)`）、`values-ja`（`路路通 (NG)`），launcher 标签跟随系统语言，不随应用内切换；
+中文 / 日文保留原名「路路通」，仅英文品牌名用 LLT。
 
 ### 2.7 渲染
 
@@ -563,11 +580,13 @@ adb shell screencap -p /sdcard/s.png   # 无窗口也能截屏
 6. **结果表的表头会跟着滚**：改用「外层 `ScrollArea::both` + 固定列宽」的副作用——
    表头成了内容的一部分，竖向拖动时一起滑走。想要钉住表头，就只能在「横向可拖」和
    「纵向自带滚动区（带固定表头）」之间二选一；后者横向只能拖滚动条，手机上基本不可用。
-7. **字体覆盖有限**：随包的 `llt-bold.otf` 是按「库内汉字 + 源码文案 + GB2312 一级字库」
-   做的子集（见 §2.4）。桌面端缺字还有 eframe 的 `system_fonts` 兜底，Android 没有：
-   系统 CJK 里没有、子集里也没有的字（生僻字、罕见符号）会是豆腐块。另外 `⇌`（交换按钮）
-   这类符号在部分 ROM 的系统 CJK 里缺失，靠随包字体挂在字体链末尾兜底（§2.4）——
-   目前只在 vivo / Android 17 上验过，换 ROM 时值得看一眼交换按钮和月历箭头。
+7. **字体覆盖有限**：随包的 `llt-bold.otf` / `llt-bold-jp.otf` 是按库内字符 + 源码文案 +
+   三语译表 + GB2312 / JIS X 0208 做的子集（见 §2.4）。桌面端缺字还有 eframe 的
+   `system_fonts` 兜底，Android 没有：系统 CJK 里没有、子集里也没有的字（生僻字、罕见符号）
+   会退化成系统字体（常规字重）或豆腐块；数据 / 译表新增大量新字符后用
+   `py scripts/data/make_bold_font.py` 重新生成并用 `py scripts/data/i18n_check.py --fonts`
+   检查。另外 `⇌`（交换按钮）这类符号在部分 ROM 的系统 CJK 里缺失，靠随包字体挂在字体链末尾
+   兜底（§2.4）——目前只在 vivo / Android 17 上验过。
 8. **备份校验只到结构层**：查 `application_id`、结构版本、必需表；不做内容哈希。
 9. **下载失败只能整份重来**：没有断点续传；镜像只有明文 HTTP，被劫持/不可达时
    只能靠「导入备份」兜底。

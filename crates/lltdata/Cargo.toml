@@ -2,7 +2,7 @@
 name = "lltdata"
 version.workspace = true
 edition.workspace = true
-description = "LLT 数据管线：下载、解包、解码、写库、版本比对（CLI / GUI / Android 共用）"
+description = "路路通数据管线：下载、解包、解码、写库、版本比对（CLI / GUI / Android 共用）"
 publish = false
 
 [dependencies]
