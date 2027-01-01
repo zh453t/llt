@@ -213,7 +213,15 @@ def check_doc(source: str, errors: list[str]) -> None:
             errors.append(f"{rel}: 表格行列结构与源不一致")
 
 
+def configure_stdio() -> None:
+    """固定 UTF-8 输出，避免 Windows 上旧版 Python 重定向时按本地代码页编码报错。"""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+
+
 def main() -> int:
+    configure_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--json", action="store_true", help="输出 JSON")
     parser.add_argument("--strict", action="store_true", help="有缺口时返回 1")
