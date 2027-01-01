@@ -45,7 +45,7 @@ pwsh -File scripts/release/release.ps1 -Version 0.3.0 -Publish
 ## 产物
 
 ```
-out\release\llt-gui-setup-x.y.z.exe    # Inno Setup，按用户装到 %LOCALAPPDATA%\Programs\llt
+out\release\llt-gui-setup-x.y.z.exe    # Inno Setup（English / 简体中文 / 日本語），按用户装到 %LOCALAPPDATA%\Programs\llt
 out\release\llt-gui-vx.y.z.apk             # 仅 arm64-v8a（ABI 拆分后的真机包），已签名，不带数据库
 out\release\release-notes-x.y.z.md     # release body
 ```

@@ -222,7 +222,7 @@ if (-not (Test-Path $notesPath) -and -not $Publish) {
         "https://github.com/$repoSlug/releases/tag/v$Version"
     }
     $rows = @(
-        "| ``llt-gui-setup-$Version.exe`` | Windows 10/11 x64 | 安装包，按用户安装到 ``%LOCALAPPDATA%\Programs\llt``，不需要管理员权限 |"
+        "| ``llt-gui-setup-$Version.exe`` | Windows 10/11 x64 | 安装包（English / 简体中文 / 日本語），按用户安装到 ``%LOCALAPPDATA%\Programs\llt``，不需要管理员权限 |"
     )
     if (-not $SkipAndroid) {
         $rows += "| ``llt-gui-v$Version.apk`` | Android 8.0+ arm64-v8a | 仅 ``arm64-v8a`` 真机包，已签名（CN=llt-gui） |"
