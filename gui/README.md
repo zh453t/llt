@@ -1,5 +1,7 @@
 # llt-gui — 路路通时刻表查询
 
+[中文](README.md) · [English](README.en.md) · [日本語](README.ja.md)
+
 用 Rust + [egui](https://github.com/emilk/egui) 写的桌面 / Android 共用的时刻表查询界面，
 只读读取 `llt-timetable.sqlite`（由 `cli/` 解码路路通离线数据生成），提供站站、车次、车站
 三种查询。构建、配置与 Android 说明见 [`../docs/android.md`](../docs/android.md)、

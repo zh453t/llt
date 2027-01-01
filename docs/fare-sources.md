@@ -1,5 +1,7 @@
 # 票价来源与 12306 公布票价同步
 
+[中文](fare-sources.md) · [English](fare-sources.en.md) · [日本語](fare-sources.ja.md)
+
 ## 问题与来源
 
 路路通离线包只有两套票价：`price_rates`（113 档普通票价表，配普速公式）和
