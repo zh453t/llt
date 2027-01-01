@@ -7536,57 +7536,59 @@ impl LltApp {
             }
         });
         ui.add_space(theme::GAP_XS);
-        setting_wrapped_row(ui, ui_text(TrKey::Language, loc), label_width, |ui| {
-            for choice in [
+        let language_label = match self.locale_choice {
+            config::LocaleChoice::System => ui_text(TrKey::FollowSystem, loc),
+            config::LocaleChoice::ZhCn => Locale::ZhCn.native_name(),
+            config::LocaleChoice::En => Locale::En.native_name(),
+            config::LocaleChoice::Ja => Locale::Ja.native_name(),
+        };
+        let language_options = [
+            (
                 config::LocaleChoice::System,
-                config::LocaleChoice::ZhCn,
-                config::LocaleChoice::En,
-                config::LocaleChoice::Ja,
-            ] {
-                let label = match choice {
-                    config::LocaleChoice::System => ui_text(TrKey::FollowSystem, loc),
-                    config::LocaleChoice::ZhCn => Locale::ZhCn.native_name(),
-                    config::LocaleChoice::En => Locale::En.native_name(),
-                    config::LocaleChoice::Ja => Locale::Ja.native_name(),
-                };
-                if ui
-                    .add(
-                        egui::Button::new(setting_label(label))
-                            .selected(self.locale_choice == choice)
-                            .frame_when_inactive(true),
-                    )
-                    .clicked()
-                {
-                    self.set_locale_choice(ui.ctx(), choice);
-                }
-            }
-        });
+                ui_text(TrKey::FollowSystem, loc),
+            ),
+            (config::LocaleChoice::ZhCn, Locale::ZhCn.native_name()),
+            (config::LocaleChoice::En, Locale::En.native_name()),
+            (config::LocaleChoice::Ja, Locale::Ja.native_name()),
+        ];
+        if let Some(choice) = setting_choice_row(
+            ui,
+            ui_text(TrKey::Language, loc),
+            label_width,
+            "settings_language",
+            self.locale_choice,
+            language_label,
+            &language_options,
+        ) {
+            self.set_locale_choice(ui.ctx(), choice);
+        }
         ui.add_space(theme::GAP_XS);
-        setting_wrapped_row(ui, ui_text(TrKey::DataLanguage, loc), label_width, |ui| {
-            for choice in [
+        let data_language_label = match self.data_locale_choice {
+            config::DataLocaleChoice::FollowUi => ui_text(TrKey::FollowInterface, loc),
+            config::DataLocaleChoice::ZhCn => Locale::ZhCn.native_name(),
+            config::DataLocaleChoice::En => Locale::En.native_name(),
+            config::DataLocaleChoice::Ja => Locale::Ja.native_name(),
+        };
+        let data_language_options = [
+            (
                 config::DataLocaleChoice::FollowUi,
-                config::DataLocaleChoice::ZhCn,
-                config::DataLocaleChoice::En,
-                config::DataLocaleChoice::Ja,
-            ] {
-                let label = match choice {
-                    config::DataLocaleChoice::FollowUi => ui_text(TrKey::FollowInterface, loc),
-                    config::DataLocaleChoice::ZhCn => Locale::ZhCn.native_name(),
-                    config::DataLocaleChoice::En => Locale::En.native_name(),
-                    config::DataLocaleChoice::Ja => Locale::Ja.native_name(),
-                };
-                if ui
-                    .add(
-                        egui::Button::new(setting_label(label))
-                            .selected(self.data_locale_choice == choice)
-                            .frame_when_inactive(true),
-                    )
-                    .clicked()
-                {
-                    self.set_data_locale_choice(ui.ctx(), choice);
-                }
-            }
-        });
+                ui_text(TrKey::FollowInterface, loc),
+            ),
+            (config::DataLocaleChoice::ZhCn, Locale::ZhCn.native_name()),
+            (config::DataLocaleChoice::En, Locale::En.native_name()),
+            (config::DataLocaleChoice::Ja, Locale::Ja.native_name()),
+        ];
+        if let Some(choice) = setting_choice_row(
+            ui,
+            ui_text(TrKey::DataLanguage, loc),
+            label_width,
+            "settings_data_language",
+            self.data_locale_choice,
+            data_language_label,
+            &data_language_options,
+        ) {
+            self.set_data_locale_choice(ui.ctx(), choice);
+        }
         ui.add_space(theme::GAP_XS);
         setting_text_row(ui, label_width, |ui| {
             ui.add(
@@ -8912,6 +8914,40 @@ fn renderer_label(active_gpu: &str, locale: Locale) -> String {
     }
 }
 
+/// 设置页「标签 + 单选下拉」一行。
+///
+/// 语言 / 数据语言各有四项，且文案本身会随界面语言变长；把它们全部展开成按钮时，
+/// 手机窄屏会被挤成 2–3 行。这里收成一颗显示当前值的下拉按钮：平时只占一行，
+/// 点开后整行选项都可点、当前项高亮，选中即回写。
+fn setting_choice_row<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    label: &str,
+    label_width: f32,
+    id_salt: &'static str,
+    selected: T,
+    selected_text: &str,
+    options: &[(T, &str)],
+) -> Option<T> {
+    let mut picked = None;
+    ui.horizontal(|ui| {
+        setting_label_cell(ui, label, label_width);
+        let width = ui.available_width().min(theme::SETTING_CHOICE_WIDTH);
+        egui::ComboBox::from_id_salt(id_salt)
+            .selected_text(setting_label(selected_text))
+            .width(width)
+            .truncate()
+            .show_ui(ui, |ui| {
+                for (choice, text) in options {
+                    let response = ui.selectable_label(selected == *choice, setting_label(*text));
+                    if response.clicked() && *choice != selected {
+                        picked = Some(*choice);
+                    }
+                }
+            });
+    });
+    picked
+}
+
 /// 设置页「标签 + 控件」一行里的标签格：固定宽度，右一列的控件才能对得齐。
 fn setting_label_cell(ui: &mut Ui, text: &str, width: f32) {
     let height = ui.spacing().interact_size.y;
@@ -9970,6 +10006,63 @@ mod tests {
             harness.state().action,
             Some(HistoryPopupAction::Clear)
         ));
+    }
+
+    /// 设置页语言选项改成单项下拉：默认只显示当前选中项（不再把四个选项都铺开
+    /// 占两三行），点开后能选其他语言并回报选中值。
+    #[test]
+    fn setting_language_is_a_compact_dropdown() {
+        struct ChoiceState {
+            choice: config::LocaleChoice,
+            picked: Option<config::LocaleChoice>,
+        }
+        let mut harness = crate::test_ui::ui_harness(
+            egui::Vec2::new(360.0, 160.0),
+            ChoiceState {
+                choice: config::LocaleChoice::System,
+                picked: None,
+            },
+            |ui, state| {
+                let selected_text = match state.choice {
+                    config::LocaleChoice::System => "跟随系统",
+                    config::LocaleChoice::ZhCn => "中文",
+                    config::LocaleChoice::En => "English",
+                    config::LocaleChoice::Ja => "日本語",
+                };
+                let options = [
+                    (config::LocaleChoice::System, "跟随系统"),
+                    (config::LocaleChoice::ZhCn, "中文"),
+                    (config::LocaleChoice::En, "English"),
+                    (config::LocaleChoice::Ja, "日本語"),
+                ];
+                if let Some(picked) = setting_choice_row(
+                    ui,
+                    "语言",
+                    88.0,
+                    "test_settings_language",
+                    state.choice,
+                    selected_text,
+                    &options,
+                ) {
+                    state.picked = Some(picked);
+                    state.choice = picked;
+                }
+            },
+        );
+        harness.run();
+        assert!(
+            harness.query_by_label("English").is_none(),
+            "下拉收起时不应把四个语言选项都铺在页面上"
+        );
+        harness.get_by_role(egui::Role::ComboBox).click();
+        harness.run();
+        assert!(
+            harness.query_by_label("English").is_some(),
+            "点开下拉后应显示全部可选语言"
+        );
+        harness.get_by_label("English").click();
+        harness.run();
+        assert_eq!(harness.state().picked, Some(config::LocaleChoice::En));
     }
 
     /// 桌面左栏的查询选项区：日期 / 匹配两行标签左对齐，历史·列设置·清空三等分同一行。
