@@ -134,7 +134,14 @@ const FAMILIES_JA: &[Family] = &[
         ("NotoSansJP-Regular.otf", None),
         ("NotoSansJP-Bold.otf", None),
     ),
-    // Windows 10/11 自带的 Yu Gothic UI；粗体与正文用同族（YuGothB.ttc 里的 YuGothic-Bold）。
+    // Windows 10/11 自带的 Yu Gothic UI；正文用 YuGothM.ttc 里的 UI Regular，粗体用
+    // YuGothB.ttc 里的 UI Bold。不要选非 UI 的 YuGothic-Regular/Bold：它们 hhea 带
+    // 1024 行距，egui 行盒把它算进去后，日文粗体会在行盒里明显偏上（车次号最明显）。
+    Family::pair(
+        ("YuGothM.ttc", Some("YuGothicUI-Regular")),
+        ("YuGothB.ttc", Some("YuGothicUI-Bold")),
+    ),
+    // 极少数只装了非 UI 版的系统兜底。
     Family::pair(
         ("YuGothR.ttc", Some("YuGothic-Regular")),
         ("YuGothB.ttc", Some("YuGothic-Bold")),
