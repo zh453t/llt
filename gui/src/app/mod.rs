@@ -1273,13 +1273,13 @@ impl LltApp {
                 date: Some(self.dates.train),
             },
             station: config::StationSettings {
-                query: self.station_query.clone(),
+                query: canonical_query(&self.station_query, self.station_board_for.as_deref()),
                 fuzzy: self.station_fuzzy,
                 date: Some(self.dates.station),
             },
             od: config::OdSettings {
-                from: self.od_from.clone(),
-                to: self.od_to.clone(),
+                from: canonical_query(&self.od_from, self.od_from_resolved.as_deref()),
+                to: canonical_query(&self.od_to, self.od_to_resolved.as_deref()),
                 fuzzy: self.od_fuzzy,
                 online: self.online_enabled,
                 date: Some(self.dates.od),
@@ -8369,6 +8369,12 @@ fn duty_runs(db: &Db, duties: &[Duty], date: i64) -> HashMap<(i64, i64), DutyRun
     runs
 }
 
+/// 配置 / 历史落盘用的查询词：已经解析到 canonical 站名或同城组时写 canonical，
+/// 尚未解析时保留用户原始输入（下一次解析成功后再收敛）。
+fn canonical_query(input: &str, resolved: Option<&str>) -> String {
+    resolved.unwrap_or(input).trim().to_owned()
+}
+
 /// 站名只做全角转半角并去掉首尾空白，中文本身不改动。
 pub(crate) fn normalize_station(input: &str) -> String {
     normalize_width(input).trim().to_owned()
@@ -9296,6 +9302,17 @@ mod tests {
             resolved_rail_width(900.0, Some(560), 540.0),
             540.0,
             "窗口变窄时让出结果区的最小宽度"
+        );
+    }
+
+    #[test]
+    fn settings_persist_parsed_station_names_as_canonical() {
+        assert_eq!(canonical_query("Beijing South", Some("北京南")), "北京南");
+        assert_eq!(canonical_query("Beijing", Some("北京")), "北京");
+        assert_eq!(
+            canonical_query(" 未解析 ", None),
+            "未解析",
+            "未解析输入保持原样，不丢用户正在输入的内容"
         );
     }
 

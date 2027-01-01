@@ -299,6 +299,60 @@ PLACE_JA_OVERRIDES: dict[str, str] = {
     "河口北": "河口北", "瑞丽": "瑞麗", "芒市": "芒市", "腾冲": "騰衝",
 }
 
+# 2027-01 对照日语铁道资料审校后的高置信度修正（见 out/notes/review-ja-*.md）。
+PLACE_JA_OVERRIDES.update({
+    '锡林浩特北': 'シリンホト北',
+    '中川机场': '中川機場',
+    '凤凰机场': '鳳凰機場',
+    '双流机场': '双流機場',
+    '吴圩机场': '呉圩機場',
+    '大兴机场': '大興機場',
+    '天府机场': '天府機場',
+    '天河机场': '天河機場',
+    '揭阳机场': '掲陽機場',
+    '新郑机场': '新鄭機場',
+    '正定机场': '正定機場',
+    '江北机场': '江北機場',
+    '河东机场': '河東機場',
+    '深圳机场': '深圳機場',
+    '珠海机场': '珠海機場',
+    '观音机场': '観音機場',
+    '遥墙机场': '遥墻機場',
+    '青岛机场': '青島機場',
+    '乌兰浩特': 'ウランホト',
+    '巴彦浩特': 'バヤンホト',
+    '海拉尔东': 'ハイラル東',
+    '香格里拉': 'シャングリラ',
+    '铁干里克': 'ティケンリク',
+    '朱砂古镇': '朱砂古鎮',
+    '乌兰胡同': '烏蘭胡同',
+    '哈业胡同': '哈業胡同',
+    '皂桷磅所': '皂桷磅信号場',
+    '十里岩所': '十里岩信号場',
+    '哈密东': 'ハミ東',
+    '博乐东': 'ボルタラ東',
+    '海拉尔': 'ハイラル',
+    '额济纳': 'エジン',
+    '东兴市': '東興市',
+    '一步滩': '一歩灘',
+    '二道岩': '二道岩',
+    '白石岩': '白石岩',
+    '牛河梁': '牛河梁',
+    '沙后所': '沙後所',
+    '三灶东': '三竈東',
+    '谷城北': '谷城北',
+    '阳谷东': '陽谷東',
+    '岩会': '岩会',
+    '岩山': '岩山',
+    '龙岩': '竜岩',
+    '庄里': '荘里',
+    '沾益': '沾益',
+    '辰溪': '辰渓',
+    '咸塘': '咸塘',
+    '谷城': '谷城',
+    '阳谷': '陽谷',
+})
+
 # 多音字 / 地名词组拼音（小写音节序列）。
 PHRASE_PINYIN: dict[str, str] = {
     "重庆": "chong qing", "长春": "chang chun", "长治": "chang zhi",
@@ -510,7 +564,9 @@ def place_ja(zh: str) -> str:
     if zh in PLACE_JA_OVERRIDES:
         return PLACE_JA_OVERRIDES[zh]
     if zh.endswith("机场") and len(zh) > 2:
-        return ja_convert(zh[:-2]) + "空港"
+        base = zh[:-2]
+        base = PLACE_JA_OVERRIDES.get(base, ja_convert(base))
+        return base + "機場"
     if zh.endswith("所") and len(zh) > 1:
         base = zh[:-1]
         if base in PLACE_JA_OVERRIDES:
@@ -563,7 +619,7 @@ def gen_places(db: sqlite3.Connection, existing: dict[str, list[str]]) -> tuple[
 LINE_SUFFIXES: list[tuple[str, str, str]] = [
     ("客专线", "Passenger-Dedicated Line", "旅客専用線"),
     ("高速线", "High-Speed Railway", "高速線"),
-    ("城际线", "Intercity Railway", "都市間線"),
+    ("城际线", "Intercity Railway", "都市間鉄道"),
     ("联络线", "Connecting Line", "連絡線"),
     ("直通线", "Through Line", "直通線"),
     ("外绕线", "Bypass Line", "外環線"),
@@ -586,6 +642,49 @@ LINE_SUFFIXES: list[tuple[str, str, str]] = [
     ("段", "Section", "区間"),
     ("联", "Connecting Line", "連絡線"),
 ]
+
+# 日语线路名审校修正（高置信度字词/正式名修正）。
+LINE_JA_OVERRIDES: dict[str, str] = {
+    '周中联络线': '周中連絡線',
+    '宜皂联络线': '宜皂連絡線',
+    '京哈京沈段': '京哈京瀋区間',
+    '京哈沈哈段': '京哈瀋哈区間',
+    '京沈联络线': '京瀋連絡線',
+    '沈丹客专线': '瀋丹旅客専用線',
+    '沈佳沈敦段': '瀋佳瀋敦区間',
+    '沈佳牡佳段': '瀋佳牡佳区間',
+    '沈大高速线': '瀋大高速線',
+    '沈金三渤段': '瀋金三渤区間',
+    '京唐城际线': '京唐都市間鉄道',
+    '京津城际线': '京津都市間鉄道',
+    '广惠城际线': '広恵都市間鉄道',
+    '广清城际线': '広清都市間鉄道',
+    '广珠城际线': '広珠都市間鉄道',
+    '广肇城际线': '広肇都市間鉄道',
+    '昌九城际线': '昌九都市間鉄道',
+    '武冈城际线': '武岡都市間鉄道',
+    '武石城际线': '武石都市間鉄道',
+    '湘潭城际线': '湘潭都市間鉄道',
+    '珠机城际线': '珠機都市間鉄道',
+    '穗深城际线': '穂深都市間鉄道',
+    '郑机城际线': '鄭機都市間鉄道',
+    '长株城际线': '長株都市間鉄道',
+    '青荣城际线': '青栄都市間鉄道',
+    '哈密西联络': 'ハミ西連絡線',
+    '沪渝蓉武宜': '滬渝蓉高速鉄道武宜段',
+    '龙岩西北线': '竜岩西北線',
+    '武咸城际': '武咸都市間鉄道',
+    '弥蒙高铁': '弥蒙高速鉄道',
+    '粤海轮渡': '粤海連絡船',
+    '沈吉铁路': '瀋吉鉄道',
+    '沪宁沿江': '滬寧沿江高速鉄道',
+    '咸铜线': '咸銅線',
+    '昆玉线': '昆玉線',
+    '干武线': '乾武線',
+    '沈丹线': '瀋丹線',
+    '沈大线': '瀋大線',
+    '沈山线': '瀋山線',
+}
 
 LINE_EN_TRUNK: dict[str, str] = {
     "京广线": "Beijing–Guangzhou Railway",
@@ -761,15 +860,15 @@ def gen_lines(
             ja = ja_convert(name)
         # 日文线路名统一保留汉字 + 路线种别；避免重复出现「線線」。
         ja = ja.replace("線線", "線")
-        rows.append([name, en, ja, "", "rule"])
+        if name in LINE_JA_OVERRIDES:
+            ja = LINE_JA_OVERRIDES[name]
+        rows.append([name, en, ja, "", "manual" if name in LINE_JA_OVERRIDES else "rule"])
     # 保留仅存在于夹具的 manual 条目（例如「测试线」），否则 fixture 覆盖率会掉。
     for name, manual in existing.items():
         if name not in seen_names and len(manual) >= 5 and manual[4].strip() == "manual":
             rows.append(
                 [name, manual[1].strip(), manual[2].strip(), manual[3].strip(), "manual"]
             )
-    if "测试线" not in seen_names:
-        rows.append(["测试线", "Test Line", "テスト線", "ceshixian", "manual"])
     rows.sort(key=lambda row: row[0])
     return rows
 
@@ -799,9 +898,9 @@ BUREAU_JA: dict[str, str] = {
     "兰州局": "蘭州局", "济南局": "済南局", "昆明局": "昆明局", "武汉局": "武漢局",
     "青藏公司": "青蔵鉄道", "乌局": "ウルムチ局", "沈局": "瀋陽局",
     "太原局": "太原局", "成都局": "成都局", "西安局": "西安局", "南宁局": "南寧局",
-    "郑州局": "鄭州局", "南昌局": "南昌局", "集通公司": "集通鉄道", "金温公司": "金温鉄道",
+    "郑州局": "鄭州局", "南昌局": "南昌局", "集通公司": "集通鉄道", "金温公司": "金温鉄路有限公司",
     "香港铁路公司": "香港鉄道（MTR）", "哈尔滨局黑河公司": "ハルビン局黒河会社",
-    "北京局阳泉站": "北京局陽泉駅", "济南局威海地铁": "済南局威海地下鉄",
+    "北京局阳泉站": "北京局陽泉駅", "济南局威海地铁": "済南局威海地方鉄道",
     "集通公司呼和段": "集通鉄道フフホト車両基地",
     "青藏公司西宁段": "青蔵鉄道西寧車両基地",
 }
@@ -840,10 +939,10 @@ DEPOT_SUFFIX_EN = [
     ("段", " Depot"),
 ]
 DEPOT_SUFFIX_JA = [
-    ("客运段", "旅客輸送基地"),
-    ("车务段", "輸送基地"),
+    ("客运段", "客運段"),
+    ("车务段", "車務段"),
     ("车辆段", "車両基地"),
-    ("地铁", "地下鉄"),
+    ("地铁", "地方鉄道"),
     ("公司", "会社"),
     ("站", "駅"),
     ("段", "車両基地"),
@@ -898,7 +997,7 @@ FORMATION_TOKENS: dict[str, tuple[str, str]] = {
     "直排": ("direct discharge", "直排式"),
     "直供电": ("direct power supply", "直通給電"),
     "自发电": ("self-generated power", "自家発電"),
-    "新型空调": ("new air conditioning", "新冷房"),
+    "新型空调": ("new air conditioning", "新空調"),
     "空调": ("air conditioning", "冷房"),
     "空调集便": ("air conditioning · vacuum toilet", "冷房・真空式トイレ"),
     "高峰线": ("peak-hour service", "ラッシュ時運転"),
@@ -936,14 +1035,14 @@ FORMATION_TOKENS: dict[str, tuple[str, str]] = {
     "轮流担当": ("rotating operation", "輪番担当"),
     "隔日担当": ("alternate-day operation", "隔日担当"),
     "交替担当": ("alternate operation", "交代担当"),
-    "隔两日交替担当": ("alternates every two days", "隔日交代担当"),
+    "隔两日交替担当": ("alternates every two days", "2日おきに交代で担当"),
     "双管AC380V集便": ("dual-pipe AC380V vacuum toilet", "二重管・AC380V真空式トイレ"),
     "AC380V集便": ("AC380V vacuum toilet", "AC380V真空式トイレ"),
     "AC380V双风管": ("AC380V dual air pipe", "AC380V二重給気管"),
     "AC380V双管供风": ("AC380V dual-pipe air supply", "AC380V二重管給気"),
     "直供600V": ("direct supply 600V", "直流供給600V"),
     "BSP型软座": ("BSP soft seat", "BSP型軟座"),
-    "海上轮渡调向": ("reversal during sea ferry", "海上連絡船で方向転換"),
+    "海上轮渡调向": ("reversal on sea ferry (train ferry)", "海上フェリー（鉄道連絡船）で方向転換"),
     "五开": ("operates on", "運転日："),
     "开": ("operates", "運転"),
     "逢": ("on", "毎"),
@@ -961,8 +1060,8 @@ FORMATION_TOKENS: dict[str, tuple[str, str]] = {
         "S1012 operates Monday–Friday",
         "S1012 は月曜〜金曜運転",
     ),
-    "D6545/6次为周末线": ("D6545/6: weekend service", "D6545/6：週末線"),
-    "D9401/2次为高峰线": ("D9401/2: peak-hour service", "D9401/2：ラッシュ線"),
+    "D6545/6次为周末线": ("D6545/6: weekend service", "D6545/6：週末運転"),
+    "D9401/2次为高峰线": ("D9401/2: peak-hour service", "D9401/2：ラッシュ時運転"),
     "Z355/6次": ("train Z355/6", "Z355/6列車"),
     "G1549次南宁东": ("train G1549 · Nanning East", "G1549列車・南寧東"),
     "六开": ("operates on", "運転日："),
@@ -1014,10 +1113,10 @@ FORMATION_TOKENS: dict[str, tuple[str, str]] = {
         "好客山東・斉魯1号観光列車",
     ),
     "隔日开行": ("operates every other day", "隔日運転"),
-    "北京客运段": ("Beijing Passenger Transport Depot", "北京旅客輸送基地"),
-    "重庆客运段": ("Chongqing Passenger Transport Depot", "重慶旅客輸送基地"),
-    "贵阳客运段": ("Guiyang Passenger Transport Depot", "貴陽旅客輸送基地"),
-    "杭州客运段": ("Hangzhou Passenger Transport Depot", "杭州旅客輸送基地"),
+    "北京客运段": ("Beijing Passenger Transport Depot", "北京客運段"),
+    "重庆客运段": ("Chongqing Passenger Transport Depot", "重慶客運段"),
+    "贵阳客运段": ("Guiyang Passenger Transport Depot", "貴陽客運段"),
+    "杭州客运段": ("Hangzhou Passenger Transport Depot", "杭州客運段"),
     "6为移动非遗车": ("Car 6: mobile intangible cultural heritage exhibition car", "6号車：移動無形文化遺産展示車"),
     "7为移动集市车": ("Car 7: mobile market car", "7号車：移動マルシェ車"),
     "4为学习车": ("Car 4: study car", "4号車：学習車"),
@@ -1051,23 +1150,23 @@ FORMATION_TOKENS: dict[str, tuple[str, str]] = {
 FREE_PHRASES: dict[str, tuple[str, str]] = {
     "哈尔滨客运段、威海桃威铁路有限公司隔日担当": (
         "Harbin Passenger Transport Depot / Weihai Taowei Railway Co., Ltd. (alternate days)",
-        "ハルビン旅客輸送基地・威海桃威鉄道有限会社（隔日担当）",
+        "ハルビン客運段・威海桃威鉄路有限公司（隔日担当）",
     ),
     "北京客运段、威海桃威铁路有限公司隔日担当": (
         "Beijing Passenger Transport Depot / Weihai Taowei Railway Co., Ltd. (alternate days)",
-        "北京旅客輸送基地・威海桃威鉄道有限会社（隔日担当）",
+        "北京客運段・威海桃威鉄路有限公司（隔日担当）",
     ),
     "合肥，杭州客运段轮换担当": (
         "Hefei / Hangzhou Passenger Transport Depots (rotating)",
-        "合肥・杭州旅客輸送基地（輪番担当）",
+        "合肥・杭州客運段（輪番担当）",
     ),
     "贵阳客运段轮流担当": (
         "Guiyang Passenger Transport Depot (rotating)",
-        "貴陽旅客輸送基地（輪番担当）",
+        "貴陽客運段（輪番担当）",
     ),
     "银川客运段隔两日交替担当": (
         "Yinchuan Passenger Transport Depot (alternate every two days)",
-        "銀川旅客輸送基地（隔日交代担当）",
+        "銀川客運段（隔日交代担当）",
     ),
     "达成公司托管担当": (
         "Operated under entrustment by Dacheng Company",
@@ -1079,11 +1178,11 @@ FREE_PHRASES: dict[str, tuple[str, str]] = {
     "西宁站换车底": ("change rolling stock at Xining Station", "西寧駅で車両変更"),
     "重庆-西宁由成都客运段担当": (
         "Chongqing–Xining service operated by Chengdu Passenger Transport Depot",
-        "重慶—西寧は成都旅客輸送基地が担当",
+        "重慶—西寧は成都客運段が担当",
     ),
     "西宁-拉萨由西宁客运段担当": (
         "Xining–Lhasa service operated by Xining Passenger Transport Depot",
-        "西寧—ラサは西寧旅客輸送基地が担当",
+        "西寧—ラサは西寧客運段が担当",
     ),
     "经霍尔果斯出入境": ("enters/exits via Khorgos", "ホルゴス経由で出入国"),
     "经阿拉山口出入境": ("enters/exits via Alashankou", "アラ山口経由で出入国"),
@@ -1097,8 +1196,8 @@ FREE_PHRASES: dict[str, tuple[str, str]] = {
     "每周日": ("every Sunday", "毎週日曜"),
     "逢周一至周五开行": ("operates Monday–Friday", "月曜〜金曜運転"),
     "逢周三停运": ("suspended on Wednesdays", "水曜運休"),
-    "为周末线": ("weekend service", "週末線"),
-    "为高峰线": ("peak-hour service", "ラッシュ線"),
+    "为周末线": ("weekend service", "週末運転"),
+    "为高峰线": ("peak-hour service", "ラッシュ時運転"),
     "为移动非遗车": ("mobile intangible cultural heritage exhibition car", "移動無形文化遺産展示車"),
     "为移动集市车": ("mobile market car", "移動マルシェ車"),
     "为学习车": ("study car", "学習車"),
@@ -1231,11 +1330,11 @@ def translate_text_tokens(text: str, places_map: dict[str, tuple[str, str]], *, 
         return f"{base_ja}（{mode_ja}）" if ja else f"{base_en} ({mode_en})"
     # 地名 + 客运段 / 站 / 公司
     for suffix, en_suf, ja_suf in [
-        ("客运段", " Passenger Transport Depot", "旅客輸送基地"),
-        ("车务段", " Train Operations Depot", "輸送基地"),
+        ("客运段", " Passenger Transport Depot", "客運段"),
+        ("车务段", " Train Operations Depot", "車務段"),
         ("车辆段", " Rolling Stock Depot", "車両基地"),
-        ("铁路有限公司", " Railway Co., Ltd.", "鉄道有限会社"),
-        ("有限公司", " Co., Ltd.", "有限会社"),
+        ("铁路有限公司", " Railway Co., Ltd.", "鉄路有限公司"),
+        ("有限公司", " Co., Ltd.", "有限公司"),
         ("公司", " Company", "会社"),
         ("站", " Station", "駅"),
     ]:
@@ -1279,6 +1378,18 @@ FULL_FORMATION_OVERRIDES: dict[str, tuple[str, str]] = {
         "CR400AF-S型・重連・G1549/G1550列車・南寧東・南寧で方向転換",
     ),
 }
+
+FULL_FORMATION_OVERRIDES.update({
+    '25G型,双管供风,DC600V，集便、吉林调向': ('25G · dual-pipe air supply · DC600V · vacuum toilet · reversal at Jilin', '25G型・二重管給気・DC600V・真空式トイレ・吉林で方向転換'),
+    '25G型DC600V单双供风、集便': ('25G · DC600V · single/dual-pipe air supply · vacuum toilet', '25G型・DC600V・単/二重管給気・真空式トイレ'),
+    '25G型DC600V，集便.衢州调向': ('25G · DC600V · vacuum toilet · reversal at Quzhou', '25G型・DC600V・真空式トイレ・衢州で方向転換'),
+    '25G型，DC600V,集便,兰州、银川客运段隔两日交替担当': ('25G · DC600V · vacuum toilet · Lanzhou / Yinchuan Passenger Transport Depots (alternates every two days)', '25G型・DC600V・真空式トイレ・蘭州・銀川客運段（2日おきに交代で担当）'),
+    '25G型，DC600V,集便，双风管，沈阳、集宁南,通辽调向': ('25G · DC600V · vacuum toilet · dual air pipe · reversal at Shenyang / Jining South / Tongliao', '25G型・DC600V・真空式トイレ・二重給気管・瀋陽・集寧南・通遼で方向転換'),
+    '25G型，双管供风，DC600V,集便，重庆客运段、贵阳客运段轮流担当': ('25G · dual-pipe air supply · DC600V · vacuum toilet · Chongqing / Guiyang Passenger Transport Depots (rotating operation)', '25G型・二重管給気・DC600V・真空式トイレ・重慶客運段・貴陽客運段（輪番担当）'),
+    '25T型,DC600V,双管供风,集便,广州白云,海上轮渡调向': ('25T · DC600V · dual-pipe air supply · vacuum toilet · Guangzhou Baiyun · reversal on sea ferry (train ferry)', '25T型・DC600V・二重管給気・真空式トイレ・広州白雲・海上フェリー（鉄道連絡船）で方向転換'),
+    'CRH1A，K6582/79福州南调向、K6698福州调向': ('CRH1A · reversal at Fuzhou South (K6582/79) · reversal at Fuzhou (K6698)', 'CRH1A・福州南で方向転換（K6582/79）・K6698福州で方向転換'),
+    'CRH5A,K7695、K7698/7次沈阳南调向': ('CRH5A · reversal at Shenyang South (K7695, K7698/7)', 'CRH5A・瀋陽南で方向転換（K7695、K7698/7次）'),
+})
 
 
 def gen_formation(formation: str, places_map: dict[str, tuple[str, str]]) -> tuple[str, str]:

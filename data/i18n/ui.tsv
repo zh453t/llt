@@ -145,10 +145,10 @@ HistoryRecent	最近查询	Recent queries	最近の検索	历史下拉抬头
 HistoryEmpty	还没有查询历史	No search history yet	検索履歴はまだありません	历史下拉空态
 AppFilter	筛选	Filter	絞り込み	筛选区块标题
 AppClearFilter	清除筛选	Clear filter	絞り込みを解除	清除筛选按钮
-AppToggleLetterOff	取消 {letter} 字头	Deselect {letter} trains	{letter} 字頭を解除	字头 chip 悬停
-AppToggleLetterOn	选中 {letter} 字头（可多选）	Select {letter} trains (multiple allowed)	{letter} 字頭を選択（複数可）	字头 chip 悬停
+AppToggleLetterOff	取消 {letter} 字头	Deselect {letter} trains	{letter} で始まる列車を解除	字头 chip 悬停
+AppToggleLetterOn	选中 {letter} 字头（可多选）	Select {letter} trains (multiple allowed)	{letter} で始まる列車を選択（複数可）	字头 chip 悬停
 AppClassToggleOff	取消{class}（同时取消 {letters}）	Deselect {class} (also deselects {letters})	{class} を解除（{letters} も解除）	车次类型按钮悬停
-AppClassToggleOn	选中{class}：同时选上 {letters}（可再单独取消某个字头）	Select {class} (also selects {letters}; you can deselect individual prefixes)	{class} を選択（{letters} も選択。各字頭を個別に解除可）	车次类型按钮悬停
+AppClassToggleOn	选中{class}：同时选上 {letters}（可再单独取消某个字头）	Select {class} (also selects {letters}; you can deselect individual prefixes)	{class} を選択（{letters} も選択。各記号（頭文字）を個別に解除可）	车次类型按钮悬停
 AppFilterOther	其他	Other	その他	字头筛选其余行标签
 AppFilterSummary	{label}：{picked}	{label}: {picked}	{label}：{picked}	筛选摘要按钮
 AppFilterCount	筛选 · {count}	Filter · {count}	絞り込み · {count}	触摸底栏筛选按钮
@@ -234,7 +234,7 @@ AppNoStationSelected	未选择车站	No station selected	駅が選択されて�
 AppNoStationSelectedHint	在车站筛选里勾选至少一个车站。	Select at least one station in the station filter.	駅の絞り込みで少なくとも 1 駅を選んでください。	车站未选说明
 AppNoStationTrains	所选车站暂无经停列车	No trains stop at the selected station(s)	選択した駅に停車する列車はありません	车站无结果
 AppNoStationTrainsHint	换一个车站，或检查数据库。	Try another station or check the database.	別の駅を選ぶか、データベースを確認してください。	车站无结果说明
-AppStationRoute	{first} → {last} · 全程车次 {code}	{first} → {last} · through train {code}	{first} → {last} · 全行程列車 {code}	车站行悬停
+AppStationRoute	{first} → {last} · 全程车次 {code}	{first} → {last} · through train {code}	{first} → {last} · 全区間の列車 {code}	车站行悬停
 AppDwell	{dwell} 分	{dwell} min	{dwell} 分	停留时间格
 AppDayIndex	第 {day} 天	Day {day}	第 {day} 日	车站 / 停站天数格
 AppSwapStations	对调出发站与到达站	Swap origin and destination	出発駅と到着駅を入れ替え	对调按钮悬停
@@ -258,7 +258,7 @@ AppClose	关闭	Close	閉じる	弹窗关闭
 AppStationsOnly	只看车站	Stations only	駅のみ	经由筛选
 AppBack	返回	Back	戻る	触摸详情返回
 AppClearConditions	清除条件	Clear conditions	条件を解除	定制中转清除条件
-AppSingleStation	{name}（单站）	{name} (single station)	{name}（単独駅）	同城选择单站标题
+AppSingleStation	{name}（单站）	{name} (single station)	{name}（単一駅）	同城选择单站标题
 AppStationListPreviewMore	{preview} 等	{preview}, etc.	{preview} など	同城预览省略
 AppStationListPreview	{title}（{count} 站：{preview}）	{title} ({count} stations: {preview})	{title}（{count} 駅：{preview}）	同城选择标题
 AppCopied	已复制	Copied	コピー済み	复制路径反馈
@@ -276,7 +276,7 @@ AppClearHistory	清空搜索历史	Clear search history	検索履歴を消去	�
 AppClearHistoryPrompt	确认清空三个查询页的全部搜索历史？当前查询词与结果不受影响。	Clear all search history for the three query pages? Current queries and results are unaffected.	3 つの検索ページの検索履歴をすべて消去しますか？現在の入力と結果は影響を受けません。	历史设置清空确认
 AppConfirmClear	确认清空	Confirm clear	消去を確認	历史设置清空确认按钮
 AppUnknown	未知	Unknown	不明	关于页渲染后端未知
-AppVersion	应用版本	App version	アプリ版	关于页信息行
+AppVersion	应用版本	App version	アプリのバージョン	关于页信息行
 AppCurrentRenderer	当前渲染	Renderer	描画バックエンド	关于页信息行
 AppResetDefaults	恢复默认设置	Restore default settings	既定の設定に戻す	关于页复位
 AppResetDefaultsPrompt	确认恢复默认外观、渲染后端、表格列与启动项？查询词、数据库与搜索历史不受影响。	Restore default appearance, render backend, table columns and startup options? Queries, database and search history are unaffected.	外観・描画バックエンド・表の列・起動設定を既定に戻しますか？入力語・データベース・検索履歴は影響を受けません。	关于页复位确认
@@ -327,7 +327,7 @@ DetailLegendQueryDay	查询日	Queried date	照会日	开行图例
 DetailRunningWindow	开行 {range}	Running {range}	運転 {range}	开行区间文案
 DetailMonthLabel	{year} 年 {month} 月	{month}/{year}	{year}年{month}月	月历抬头
 FareSoldOutBadge	无票	Sold out	満席	卡片余票徽标
-FareStalePriceTip	{time} 查询的旧价格，正在刷新	Stale price from {time}, refreshing	{time} に照会した旧価格、更新中	盘上旧价悬停
+FareStalePriceTip	{time} 查询的旧价格，正在刷新	Stale price from {time}, refreshing	{time} に照会した旧運賃、更新中	盘上旧价悬停
 FareNotRunningTip	当日不开行的车次不显示在线票价与余票	Online fares and availability are not shown for trains not running that day	当日運転しない列車のオンライン運賃・空席は表示しません	在线等待状态
 FareLoadingTip	正在向 12306 查询这趟车的票价与余票…	Querying 12306 for fares and availability…	12306 にこの列車の運賃・空席を照会中…	在线等待状态
 FareNotReturnedTip	12306 没有返回这趟车的票价与余票	12306 did not return fares or availability for this train	12306 がこの列車の運賃・空席を返しませんでした	在线等待状态
@@ -336,9 +336,9 @@ FareNoPriceForPairTip	12306 没有返回这趟车的票价	12306 did not return 
 FareEstimateSuffix	(估)	(est.)	(推定)	本地估算标记
 FareStaleSuffix	(旧)	(old)	(旧)	盘上旧价标记
 FareNoLocalPairTip	本地票价表里没有这段的票价	No fare for this segment in the local fare table	ローカル運賃表にこの区間の運賃がありません	票价列悬停
-FareMissingLocalTip	本地票价表里没有这档票价	No fare for this class in the local fare table	ローカル運賃表にこの席別の運賃がありません	明细票价列悬停
-FareMissingStaleTip	盘上的旧缓存里没有这档票价，正在刷新	Not in the cached old data for this class; refreshing	キャッシュされた旧データにこの席別の運賃がありません。更新中	明细票价列悬停
-FareMissingOnlineTip	12306 没有返回这档票价	12306 did not return a fare for this class	12306 がこの席別の運賃を返しませんでした	明细票价列悬停
+FareMissingLocalTip	本地票价表里没有这档票价	No fare for this class in the local fare table	ローカル運賃表にこの席種の運賃がありません	明细票价列悬停
+FareMissingStaleTip	盘上的旧缓存里没有这档票价，正在刷新	Not in the cached old data for this class; refreshing	キャッシュされた旧データにこの席種の運賃がありません。更新中	明细票价列悬停
+FareMissingOnlineTip	12306 没有返回这档票价	12306 did not return a fare for this class	12306 がこの席種の運賃を返しませんでした	明细票价列悬停
 FareSleeperOrderNormalHard	上/中/下	Upper/Middle/Lower	上／中／下	卧铺位次
 FareSleeperOrderPkHard	下/中/上	Lower/Middle/Upper	下／中／上	卧铺位次
 FareSleeperOrderNormalSoft	上/下	Upper/Lower	上／下	卧铺位次
@@ -363,16 +363,16 @@ FareSeatLocalSoft	软座	Soft seat	軟座	本地席位名
 FareHardSleeperLabel	硬卧{order}	Hard sleeper {order}	硬臥{order}	本地席位名
 FareSoftSleeperLabel	软卧{order}	Soft sleeper {order}	軟臥{order}	本地席位名
 FareCodeTipFirst	{from} → {to} · 历时 {duration}	{from} → {to} · {duration}	{from} → {to} · 所要 {duration}	车次列悬停首行
-FareCodeTipWhole	全程：{first} → {last}	Full route: {first} → {last}	全行程：{first} → {last}	车次列悬停次行
-FareCodeTipTrain	全程车次：{code}	Full-route train: {code}	全行程の列車：{code}	车次列悬停附加行
+FareCodeTipWhole	全程：{first} → {last}	Full route: {first} → {last}	全区間：{first} → {last}	车次列悬停次行
+FareCodeTipTrain	全程车次：{code}	Full-route train: {code}	全区間の列車：{code}	车次列悬停附加行
 FareCodeTipOnline	在线补录：本地库没有这趟车，点行看 12306 时刻表	Online addition: this train is not in the local database; click the row for its 12306 timetable	オンライン補完：この列車はローカルDBにありません。行をクリックして12306の時刻表を表示	车次列悬停附加行
-FareTicketAvailableShort	有	Available	有	余票短文案
-FareTicketSoldOutShort	无	Sold out	無	余票短文案
+FareTicketAvailableShort	有	Available	あり	余票短文案
+FareTicketSoldOutShort	无	Sold out	なし	余票短文案
 FareNoAvailTip	12306 没有返回这趟车的余票	12306 did not return availability for this train	12306 がこの列車の空席情報を返しませんでした	余票列悬停
 FareCancelled	列车停运	Service cancelled	運休	余票列悬停
 FareUnavailable	当前不可购票	Unavailable	購入不可	余票列悬停
 FareOnlineAvailTip	12306 余票	12306 availability	12306 空席	余票列悬停
-FareStaleTicketTip	{time} 查询的旧价：盘上缓存不含余票，正在刷新	Stale price from {time}: cached data has no availability; refreshing	{time} に照会した旧価格：キャッシュに空席情報がなく、更新中	旧缓存余票悬停
+FareStaleTicketTip	{time} 查询的旧价：盘上缓存不含余票，正在刷新	Stale price from {time}: cached data has no availability; refreshing	{time} に照会した旧運賃：キャッシュに空席情報がなく、更新中	旧缓存余票悬停
 FareOnlineOffTip	打开「在线查询」后显示 12306 实时余票	Turn on Online lookup to see live 12306 availability	「オンライン照会」をオンにすると12306のリアルタイム空席を表示します	在线关闭提示
 FareSeatTip	{seat}：{ticket}	{seat}: {ticket}	{seat}：{ticket}	余票格悬停
 FareTicketPriceSuffix	（￥{price}）	(¥{price})	（￥{price}）	余票格悬停
@@ -414,7 +414,7 @@ RouteEmptyTitle	路线	Routes	経路	路线空状态标题
 RouteEmptyTip	这个时间之后没有当天开行的车了，把「出发晚于」调早一点看看。	No trains run later today; try moving Depart after to an earlier time.	この時刻以降に当日運転する列車はありません。「出発はこれ以降」を早めてみてください。	路线空状态说明
 RouteFareFilling	票价补全 {filled}/{target}	Fares {filled}/{target}	運賃補完 {filled}/{target}	票价补全进度
 RouteFirstLegDuration	首程 {duration}	First leg {duration}	第1区間 {duration}	路线树首程历时
-RouteFullDuration	全程 {duration}	Total {duration}	全体 {duration}	路线树全程历时
+RouteFullDuration	全程 {duration}	Total {duration}	全区間 {duration}	路线树全程历时
 RouteConnectionCount	{count} 个接续	{count} connections	接続 {count} 本	路线树一级节点
 RouteDirect	直达	Direct	直通	路线树一级节点
 RouteViewConnections	查看 {train} 到 {to} 后的接续车次	View connecting trains after {train} reaches {to}	{train} が {to} に到着後の接続列車を見る	路线树悬停
@@ -482,33 +482,33 @@ RouteConditionsAny	条件：不限	Conditions: any	条件：指定なし	条件�
 RouteConnectingHourTip	接续发车的小时（按换乘站当地钟点）	Connecting departure hour (local time at the transfer station)	接続列車の発車時（乗換駅の現地時刻）	钟点控件悬停
 RouteConnectingMinuteTip	接续发车的分钟	Connecting departure minute	接続列車の発車分	钟点控件悬停
 RouteNotRunningToday	当日不开行	Not running today	当日運転なし	卡片标记
-RouteFareLegTip	本地参考价：区间票价表里的最低席别，不含在线实时价	Local reference fare: lowest class in the segment fare table, excluding live 12306 fares	ローカル参考運賃：区間運賃表の最低席別。オンライン実時運賃は含みません	段票价悬停
-RouteFareOnlineLegTip	12306 实时价（最低可订席别）	Live 12306 fare (lowest bookable class)	12306 リアルタイム運賃（予約可能な最安席別）	段票价悬停
-RouteFareStruckLegTip	12306 未返回这趟车的票价与余票；划线的是本地参考价	12306 returned no fares or availability; struck-through price is the local reference	12306 が運賃・空席を返しませんでした。取り消し線の価格はローカル参考値です	段票价悬停
+RouteFareLegTip	本地参考价：区间票价表里的最低席别，不含在线实时价	Local reference fare: lowest class in the segment fare table, excluding live 12306 fares	ローカル参考運賃：区間運賃表の最低席種。オンラインリアルタイム運賃は含みません	段票价悬停
+RouteFareOnlineLegTip	12306 实时价（最低可订席别）	Live 12306 fare (lowest bookable class)	12306 リアルタイム運賃（予約可能な最安席種）	段票价悬停
+RouteFareStruckLegTip	12306 未返回这趟车的票价与余票；划线的是本地参考价	12306 returned no fares or availability; struck-through price is the local reference	12306 が運賃・空席を返しませんでした。取り消し線の運賃はローカル参考値です	段票价悬停
 RouteFareOnlineTotalTip	12306 实时价；各段分别计价，和同里程直达票不同价	Live 12306 fares; each leg is priced separately and may differ from a direct ticket of the same distance	12306 リアルタイム運賃。各区間個別の運賃で、同距離の直通運賃とは異なる場合があります	合计悬停
 RouteFareMixedTotalTipA	这张卡里有的段还没查到 12306 实时价，合计用本地参考价补齐；	Some legs on this card have no live 12306 fare; the total uses local reference fares;	このカードの一部区間は12306のリアルタイム運賃が未取得のため、合計にはローカル参考値を使用しています；	混合合计悬停首行
 RouteFareMixedTotalTipB	各段那个价后面标着 (估) 的就是还没查到的。它只作参考：按票价排时不会和已查全	Legs marked (est.) are not yet fetched; for reference only: when sorting by fare, these are never ranked against	（推定）の付いた区間は未取得です。参考用のため、運賃順では全額取得済みのカードと直接比較しません	混合合计悬停次行
 RouteFareMixedTotalTipC	12306 实时价的卡直接比大小	cards with complete live 12306 fares	全額取得済みの12306リアルタイム運賃のカードとは比較しません	混合合计悬停末行
 RouteFareMixedMark	(估)	(est.)	(推定)	混合合计标记
 RouteFareStaleMark	(旧)	(old)	(旧)	旧价合计标记
-RouteFareStaleTotalTip	这张卡用的是上次查到的 12306 价格，正在刷新	This card uses 12306 prices from the last lookup; refreshing	このカードは前回照会した12306の価格を使用しています。更新中	旧价合计悬停
+RouteFareStaleTotalTip	这张卡用的是上次查到的 12306 价格，正在刷新	This card uses 12306 prices from the last lookup; refreshing	このカードは前回照会した12306の運賃を使用しています。更新中	旧价合计悬停
 RouteFareSortTipA	按卡片抬头那个价排：已查全 12306 实时价的卡在前，	Sort by the total on the card: cards with complete live 12306 fares first,	カードの合計で並べます。12306のリアルタイム運賃を全額取得したカードが先、	票价排序说明首行
 RouteFareSortTipB	还没查全（合计标 (估)）的卡固定在后、不拿估算和实价直接比；	incomplete cards (total marked (est.)) always last, never ranked against live fares;	未取得のカード（合計に（推定））は後ろに固定し、推定値と実価を直接比較しません；	票价排序说明次行
-RouteFareSortTipC	按票价排时会给本地价最低的几张中转卡查实时价	sorting by fare also fetches live fares for the cheapest local transfer cards	運賃順にするとローカル価格の安い乗換カードからリアルタイム運賃を照会します	票价排序说明末行
-RouteFareFillTipA	按票价排时会给本地价最低的几张中转卡查实时价：	Sorting by fare fetches live fares for the cheapest local transfer cards:	運賃順にするとローカル価格の安い乗換カードからリアルタイム運賃を照会します：	补全进度悬停首行
-RouteFareFillTipB	刚打开时还没查到的卡标着 (估)、排在后档；查全实时价的卡会升到前档，查完就稳了	At first, unfetched cards are marked (est.) and placed in the lower tier; once live fares arrive they move up and settle	最初は未取得のカードに（推定）を付けて後ろに配置し、実価が揃うと前の档に上がって安定します	补全进度悬停次行
+RouteFareSortTipC	按票价排时会给本地价最低的几张中转卡查实时价	sorting by fare also fetches live fares for the cheapest local transfer cards	運賃順にするとローカル運賃の安い乗換カードからリアルタイム運賃を照会します	票价排序说明末行
+RouteFareFillTipA	按票价排时会给本地价最低的几张中转卡查实时价：	Sorting by fare fetches live fares for the cheapest local transfer cards:	運賃順にするとローカル運賃の安い乗換カードからリアルタイム運賃を照会します：	补全进度悬停首行
+RouteFareFillTipB	刚打开时还没查到的卡标着 (估)、排在后档；查全实时价的卡会升到前档，查完就稳了	At first, unfetched cards are marked (est.) and placed in the lower tier; once live fares arrive they move up and settle	最初は未取得のカードに（推定）を付けて後ろに配置し、実際の運賃が揃うと前のグループに上がって安定します	补全进度悬停次行
 RouteFareTotalTip	各段分别计价的合计；中转不在通票里，和同里程直达票不同价	Total of separately priced legs; transfers are not through tickets and may differ from a direct ticket of the same distance	各区間個別の合計。乗換は通し券ではなく、同距離の直通運賃とは異なる場合があります	合计悬停
-RouteStalePriceTip	{time} 查询的旧价格	Stale price from {time}	{time} に照会した旧価格	旧价悬停
+RouteStalePriceTip	{time} 查询的旧价格	Stale price from {time}	{time} に照会した旧運賃	旧价悬停
 RouteOpenTrainDetail	打开 {train} 的车次详情	Open train details for {train}	{train} の列車詳細を開く	车次链接悬停
 RouteExpand	展开	Expand	展開	段展开按钮
-RouteNoSeatFareTip	12306 没有返回这趟车各席别的票价与余票	12306 returned no class fares or availability for this train	12306 がこの列車の席別運賃・空席を返しませんでした	在线明细空状态
-RouteStaleNoAvailRefreshTip	{time} 查询的旧价，余票未缓存，正在刷新…	Stale price from {time}; availability not cached, refreshing…	{time} に照会した旧価格。空席はキャッシュになく、更新中…	旧价明细提示
-RouteStaleNoAvailTip	{time} 查询的旧价，盘上缓存不含余票	Stale price from {time}; cached data has no availability	{time} に照会した旧価格。キャッシュに空席情報がありません	旧价明细提示
+RouteNoSeatFareTip	12306 没有返回这趟车各席别的票价与余票	12306 returned no class fares or availability for this train	12306 がこの列車の席種運賃・空席を返しませんでした	在线明细空状态
+RouteStaleNoAvailRefreshTip	{time} 查询的旧价，余票未缓存，正在刷新…	Stale price from {time}; availability not cached, refreshing…	{time} に照会した旧運賃。空席はキャッシュになく、更新中…	旧价明细提示
+RouteStaleNoAvailTip	{time} 查询的旧价，盘上缓存不含余票	Stale price from {time}; cached data has no availability	{time} に照会した旧運賃。キャッシュに空席情報がありません	旧价明细提示
 RouteLoadingFaresTip	正在查询 12306 票价与余票…	Querying 12306 for fares and availability…	12306 の運賃・空席を照会中…	在线明细查询中
 RouteNoFaresTip	12306 没有返回这趟车的票价与余票	12306 did not return fares or availability for this train	12306 がこの列車の運賃・空席を返しませんでした	在线明细未返回
 RouteQueryFailedTip	没查到 12306 票价与余票	Could not retrieve 12306 fares or availability	12306 の運賃・空席を取得できませんでした	在线明细失败
 RouteRetry	重试	Retry	再試行	在线明细重试按钮
-RouteNoLocalFareTip	本地票价表里没有这趟车的分席别参考价；打开「在线查询」可看 12306 票价与余票	No per-class reference fares for this train in the local table; turn on Online lookup for 12306 fares and availability	ローカル運賃表にこの列車の席別参考運賃がありません。「オンライン照会」で12306の運賃・空席を表示できます	本地明细空状态
+RouteNoLocalFareTip	本地票价表里没有这趟车的分席别参考价；打开「在线查询」可看 12306 票价与余票	No per-class reference fares for this train in the local table; turn on Online lookup for 12306 fares and availability	ローカル運賃表にこの列車の席種参考運賃がありません。「オンライン照会」で12306の運賃・空席を表示できます	本地明细空状态
 RouteOfficialFareNote	12306 公布票价（无折扣全价）；打开「在线查询」可看实时票价与余票	12306 published fare (full price, no discount); turn on Online lookup for live fares and availability	12306 公布運賃（割引なしの正価）。「オンライン照会」でリアルタイム運賃・空席を表示できます	本地明细说明
 RouteLocalEstimateNote	本地票价表估算，仅供参考；打开「在线查询」可看 12306 实时票价与余票	Estimated from the local fare table; for reference only. Turn on Online lookup for live 12306 fares and availability	ローカル運賃表による推定値（参考用）。「オンライン照会」で12306のリアルタイム運賃・空席を表示できます	本地明细说明
 RouteNoIntermediateStops	这一段中间没有经停站	No intermediate stops on this leg	この区間には中間停車駅がありません	经停展开空状态
@@ -579,7 +579,7 @@ OnlineCacheWriteFailed	在线票价缓存写不进去（{path}）：{error}	Cann
 OnlineStatusLoading	查询中…	Querying…	照会中…	状态栏
 OnlineStatusFailed	失败，在线数据不可用：{message}	Failed; online data unavailable: {message}	失敗、オンラインデータを利用できません：{message}	状态栏
 OnlineStatusUpdated	{time} 更新	Updated {time}	{time} 更新	状态栏
-OnlineStatusOverflow	· {count} 个站对未查询	· {count} station pairs not queried	· {count} 駅対は未照会	状态栏溢出提示
+OnlineStatusOverflow	· {count} 个站对未查询	· {count} station pairs not queried	・未照会の駅ペア {count} 件	状态栏溢出提示
 OnlineDbNotOpen	数据库未打开	Database not open	DBが開いていません	在线本地故障
 OnlineTelecodeReadFailed	读取车站电报码失败：{error}	Failed to read station telegraph codes: {error}	駅の電報コード読み取りに失敗：{error}	在线本地故障
 LibDateParseInvalid	无效日期：{input}	Invalid date: {input}	無効な日付：{input}	parse_date 数字段解析失败
@@ -609,9 +609,9 @@ LibErrorConfigMissingTrainCode	车次号不能为空	Train code is required	列�
 LibErrorConfigMissingTelecode	车站电报码不能为空	Station telegraph code is required	駅の電報コードがありません	在线配置错误
 LibErrorConfigMissingTrainNo	内部车次号不能为空	Internal train number is required	内部列車番号がありません	在线配置错误
 LibErrorConfigMissingStationNo	上 / 下车站序号不能为空	Boarding / alighting station numbers are required	乗車駅・降車駅番号を入力してください	在线配置错误
-LibErrorConfigMissingSeatTypes	可售席别代码不能为空	Available seat class codes are required	販売席別コードがありません	在线配置错误
+LibErrorConfigMissingSeatTypes	可售席别代码不能为空	Available seat class codes are required	販売席種コードがありません	在线配置错误
 LibErrorRequestNotExecuted	请求未执行	Request was not executed	リクエストが実行されませんでした	在线网络错误兜底
-LibErrorNoTickets	接口未返回余票数据	No ticket data returned by the API	API から余票データが返されませんでした	余票解析兜底
+LibErrorNoTickets	接口未返回余票数据	No ticket data returned by the API	API から空席データが返されませんでした	余票解析兜底
 LibErrorNoPrices	接口未返回票价	No price data returned by the API	API から運賃データが返されませんでした	票价解析兜底
 LibErrorNoStatus	接口未返回列车状态	No train status returned by the API	API から列車状態が返されませんでした	状态解析兜底
 LibErrorTrainNotFound	12306 没有「{code}」这趟车（当日可能不开行）	12306 has no train "{code}" (it may not run today)	12306 に「{code}」の列車がありません（当日は運転しない可能性があります）	车次搜索错误
@@ -642,18 +642,18 @@ RouteTotalDuration	全程 {duration}	Total {duration}	全区間 {duration}	路�
 RouteViewConnectionsTip	查看 {train} 到 {station} 后的接续车次	View onward trains after {train} at {station}	{train} の {station} 到着後の乗り継ぎ列車を表示	路线树悬停
 RouteViewDirectTip	查看 {train} 直达行程	View direct trip on {train}	{train} の直通行程を表示	路线树悬停
 RouteOnwardAvailable	可接续 {count} 趟	{count} onward trains	乗り継ぎ可能 {count} 本	路线树分支标题
-RouteCrossStationWait	异站换乘 {duration}	Transfer between stations {duration}	駅違い乗り換え {duration}	路线分支等待
-RouteTransferWaitDuration	换乘 {duration}	Transfer {duration}	乗り換え {duration}	路线分支等待
+RouteCrossStationWait	异站换乘 {duration}	Transfer between stations {duration}	駅違い乗換 {duration}	路线分支等待
+RouteTransferWaitDuration	换乘 {duration}	Transfer {duration}	乗換 {duration}	路线分支等待
 RouteWaitLimit	上限 {hours} 时	Max {hours} h	上限 {hours} 時間	换乘等待上限说明
 RouteConnectionsLabel	接续 {labels}	Connections: {labels}	乗り継ぎ {labels}	定制条件摘要
 RouteConnectionsWindow	接续 {from}–{to}	Connections {from}–{to}	乗り継ぎ {from}–{to}	定制条件摘要
 RouteTrainLabel	车次 {train}	Train {train}	列車 {train}	定制条件摘要
-RouteFareMixedTip	这张卡里有的段还没查到 12306 实时价，合计用本地参考价补齐；\n各段那个价后面标着 (估) 的就是还没查到的。它只作参考：按票价排时不会和已查全 \n12306 实时价的卡直接比大小	Some legs in this trip do not have live 12306 prices yet; the total uses local reference fares for them.\nLegs marked (est.) are estimates and are not compared directly with fully priced trips when sorting by fare.	このカードには 12306 のリアルタイム運賃がまだ取得できていない区間があり、合計は現地参考運賃で補っています。\n(推定) の付いた区間は参考値で、運賃順では全区间の実運賃が揃ったカードとは直接比較しません。	路线票价说明
-RouteFareSortTip	按卡片抬头那个价排：已查全 12306 实时价的卡在前，\n还没查全（合计标 (估)）的卡固定在后、不拿估算和实价直接比；\n按票价排时会给本地价最低的几张中转卡查实时价	Sorts by the price in each card header: fully live-priced trips come first;\ntrips with estimates (total marked est.) stay after them and are not compared directly with live prices;\nwhen sorting by fare, live prices are requested for the cheapest transfer cards.	カード上部の運賃で並べます。12306 の実運賃が揃ったカードが先頭、\n未取得（合計に (推定) 付き）のカードは後ろに固定し、推定値と実運賃を直接比較しません。\n運賃順のときは現地運賃が安い乗り継ぎカードから実運賃を照会します。	路线票价排序提示
-RouteFareSortPendingTip	按票价排时会给本地价最低的几张中转卡查实时价：\n刚打开时还没查到的卡标着 (估)、排在后档；查全实时价的卡会升到前档，查完就稳了	When sorting by fare, live prices are requested for the cheapest transfer cards:\ncards not yet priced are marked (est.) and ranked lower; once all live prices arrive they move up.	運賃順では現地運賃が安い乗り継ぎカードから実運賃を照会します。\n未取得のカードは (推定) として後ろに並び、実運賃が揃うと前へ移動します。	路线票价排序提示（查询中）
-RouteStalePrice	{time} 查询的旧价格	Old price from {time}	{time} 時点の旧価格	路线旧价提示
-RouteStaleUncachedTicket	{time} 查询的旧价，余票未缓存，正在刷新…	Old price from {time}; ticket counts not cached, refreshing…	{time} 時点の旧価格（余票は未キャッシュ、更新中…）	路线在线明细
-RouteStaleNoTicket	{time} 查询的旧价，盘上缓存不含余票	Old price from {time}; cached data has no ticket counts	{time} 時点の旧価格（キャッシュに余票なし）	路线在线明细
+RouteFareMixedTip	这张卡里有的段还没查到 12306 实时价，合计用本地参考价补齐；\n各段那个价后面标着 (估) 的就是还没查到的。它只作参考：按票价排时不会和已查全 \n12306 实时价的卡直接比大小	Some legs in this trip do not have live 12306 prices yet; the total uses local reference fares for them.\nLegs marked (est.) are estimates and are not compared directly with fully priced trips when sorting by fare.	このカードには 12306 のリアルタイム運賃がまだ取得できていない区間があり、合計はローカル参考運賃で補っています。\n(推定) の付いた区間は参考値で、運賃順では全区間の実際の運賃が揃ったカードとは直接比較しません。	路线票价说明
+RouteFareSortTip	按卡片抬头那个价排：已查全 12306 实时价的卡在前，\n还没查全（合计标 (估)）的卡固定在后、不拿估算和实价直接比；\n按票价排时会给本地价最低的几张中转卡查实时价	Sorts by the price in each card header: fully live-priced trips come first;\ntrips with estimates (total marked est.) stay after them and are not compared directly with live prices;\nwhen sorting by fare, live prices are requested for the cheapest transfer cards.	カード上部の運賃で並べます。12306 の実際の運賃が揃ったカードが先頭、\n未取得（合計に (推定) 付き）のカードは後ろに固定し、推定値と実際の運賃を直接比較しません。\n運賃順のときはローカル運賃が安い乗り継ぎカードから実際の運賃を照会します。	路线票价排序提示
+RouteFareSortPendingTip	按票价排时会给本地价最低的几张中转卡查实时价：\n刚打开时还没查到的卡标着 (估)、排在后档；查全实时价的卡会升到前档，查完就稳了	When sorting by fare, live prices are requested for the cheapest transfer cards:\ncards not yet priced are marked (est.) and ranked lower; once all live prices arrive they move up.	運賃順ではローカル運賃が安い乗り継ぎカードから実際の運賃を照会します。\n未取得のカードは (推定) として後ろに並び、実際の運賃が揃うと前へ移動します。	路线票价排序提示（查询中）
+RouteStalePrice	{time} 查询的旧价格	Old price from {time}	{time} 時点の旧運賃	路线旧价提示
+RouteStaleUncachedTicket	{time} 查询的旧价，余票未缓存，正在刷新…	Old price from {time}; ticket counts not cached, refreshing…	{time} 時点の旧運賃（空席は未キャッシュ、更新中…）	路线在线明细
+RouteStaleNoTicket	{time} 查询的旧价，盘上缓存不含余票	Old price from {time}; cached data has no ticket counts	{time} 時点の旧運賃（キャッシュに空席なし）	路线在线明细
 ViaEnterLine	由此进入 {lines}	Enter {lines}	ここから {lines} へ	经由换线提示
 StopsDwellTip	{station} · 停留 {dwell} 分\n点击查看该站的时刻表	{station} · dwell {dwell} min\nClick to view this station's timetable	{station}・停車 {dwell} 分\nクリックでこの駅の時刻表を表示	停站表站名悬停
 StopsDayText	第 {day} 天	Day {day}	{day} 日目	停站表天数

@@ -5,18 +5,18 @@ ref	en	ja
 上局杭州段	Shanghai Bureau · Hangzhou Depot	上海局杭州車両基地
 乌局乌鲁木齐段	Urumqi Bureau · Urumqi Depot	ウルムチ局ウルムチ車両基地
 乌局库尔勒段	Urumqi Bureau · Korla Depot	ウルムチ局コルラ車両基地
-京局北京客运段	Beijing Bureau · Beijing Passenger Transport Depot	北京局北京旅客輸送基地
-京局北京车务段	Beijing Bureau · Beijing Train Operations Depot	北京局北京輸送基地
-京局天津客运段	Beijing Bureau · Tianjin Passenger Transport Depot	北京局天津旅客輸送基地
-京局石家庄客运段	Beijing Bureau · Shijiazhuang Passenger Transport Depot	北京局石家荘旅客輸送基地
+京局北京客运段	Beijing Bureau · Beijing Passenger Transport Depot	北京局北京客運段
+京局北京车务段	Beijing Bureau · Beijing Train Operations Depot	北京局北京車務段
+京局天津客运段	Beijing Bureau · Tianjin Passenger Transport Depot	北京局天津客運段
+京局石家庄客运段	Beijing Bureau · Shijiazhuang Passenger Transport Depot	北京局石家荘客運段
 兰州局兰州段	Lanzhou Bureau · Lanzhou Depot	蘭州局蘭州車両基地
-兰州局兰州车务段	Lanzhou Bureau · Lanzhou Train Operations Depot	蘭州局蘭州輸送基地
+兰州局兰州车务段	Lanzhou Bureau · Lanzhou Train Operations Depot	蘭州局蘭州車務段
 兰州局银川段	Lanzhou Bureau · Yinchuan Depot	蘭州局銀川車両基地
-兰州局陇西车务段	Lanzhou Bureau · Longxi Train Operations Depot	蘭州局隴西輸送基地
-北京局承德车务段	Beijing Bureau · Chengde Train Operations Depot	北京局承徳輸送基地
-北京局邯郸车务段	Beijing Bureau · Handan Train Operations Depot	北京局邯鄲輸送基地
+兰州局陇西车务段	Lanzhou Bureau · Longxi Train Operations Depot	蘭州局隴西車務段
+北京局承德车务段	Beijing Bureau · Chengde Train Operations Depot	北京局承徳車務段
+北京局邯郸车务段	Beijing Bureau · Handan Train Operations Depot	北京局邯鄲車務段
 北京局阳泉站	Beijing Bureau · Yangquan Station	北京局陽泉駅
-南宁局南宁客运段	Nanning Bureau · Nanning Passenger Transport Depot	南寧局南寧旅客輸送基地
+南宁局南宁客运段	Nanning Bureau · Nanning Passenger Transport Depot	南寧局南寧客運段
 南昌局南昌段	Nanchang Bureau · Nanchang Depot	南昌局南昌車両基地
 南昌局福州段	Nanchang Bureau · Fuzhou Depot	南昌局福州車両基地
 呼和局包头段	Hohhot Bureau · Baotou Depot	フフホト局包頭車両基地
@@ -24,15 +24,15 @@ ref	en	ja
 哈局哈尔滨段	Harbin Bureau · Harbin Depot	ハルビン局ハルビン車両基地
 哈局牡丹江段	Harbin Bureau · Mudanjiang Depot	ハルビン局牡丹江車両基地
 哈局齐齐哈尔段	Harbin Bureau · Qiqihar Depot	ハルビン局チチハル車両基地
-太原局太原客运段	Taiyuan Bureau · Taiyuan Passenger Transport Depot	太原局太原旅客輸送基地
+太原局太原客运段	Taiyuan Bureau · Taiyuan Passenger Transport Depot	太原局太原客運段
 广州局长沙车辆段	Guangzhou Railway Group · Changsha Rolling Stock Depot	広州局長沙車両基地
 广铁广九段	Guangzhou Railway Group · Guangzhou–Kowloon Depot	広鉄広九車両基地
 广铁广州段	Guangzhou Railway Group · Guangzhou Depot	広鉄広州車両基地
-广铁海口车务段	Guangzhou Railway Group · Haikou Train Operations Depot	広鉄海口輸送基地
+广铁海口车务段	Guangzhou Railway Group · Haikou Train Operations Depot	広鉄海口車務段
 广铁长沙段	Guangzhou Railway Group · Changsha Depot	広鉄長沙車両基地
-成都局成都客运段	Chengdu Bureau · Chengdu Passenger Transport Depot	成都局成都旅客輸送基地
-成都局贵阳客运段	Chengdu Bureau · Guiyang Passenger Transport Depot	成都局貴陽旅客輸送基地
-成都局重庆客运段	Chengdu Bureau · Chongqing Passenger Transport Depot	成都局重慶旅客輸送基地
+成都局成都客运段	Chengdu Bureau · Chengdu Passenger Transport Depot	成都局成都客運段
+成都局贵阳客运段	Chengdu Bureau · Guiyang Passenger Transport Depot	成都局貴陽客運段
+成都局重庆客运段	Chengdu Bureau · Chongqing Passenger Transport Depot	成都局重慶客運段
 昆明局昆明段	Kunming Bureau · Kunming Depot	昆明局昆明車両基地
 暂无	N/A	なし
 武汉局武汉段	Wuhan Bureau · Wuhan Depot	武漢局武漢車両基地
@@ -40,12 +40,12 @@ ref	en	ja
 沈局大连段	Shenyang Bureau · Dalian Depot	瀋陽局大連車両基地
 沈局沈阳段	Shenyang Bureau · Shenyang Depot	瀋陽局瀋陽車両基地
 沈局长春段	Shenyang Bureau · Changchun Depot	瀋陽局長春車両基地
-济南局威海地铁	Jinan Bureau · Weihai Metro	済南局威海地下鉄
+济南局威海地铁	Jinan Bureau · Weihai Metro	済南局威海地方鉄道
 济南局济南段	Jinan Bureau · Jinan Depot	済南局済南車両基地
 济南局青岛段	Jinan Bureau · Qingdao Depot	済南局青島車両基地
 西安局西安段	Xi'an Bureau · Xi'an Depot	西安局西安車両基地
 郑州局郑州段	Zhengzhou Bureau · Zhengzhou Depot	鄭州局鄭州車両基地
-金温公司	Jinwen Railway Company	金温鉄道
+金温公司	Jinwen Railway Company	金温鉄路有限公司
 集通公司呼和段	Jitong Railway · Hohhot Depot	集通鉄道フフホト車両基地
 青藏公司西宁段	Qinghai–Tibet Railway · Xining Depot	青蔵鉄道西寧車両基地
 香港铁路公司	MTR Corporation	香港鉄道（MTR）

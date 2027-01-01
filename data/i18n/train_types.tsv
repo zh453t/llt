@@ -1,15 +1,15 @@
 ref	en	ja
-高速动车	High-speed EMU	高速動車
+高速动车	High-speed EMU	高速動車組
 动车组	EMU	動車組
-城际高速	Intercity HSR	都市間高速
-市域	Suburban	市域
-新空调特快	Air-conditioned Express	新冷房特急
-新空调快速	Air-conditioned Fast	新冷房快速
-新空调普快	Air-conditioned Ordinary Fast	新冷房普快
+城际高速	Intercity HSR	都市間高速列車
+市域	Suburban	近郊列車
+新空调特快	Air-conditioned Express	新空調特快
+新空调快速	Air-conditioned Fast	新空調快速
+新空调普快	Air-conditioned Ordinary Fast	新空調普快
 快速	Express	快速
 普快	Ordinary Fast	普快
-新空调普客	Air-conditioned Ordinary	新冷房普通
+新空调普客	Air-conditioned Ordinary	新空調普通
 普客	Ordinary	普通
-旅游	Tourist	観光
-新空调直快	Air-conditioned Direct Fast	新冷房直快
-直达	Direct	直通
+旅游	Tourist	観光列車
+新空调直快	Air-conditioned Direct Fast	新空調直快
+直达	Direct	直達特快

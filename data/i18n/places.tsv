@@ -1,7 +1,7 @@
 ref	en	ja	aliases	source
 一二九公里	Yi'erjiugongli	一二九公里	yierjiugongli	rule
 一四一所	Yisiyi Block Post	一四一信号場	yisiyisuo	rule
-一步滩	Yibutan	一步灘	yibutan	manual
+一步滩	Yibutan	一歩灘	yibutan	manual
 一间堡	Yijianbao	一間堡	yijianbao	rule
 一面坡	Yimianpo	一面坡	yimianpo	rule
 一面坡北	Yimianpo North	一面坡北	yimianpobei	rule
@@ -67,7 +67,7 @@ ref	en	ja	aliases	source
 三江镇	Sanjiangzhen	三江鎮	sanjiangzhen	rule
 三河县	Sanhexian	三河県	sanhexian	rule
 三源浦	Sanyuanpu	三源浦	sanyuanpu	rule
-三灶东	Sanzaodong	三竃東	sanzaodong	rule
+三灶东	Sanzaodong	三竈東	sanzaodong	manual
 三穗	Sansui	三穂	sansui	rule
 三花石	Sanhuashi	三花石	sanhuashi	rule
 三营	Sanying	三営	sanying	rule
@@ -132,7 +132,7 @@ ref	en	ja	aliases	source
 东元庆	Dongyuanqing	東元慶	dongyuanqing	rule
 东光	Dongguang	東光	dongguang	rule
 东兴	Dongxing	東興	dongxing	rule
-东兴市	Dongxing	東興	dongxingshi	manual
+东兴市	Dongxing	東興市	dongxingshi	manual
 东升	Dongsheng	東昇	dongsheng	rule
 东升坝	Dongshengba	東昇壩	dongshengba	rule
 东南营子	Dongnanyingzi	東南営子	dongnanyingzi	rule
@@ -210,7 +210,7 @@ ref	en	ja	aliases	source
 中小所	Zhongxiao Block Post	中小信号場	zhongxiaosuo	rule
 中山	Zhongshan	中山	zhongshan	manual
 中山北	Zhongshan North	中山北	zhongshanbei	manual
-中川机场	Zhongchuan Airport	中川空港	zhongchuanjichang	rule
+中川机场	Zhongchuan Airport	中川機場	zhongchuanjichang	manual
 中川机场东	Zhongchuan Airport East	中川機場東	zhongchuanjichangdong	rule
 中德	Zhongde	中徳	zhongde	rule
 中滩	Zhongtan	中灘	zhongtan	rule
@@ -289,8 +289,8 @@ ref	en	ja	aliases	source
 乌兰哈达	Wulanhada	烏蘭哈達	wulanhada	rule
 乌兰察布	Ulanqab	ウランチャブ	wulanchabu	manual
 乌兰木图	Wulanmutu	烏蘭木図	wulanmutu	rule
-乌兰浩特	Wulanhaote	烏蘭浩特	wulanhaote	rule
-乌兰胡同	Wulanhutong	烏蘭衚衕	wulanhutong	rule
+乌兰浩特	Wulanhaote	ウランホト	wulanhaote	manual
+乌兰胡同	Wulanhutong	烏蘭胡同	wulanhutong	manual
 乌兰花	Wulanhua	烏蘭花	wulanhua	rule
 乌兰陶勒盖	Wulantaoleigai	烏蘭陶勒蓋	wulantaoleigai	rule
 乌北	Wubei	烏北	wubei	rule
@@ -357,7 +357,7 @@ ref	en	ja	aliases	source
 二塘	Ertang	二塘	ertang	rule
 二营	Erying	二営	erying	rule
 二连	Erlian	二連	erlian	rule
-二道岩	Erdaoyan	二道巌	erdaoyan	rule
+二道岩	Erdaoyan	二道岩	erdaoyan	manual
 二道桥	Erdaoqiao	二道橋	erdaoqiao	rule
 二道沟	Erdaogou	二道溝	erdaogou	rule
 二道沟门	Erdaogoumen	二道溝門	erdaogoumen	rule
@@ -669,7 +669,7 @@ ref	en	ja	aliases	source
 凤凰古城	Fenghuanggucheng	鳳凰古城	fenghuanggucheng	rule
 凤凰城	Fenghuangcheng	鳳凰城	fenghuangcheng	rule
 凤凰山	Fenghuangshan	鳳凰山	fenghuangshan	rule
-凤凰机场	Fenghuang Airport	鳳凰空港	fenghuangjichang	rule
+凤凰机场	Fenghuang Airport	鳳凰機場	fenghuangjichang	manual
 凤凰西所	Fenghuangxi Block Post	鳳凰西信号場	fenghuangxisuo	rule
 凤县	Fengxian	鳳県	fengxian	rule
 凤台南	Fengtainan	鳳台南	fengtainan	rule
@@ -779,7 +779,7 @@ ref	en	ja	aliases	source
 十字门	Shizimen	十字門	shizimen	rule
 十家子	Shijiazi	十家子	shijiazi	rule
 十渡	Shidu	十渡	shidu	rule
-十里岩所	Shiliyan Block Post	十里巌信号場	shiliyansuo	rule
+十里岩所	Shiliyan Block Post	十里岩信号場	shiliyansuo	manual
 十里所	Shili Block Post	十里信号場	shilisuo	rule
 十陵	Shiling	十陵	shiling	rule
 千岛湖	Qiandaohu	千島湖	qiandaohu	rule
@@ -890,7 +890,7 @@ ref	en	ja	aliases	source
 南雄	Nanxiong	南雄	nanxiong	rule
 南靖	Nanjing	南靖	nanjing	rule
 博乐	Bole	ボルタラ	bole	manual
-博乐东	Bole East	博楽東	boledong	rule
+博乐东	Bole East	ボルタラ東	boledong	manual
 博克图	Boketu	博克図	boketu	rule
 博兴	Boxing	博興	boxing	rule
 博白	Bobai	博白	bobai	rule
@@ -940,7 +940,7 @@ ref	en	ja	aliases	source
 双泡子	Shuangpaozi	双泡子	shuangpaozi	rule
 双洋	Shuangyang	双洋	shuangyang	rule
 双流	Shuangliu	双流	shuangliu	rule
-双流机场	Shuangliu Airport	双流空港	shuangliujichang	rule
+双流机场	Shuangliu Airport	双流機場	shuangliujichang	manual
 双流西	Shuangliu West	双流西	shuangliuxi	rule
 双湄村	Shuangmeicun	双湄村	shuangmeicun	rule
 双溪	Shuangxi	双渓	shuangxi	rule
@@ -1042,7 +1042,7 @@ ref	en	ja	aliases	source
 含山	Hanshan	含山	hanshan	rule
 含山南	Hanshan South	含山南	hanshannan	rule
 启东	Qidong	啓東	qidong	rule
-吴圩机场	Wuwei Airport	呉圩空港	wuweijichang	rule
+吴圩机场	Wuwei Airport	呉圩機場	wuweijichang	manual
 吴场	Wuchang	呉場	wuchang	rule
 吴堡	Wubao	呉堡	wubao	rule
 吴官田	Wuguantian	呉官田	wuguantian	rule
@@ -1076,7 +1076,7 @@ ref	en	ja	aliases	source
 和硕	Heshuo	和碩	heshuo	rule
 和顺县	Heshunxian	和順県	heshunxian	rule
 咸丰	Xianfeng	咸豊	xianfeng	rule
-咸塘	Xiantang	鹹塘	xiantang	rule
+咸塘	Xiantang	咸塘	xiantang	manual
 咸宁	Xianning	咸寧	xianning	manual
 咸宁东	Xianning East	咸寧東	xianningdong	rule
 咸宁北	Xianning North	咸寧北	xianningbei	manual
@@ -1085,11 +1085,11 @@ ref	en	ja	aliases	source
 咸阳北	Xianyang North	咸陽北	xianyangbei	manual
 咸阳西	Xianyang West	咸陽西	xianyangxi	rule
 品甸	Pindian	品甸	pindian	rule
-哈业胡同	Hayehutong	哈業衚衕	hayehutong	rule
+哈业胡同	Hayehutong	哈業胡同	hayehutong	manual
 哈克	Hake	哈克	hake	rule
 哈力图	Halitu	哈力図	halitu	rule
 哈密	Hami	ハミ	hami	manual
-哈密东	Hami East	哈密東	hamidong	rule
+哈密东	Hami East	ハミ東	hamidong	manual
 哈尔滨	Harbin	ハルビン	haerbin	manual
 哈尔滨东	Harbin East	ハルビン東	haerbindong	manual
 哈尔滨北	Harbin North	ハルビン北	haerbinbei	manual
@@ -1257,7 +1257,7 @@ ref	en	ja	aliases	source
 大保当	Dabaodang	大保当	dabaodang	rule
 大关	Daguan	大関	daguan	rule
 大兴	Daxing	大興	daxing	rule
-大兴机场	Daxing Airport	大興空港	daxingjichang	rule
+大兴机场	Daxing Airport	大興機場	daxingjichang	manual
 大兴镇	Daxingzhen	大興鎮	daxingzhen	rule
 大冶北	Dayebei	大冶北	dayebei	rule
 大厂	Dachang	大廠	dachang	rule
@@ -1367,7 +1367,7 @@ ref	en	ja	aliases	source
 天回镇	Tianhuizhen	天回鎮	tianhuizhen	rule
 天峻	Tianjun	天峻	tianjun	rule
 天府	Tianfu	天府	tianfu	rule
-天府机场	Tianfu Airport	天府空港	tianfujichang	rule
+天府机场	Tianfu Airport	天府機場	tianfujichang	manual
 天德泉	Tiandequan	天徳泉	tiandequan	rule
 天柱山	Tianzhushan	天柱山	tianzhushan	rule
 天桥	Tianqiao	天橋	tianqiao	rule
@@ -1375,7 +1375,7 @@ ref	en	ja	aliases	source
 天水	Tianshui	天水	tianshui	manual
 天水南	Tianshui South	天水南	tianshuinan	manual
 天河东	Tianhedong	天河東	tianhedong	rule
-天河机场	Tianhe Airport	天河空港	tianhejichang	rule
+天河机场	Tianhe Airport	天河機場	tianhejichang	manual
 天河潭	Tianhetan	天河潭	tianhetan	rule
 天河街	Tianhejie	天河街	tianhejie	rule
 天津	Tianjin	天津	tianjin	manual
@@ -1751,8 +1751,8 @@ ref	en	ja	aliases	source
 岚县	Lanxian	嵐県	lanxian	rule
 岚山西	Lanshanxi	嵐山西	lanshanxi	rule
 岢岚	Kelan	岢嵐	kelan	rule
-岩会	Yanhui	巌会	yanhui	rule
-岩山	Yanshan	巌山	yanshan	rule
+岩会	Yanhui	岩会	yanhui	manual
+岩山	Yanshan	岩山	yanshan	manual
 岭北	Lingbei	嶺北	lingbei	rule
 岭南	Lingnan	嶺南	lingnan	rule
 岱岳	Daiyue	岱岳	daiyue	rule
@@ -1810,7 +1810,7 @@ ref	en	ja	aliases	source
 巴南	Banan	巴南	banan	rule
 巴图营	Batuying	巴図営	batuying	rule
 巴山	Bashan	巴山	bashan	rule
-巴彦浩特	Bayanhaote	巴彦浩特	bayanhaote	rule
+巴彦浩特	Bayanhaote	バヤンホト	bayanhaote	manual
 巴彦淖尔	Bayannur	巴彦淖爾	bayannaoer	manual
 巴彦郭勒	Bayanguolei	巴彦郭勒	bayanguolei	rule
 巴彦高勒	Bayangaole	巴彦高勒	bayangaolei	manual
@@ -1918,7 +1918,7 @@ ref	en	ja	aliases	source
 庄寨	Zhuangzhai	荘寨	zhuangzhai	rule
 庄桥	Zhuangqiao	荘橋	zhuangqiao	rule
 庄河北	Zhuanghebei	荘河北	zhuanghebei	rule
-庄里	Zhuangli	荘裏	zhuangli	rule
+庄里	Zhuangli	荘里	zhuangli	manual
 庆丰	Qingfeng	慶豊	qingfeng	rule
 庆元	Qingyuan	慶元	qingyuan	rule
 庆城	Qingcheng	慶城	qingcheng	rule
@@ -2171,7 +2171,7 @@ ref	en	ja	aliases	source
 捞刀河	Laodaohe	撈刀河	laodaohe	rule
 换新天	Huanxintian	換新天	huanxintian	rule
 揭阳	Jieyang	掲陽	jieyang	manual
-揭阳机场	Jieyang Airport	掲陽空港	jieyangjichang	rule
+揭阳机场	Jieyang Airport	掲陽機場	jieyangjichang	manual
 播明	Boming	播明	boming	rule
 攀枝花	Panzhihua	攀枝花	panzhihua	manual
 攀枝花南	Panzhihua South	攀枝花南	panzhihuanan	manual
@@ -2272,7 +2272,7 @@ ref	en	ja	aliases	source
 新街	Xinjie	新街	xinjie	rule
 新邱	Xinqiu	新邱	xinqiu	rule
 新郑	Xinzheng	新鄭	xinzheng	rule
-新郑机场	Xinzheng Airport	新鄭空港	xinzhengjichang	rule
+新郑机场	Xinzheng Airport	新鄭機場	xinzhengjichang	manual
 新都东	Xindoudong	新都東	xindoudong	rule
 新铁村	Xintiecun	新鉄村	xintiecun	rule
 新阳镇	Xinyangzhen	新陽鎮	xinyangzhen	rule
@@ -2429,7 +2429,7 @@ ref	en	ja	aliases	source
 朱日和	Zhurihe	朱日和	zhurihe	rule
 朱杨溪	Zhuyangxi	朱楊渓	zhuyangxi	rule
 朱石寨	Zhushizhai	朱石寨	zhushizhai	rule
-朱砂古镇	Zhushaguzhen	硃砂古鎮	zhushaguzhen	rule
+朱砂古镇	Zhushaguzhen	朱砂古鎮	zhushaguzhen	manual
 朴树所	Pushu Block Post	朴樹信号場	pushusuo	rule
 李冰广场	Libingguangchang	李氷広場	libingguangchang	rule
 李子沟	Lizigou	李子溝	lizigou	rule
@@ -2684,7 +2684,7 @@ ref	en	ja	aliases	source
 歙县	Shexian	歙県	shexian	manual
 歙县北	Shexian North	歙県北	shexianbei	manual
 正定	Zhengding	正定	zhengding	rule
-正定机场	Zhengding Airport	正定空港	zhengdingjichang	manual
+正定机场	Zhengding Airport	正定機場	zhengdingjichang	manual
 正镶白旗	Zhengxiangbai Banner	正鑲白旗	zhengxiangbaiqi	manual
 步行街	Buxingjie	歩行街	buxingjie	rule
 武义	Wuyi	武義	wuyi	rule
@@ -2808,7 +2808,7 @@ ref	en	ja	aliases	source
 汕尾	Shanwei	汕尾	shanwei	manual
 汝州	Ruzhou	汝州	ruzhou	rule
 汝阳	Ruyang	汝陽	ruyang	rule
-江北机场	Jiangbei Airport	江北空港	jiangbeijichang	rule
+江北机场	Jiangbei Airport	江北機場	jiangbeijichang	manual
 江华	Jianghua	江華	jianghua	rule
 江宁	Jiangning	江寧	jiangning	rule
 江宁西	Jiangning West	江寧西	jiangningxi	rule
@@ -2868,7 +2868,7 @@ ref	en	ja	aliases	source
 沙井西	Shajingxi	沙井西	shajingxi	rule
 沙厂坪	Shachangping	沙廠坪	shachangping	rule
 沙县	Shaxian	沙県	shaxian	rule
-沙后所	Shahou Block Post	沙後信号場	shahousuo	rule
+沙后所	Shahou Block Post	沙後所	shahousuo	manual
 沙园	Shayuan	沙園	shayuan	rule
 沙坝	Shaba	沙壩	shaba	rule
 沙坡头	Shapotou	沙坡頭	shapotou	rule
@@ -2902,7 +2902,7 @@ ref	en	ja	aliases	source
 沭阳	Shuyang	沭陽	shuyang	rule
 沱沱河	Tuotuohe	沱沱河	tuotuohe	rule
 河下	Hexia	河下	hexia	rule
-河东机场	Hedong Airport	河東空港	hedongjichang	rule
+河东机场	Hedong Airport	河東機場	hedongjichang	manual
 河东里	Hedongli	河東里	hedongli	rule
 河口北	Hekou North	河口北	hekoubei	manual
 河口南	Hekounan	河口南	hekounan	rule
@@ -2920,7 +2920,7 @@ ref	en	ja	aliases	source
 油溪	Youxi	油渓	youxi	rule
 治安	Zhi'an	治安	zhian	rule
 治江	Zhijiang	治江	zhijiang	rule
-沾益	Zhanyi	霑益	zhanyi	rule
+沾益	Zhanyi	沾益	zhanyi	manual
 沿河城	Yanhecheng	沿河城	yanhecheng	rule
 沿滩	Yantan	沿灘	yantan	rule
 泉吉河	Quanjihe	泉吉河	quanjihe	rule
@@ -3020,8 +3020,8 @@ ref	en	ja	aliases	source
 海安	Hai'an	海安	haian	rule
 海安南	Hai'an South	海安南	haiannan	rule
 海彦呼都格	Haiyanhudouge	海彦呼都格	haiyanhudouge	rule
-海拉尔	Haila'er	海拉爾	hailaer	rule
-海拉尔东	Haila'er East	海拉爾東	hailaerdong	rule
+海拉尔	Haila'er	ハイラル	hailaer	manual
+海拉尔东	Haila'er East	ハイラル東	hailaerdong	manual
 海晏	Haiyan	海晏	haiyan	rule
 海林	Hailin	海林	hailin	rule
 海林北	Hailin North	海林北	hailinbei	rule
@@ -3064,7 +3064,7 @@ ref	en	ja	aliases	source
 深圳东	Shenzhen East	深圳東	shenzhendong	manual
 深圳北	Shenzhen North	深圳北	shenzhenbei	manual
 深圳坪山	Shenzhen Pingshan	深圳坪山	shenzhenpingshan	manual
-深圳机场	Shenzhen Airport	深圳空港	shenzhenjichang	rule
+深圳机场	Shenzhen Airport	深圳機場	shenzhenjichang	manual
 深圳机场北	Shenzhen Airport North	深圳機場北	shenzhenjichangbei	rule
 深州	Shenzhou	深州	shenzhou	rule
 深州东	Shenzhou East	深州東	shenzhoudong	rule
@@ -3258,7 +3258,7 @@ ref	en	ja	aliases	source
 牛心台	Niuxintai	牛心台	niuxintai	rule
 牛栏山	Niulanshan	牛欄山	niulanshan	rule
 牛汾台	Niufentai	牛汾台	niufentai	rule
-牛河梁	Niuheliang	牛河樑	niuheliang	rule
+牛河梁	Niuheliang	牛河梁	niuheliang	manual
 牛王北所	Niuwangbei Block Post	牛王北信号場	niuwangbeisuo	rule
 牛耳河	Niu'erhe	牛耳河	niuerhe	rule
 牛背梁	Niubeiliang	牛背梁	niubeiliang	rule
@@ -3327,7 +3327,7 @@ ref	en	ja	aliases	source
 珠斯花	Zhusihua	珠斯花	zhusihua	rule
 珠海	Zhuhai	珠海	zhuhai	manual
 珠海北	Zhuhai North	珠海北	zhuhaibei	manual
-珠海机场	Zhuhai Airport	珠海空港	zhuhaijichang	rule
+珠海机场	Zhuhai Airport	珠海機場	zhuhaijichang	manual
 珠海长隆	Zhuhaizhanglong	珠海長隆	zhuhaizhanglong	rule
 珠玑	Zhuji	珠璣	zhuji	rule
 珠玑巷	Zhujixiang	珠璣巷	zhujixiang	rule
@@ -3440,7 +3440,7 @@ ref	en	ja	aliases	source
 白源	Baiyuan	白源	baiyuan	rule
 白狼	Bailang	白狼	bailang	rule
 白盆窑所	Baipenyao Block Post	白盆窯信号場	baipenyaosuo	rule
-白石岩	Baishiyan	白石巌	baishiyan	rule
+白石岩	Baishiyan	白石岩	baishiyan	manual
 白羊墅	Baiyangshu	白羊墅	baiyangshu	rule
 白腊寨	Bailazhai	白臘寨	bailazhai	rule
 白芨沟	Baijigou	白芨溝	baijigou	rule
@@ -3462,7 +3462,7 @@ ref	en	ja	aliases	source
 百宜	Baiyi	百宜	baiyi	rule
 百色	Baise	百色	baise	manual
 百里峡	Bailixia	百里峡	bailixia	rule
-皂桷磅所	Zaojuebang Block Post	皁桷磅信号場	zaojuebangsuo	rule
+皂桷磅所	Zaojuebang Block Post	皂桷磅信号場	zaojuebangsuo	manual
 皂角树所	Zaojiaoshu Block Post	皂角樹信号場	zaojiaoshusuo	rule
 皋兰	Gaolan	皐蘭	gaolan	rule
 皮口	Pikou	皮口	pikou	rule
@@ -4144,7 +4144,7 @@ ref	en	ja	aliases	source
 西麻山	Ximashan	西麻山	ximashan	rule
 覃家坝	Tanjiaba	覃家壩	tanjiaba	rule
 观沙岭	Guanshaling	観沙嶺	guanshaling	rule
-观音机场	Guanyin Airport	観音空港	guanyinjichang	rule
+观音机场	Guanyin Airport	観音機場	guanyinjichang	manual
 角美	Jiaomei	角美	jiaomei	rule
 讷尔克气	Ne'erkeqi	訥爾克気	neerkeqi	rule
 讷河	Nehe	訥河	nehe	rule
@@ -4160,8 +4160,8 @@ ref	en	ja	aliases	source
 诸暨	Zhuji	諸曁	zhuji	manual
 读书铺	Dushupu	読書舗	dushupu	rule
 谭家井	Tanjiajing	譚家井	tanjiajing	rule
-谷城	Gucheng	穀城	gucheng	rule
-谷城北	Gucheng North	穀城北	guchengbei	rule
+谷城	Gucheng	谷城	gucheng	manual
+谷城北	Gucheng North	谷城北	guchengbei	manual
 谷山	Gushan	谷山	gushan	rule
 豆庄	Douzhuang	豆荘	douzhuang	rule
 豆张庄	Douzhangzhuang	豆張荘	douzhangzhuang	rule
@@ -4233,7 +4233,7 @@ ref	en	ja	aliases	source
 辛集	Xinji	辛集	xinji	rule
 辛集南	Xinji South	辛集南	xinjinan	rule
 辰清	Chenqing	辰清	chenqing	rule
-辰溪	Chenxi	辰谿	chenxi	rule
+辰溪	Chenxi	辰渓	chenxi	manual
 边沟	Biangou	辺溝	biangou	rule
 辽中	Liaozhong	遼中	liaozhong	rule
 辽宁朝阳	Liaoningchaoyang	遼寧朝陽	liaoningchaoyang	rule
@@ -4292,7 +4292,7 @@ ref	en	ja	aliases	source
 道州	Daozhou	道州	daozhou	rule
 道清	Daoqing	道清	daoqing	rule
 道滘	Daojiao	道滘	daojiao	rule
-遥墙机场	Yaoqiang Airport	遥牆空港	yaoqiangjichang	rule
+遥墙机场	Yaoqiang Airport	遥墻機場	yaoqiangjichang	manual
 遥林	Yaolin	遥林	yaolin	rule
 遵义	Zunyi	遵義	zunyi	manual
 邓家湾	Dengjiawan	鄧家湾	dengjiawan	rule
@@ -4438,7 +4438,7 @@ ref	en	ja	aliases	source
 铁山	Tieshan	鉄山	tieshan	rule
 铁岭	Tieling	鉄嶺	tieling	manual
 铁岭西	Tieling West	鉄嶺西	tielingxi	manual
-铁干里克	Tieganlike	鉄幹裏克	tieganlike	rule
+铁干里克	Tieganlike	ティケンリク	tieganlike	manual
 铁西	Tiexi	鉄西	tiexi	rule
 铁门关	Tiemenguan	鉄門関	tiemenguan	rule
 铅山西	Yanshan West	鉛山西	qianshanxi	manual
@@ -4464,7 +4464,7 @@ ref	en	ja	aliases	source
 铺集	Puji	舗集	puji	rule
 锡林呼都嘎	Xilinhudouga	錫林呼都嘎	xilinhudouga	rule
 锡林浩特	Xilinhot	シリンホト	xilinhaote	manual
-锡林浩特北	Xilinhot North	錫林浩特北	xilinhaotebei	rule
+锡林浩特北	Xilinhot North	シリンホト北	xilinhaotebei	manual
 锡铁山	Xitieshan	錫鉄山	xitieshan	rule
 锦和	Jinhe	錦和	jinhe	rule
 锦州	Jinzhou	錦州	jinzhou	manual
@@ -4592,8 +4592,8 @@ ref	en	ja	aliases	source
 阳泉曲	Yangquanqu	陽泉曲	yangquanqu	rule
 阳澄湖	Yangchenghu	陽澄湖	yangchenghu	rule
 阳西	Yangxi	陽西	yangxi	rule
-阳谷	Yanggu	陽穀	yanggu	rule
-阳谷东	Yanggu East	陽穀東	yanggudong	rule
+阳谷	Yanggu	陽谷	yanggu	manual
+阳谷东	Yanggu East	陽谷東	yanggudong	manual
 阳邑	Yangyi	陽邑	yangyi	rule
 阳高	Yanggao	陽高	yanggao	rule
 阳高南	Yanggao South	陽高南	yanggaonan	rule
@@ -4695,7 +4695,7 @@ ref	en	ja	aliases	source
 青山	Qingshan	青山	qingshan	rule
 青岛	Qingdao	青島	qingdao	manual
 青岛北	Qingdao North	青島北	qingdaobei	manual
-青岛机场	Qingdao Airport	青島空港	qingdaojichang	rule
+青岛机场	Qingdao Airport	青島機場	qingdaojichang	manual
 青岛西	Qingdao West	青島西	qingdaoxi	rule
 青岭子	Qinglingzi	青嶺子	qinglingzi	rule
 青川	Qingchuan	青川	qingchuan	rule
@@ -4751,7 +4751,7 @@ ref	en	ja	aliases	source
 颍泉北	Yingquan North	潁泉北	yingquanbei	rule
 颜家垄	Yanjialong	顔家壟	yanjialong	rule
 额敏	Emin	額敏	emin	rule
-额济纳	Ejina	額済納	ejina	manual
+额济纳	Ejina	エジン	ejina	manual
 风水沟	Fengshuigou	風水溝	fengshuigou	rule
 风陵渡	Fenglingdu	風陵渡	fenglingdu	rule
 飞霞	Feixia	飛霞	feixia	rule
@@ -4763,7 +4763,7 @@ ref	en	ja	aliases	source
 首山	Shoushan	首山	shoushan	rule
 香兰	Xianglan	香蘭	xianglan	rule
 香坊	Xiangfang	香坊	xiangfang	rule
-香格里拉	Shangri-La	香格里拉	xianggelila	manual
+香格里拉	Shangri-La	シャングリラ	xianggelila	manual
 香樟路	Xiangzhanglu	香樟路	xiangzhanglu	rule
 香河	Xianghe	香河	xianghe	rule
 香港西九龙	Hong Kong West Kowloon	香港西九龍	xianggangxijiulong	manual
@@ -4985,7 +4985,7 @@ ref	en	ja	aliases	source
 龙山北	Longshan North	竜山北	longshanbei	rule
 龙山所	Longshan Block Post	竜山信号場	longshansuo	rule
 龙山镇	Longshanzhen	竜山鎮	longshanzhen	rule
-龙岩	Longyan	竜巌	longyan	manual
+龙岩	Longyan	竜岩	longyan	manual
 龙川	Longchuan	竜川	longchuan	rule
 龙川西	Longchuan West	竜川西	longchuanxi	rule
 龙州	Longzhou	竜州	longzhou	rule
