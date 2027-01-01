@@ -786,6 +786,8 @@ pub struct LltApp {
     via_side_open: bool,
     /// 下一次绘制时要抢焦点的输入框；宽屏生效，用完即清。
     focus_request: Option<FocusField>,
+    /// 从「发现新数据」的「更新」跳进设置页时，下一次绘制直接把「数据」小节滚到眼前。
+    focus_data_section: bool,
     /// 从详情跳去车站页之前的现场，用来一键回到原处。
     return_point: Option<ReturnPoint>,
     /// 这一帧画不画顶栏（触摸屏横屏与整页详情都不画）：决定「← 上一处」
@@ -1024,6 +1026,7 @@ impl LltApp {
             via_side_open: false,
             // 恢复到上次停留的标签页；焦点在构造完再按当前页决定（见下）。
             focus_request: None,
+            focus_data_section: false,
             return_point: None,
             header_visible: false,
             train_back: None,
@@ -2945,7 +2948,7 @@ impl LltApp {
         }
     }
 
-    /// 内容区顶部的提示行：线上有新数据（可去看、可忽略）+ 出错信息。
+    /// 内容区顶部的提示行：线上有新数据（可直接更新、可忽略）+ 出错信息。
     ///
     /// 两个横幅都画在这里，因为横屏左栏与竖屏中央都只调这一个入口。
     fn notice_banner(&mut self, ui: &mut Ui) {
@@ -2955,13 +2958,14 @@ impl LltApp {
 
     /// 「发现新数据」：启动时静默查到的线上版本比本地新时提示一句。
     ///
-    /// 已经在设置页就不提示了（那一页自己写着「线上数据 … 发现新数据 …」）；
-    /// 点「查看」跳过去，点「忽略」就在本次会话里不再提这一个版本。
+    /// 已经在设置页就不提示了（那一页自己写着「线上数据 … 发现新数据 …」），
+    /// 后台任务进行中也不提示；点「更新」直接下载重建并跳到数据页看进度，
+    /// 点「忽略」就在本次会话里不再提这一个版本。
     fn update_banner(&mut self, ui: &mut Ui) {
-        if self.tab == Tab::Data {
+        if self.tab == Tab::Data || self.data.busy() {
             return;
         }
-        let mut view = false;
+        let mut update = false;
         let mut dismiss: Option<String> = None;
         if let Some((local, latest)) = self.data.newer_data()
             && self.dismissed_update.as_deref() != Some(latest)
@@ -2991,12 +2995,12 @@ impl LltApp {
                     }
                     if ui
                         .add(
-                            egui::Button::new(meta(ui_text(TrKey::AppView, self.locale)))
+                            egui::Button::new(meta(ui_text(TrKey::AppUpdate, self.locale)))
                                 .min_size(size),
                         )
                         .clicked()
                     {
-                        view = true;
+                        update = true;
                     }
                 });
             });
@@ -3005,9 +3009,16 @@ impl LltApp {
         if let Some(latest) = dismiss {
             self.dismissed_update = Some(latest);
         }
-        if view {
-            // 与点「设置」标签页走同一条路径：重读库状态、把焦点交回查询框。
+        if update {
+            // 与数据页「下载并重建」同一路径：先放开库文件句柄，任务跑完自动重开并重跑查询。
+            if self.data.start_update(ui.ctx(), &self.db_path) {
+                self.apply_data_outcome(crate::data::DataOutcome {
+                    close_db: true,
+                    ..Default::default()
+                });
+            }
             self.tab = Tab::Data;
+            self.focus_data_section = true;
             self.focus_request = Some(self.focus_field(Tab::Data));
             self.data.refresh(&self.db_path);
         }
@@ -7410,11 +7421,15 @@ impl LltApp {
     fn settings_ui(&mut self, ui: &mut Ui) {
         let mut outcome = crate::data::DataOutcome::default();
         let wide = ui.available_width() >= theme::WIDE_MIN_WIDTH;
+        let focus_data = std::mem::take(&mut self.focus_data_section);
         if wide {
             let section_id = egui::Id::unique("settings_section");
             let mut section = ui
                 .data(|data| data.get_temp::<SettingsSection>(section_id))
                 .unwrap_or_default();
+            if focus_data {
+                section = SettingsSection::Data;
+            }
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(theme::SETTINGS_NAV_WIDTH);
@@ -7459,7 +7474,17 @@ impl LltApp {
                         if index > 0 {
                             settings_section_divider(ui);
                         }
-                        self.settings_section_ui(ui, section, &mut outcome, false);
+                        if focus_data && section == SettingsSection::Data {
+                            let rect = ui
+                                .scope(|ui| {
+                                    self.settings_section_ui(ui, section, &mut outcome, false)
+                                })
+                                .response
+                                .rect;
+                            ui.scroll_to_rect(rect, Some(Align::Min));
+                        } else {
+                            self.settings_section_ui(ui, section, &mut outcome, false);
+                        }
                     }
                 });
         }

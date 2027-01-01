@@ -170,7 +170,7 @@ AppExpand	展开	Expand	展開	触摸展开左栏
 AppExpandRailTip	展开左栏，显示查询控件	Expand the side panel to show search controls	左パネルを展開して検索欄を表示	触摸展开左栏悬停
 AppDataFound	发现新数据 {local} → {latest}	New data available: {local} → {latest}	新しいデータがあります：{local} → {latest}	数据更新提示
 AppIgnore	忽略	Ignore	無視	忽略更新 / 错误
-AppView	查看	View	表示	查看新数据
+AppUpdate	更新	Update	更新	从更新提示直接更新数据
 AppFold	折叠	Fold	折りたたむ	折叠左栏
 AppFoldRailTip	收起左栏，只留标签页入口	Hide the side panel, keeping only the tabs	左パネルを閉じてタブのみ表示	折叠左栏悬停
 AppHideRail	收起左栏	Hide side panel	左パネルを閉じる	收起左栏

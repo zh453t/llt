@@ -269,6 +269,17 @@ impl DataPage {
         self.start_check(ctx);
     }
 
+    /// 「发现新数据」提示条上的「更新」：直接开始下载重建，不必先跳数据页再点一次。
+    ///
+    /// 已有任务在跑时返回 `false` 不重复发起；返回 `true` 表示重建任务已起。
+    pub fn start_update(&mut self, ctx: &egui::Context, db_path: &Path) -> bool {
+        if self.busy() {
+            return false;
+        }
+        self.start_build(ctx, db_path, true, false);
+        self.task.is_some()
+    }
+
     /// 线上有没有比本地新的数据：`(本地版本, 线上版本)`。
     ///
     /// 比对口径就是 [`lltdata::RemoteVersion::data_is_newer_than`]（8 位版本号按数值比），
@@ -1261,6 +1272,27 @@ mod tests {
         // 本地更新（例如导入了备份）时不提示。
         page.remote = Some(Ok(remote(Some("20261113"))));
         assert_eq!(page.newer_data(), None);
+    }
+
+    /// 后台已有任务时不重复发起更新（横幅连点也只起一个重建任务）。
+    #[test]
+    fn start_update_is_ignored_while_busy() {
+        let mut page = DataPage::new(DataDirs::default(), None);
+        let (_tx, rx) = channel();
+        page.task = Some(Task {
+            kind: TaskKind::Check,
+            progress: Arc::new(TaskProgress::default()),
+            result: rx,
+        });
+        let ctx = egui::Context::default();
+        assert!(!page.start_update(&ctx, Path::new("db.sqlite")));
+        assert!(
+            matches!(
+                page.task.as_ref().map(|task| task.kind),
+                Some(TaskKind::Check)
+            ),
+            "已有任务不应被新的更新请求替换"
+        );
     }
 
     /// 没有库、没查过、查询失败、版本号对不上——都当作「没有更新」，不提示。
