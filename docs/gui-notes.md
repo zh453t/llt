@@ -72,8 +72,11 @@
   路线视图的标签列 + 排序 chips 才能保持一行。
 - **设置 / 数据页的长标签**：`setting_label_width` / `setting_meta_label_width` /
   `info_label_width` 的非中文值按 en / ja 最长标签取值；`percent_setting_row`、历史记录摘要
-  走 `setting_wrapped_row` 对齐折行，窄屏「配置文件」的路径放到标签行下面独占一行
-  （按钮在标签行右端），数据页 `info_row` 的标签格固定宽度、格内截断，值始终对齐。
+  走 `setting_wrapped_row` 对齐折行，长说明文字走 `setting_text_row`（单 `Label::wrap()`，
+  不塞进 `horizontal_wrapped`，否则折行后首行行距偏大）；窄屏「配置文件」的路径放到
+  标签行下面独占一行（按钮在标签行右端），数据页 `info_row` 的标签格固定宽度、格内截断，
+  值始终对齐。触摸下 `chip_padding` 的左右内边距收到 5 点，347 点窄屏上「排序 + 5 个
+  chip」才能保持一行。
 - 避免硬编码重复的样式参数。
 - 避免不必要的内存分配和数据复制。
 - 不在 UI 绘制过程中执行耗时数据库操作。

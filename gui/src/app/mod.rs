@@ -7588,11 +7588,14 @@ impl LltApp {
             }
         });
         ui.add_space(theme::GAP_XS);
-        setting_wrapped_row(ui, "", label_width, |ui| {
-            ui.label(
-                RichText::new(ui_text(TrKey::DataLanguageNote, loc))
-                    .size(theme::FONT_HINT)
-                    .weak(),
+        setting_text_row(ui, label_width, |ui| {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(ui_text(TrKey::DataLanguageNote, loc))
+                        .size(theme::FONT_HINT)
+                        .weak(),
+                )
+                .wrap(),
             );
         });
         ui.add_space(theme::GAP_XS);
@@ -7884,11 +7887,7 @@ impl LltApp {
     /// 整块少占两三行。
     fn config_about_ui(&mut self, ui: &mut Ui, wide: bool) {
         setting_heading(ui, ui_text(TrKey::SettingsAboutHeading, self.locale));
-        let backend = if self.platform.active_gpu.is_empty() {
-            ui_text(TrKey::AppUnknown, self.locale).to_owned()
-        } else {
-            self.platform.active_gpu.clone()
-        };
+        let backend = renderer_label(&self.platform.active_gpu, self.locale);
         let version = env!("CARGO_PKG_VERSION");
         let info_label_width = theme::setting_meta_label_width(self.locale);
         setting_info_row(
@@ -8886,6 +8885,31 @@ fn setting_wrapped_row(ui: &mut Ui, label: &str, label_width: f32, add: impl FnO
             ui.horizontal_wrapped(add);
         });
     });
+}
+
+/// 设置页「固定标签列 + 整段说明文字」行。
+///
+/// 说明文字是单个可换行的 `Label`；不能塞进 [`setting_wrapped_row`] 的
+/// `horizontal_wrapped`：那会把第一行按交互行高占位，折行后首行与后续行距不一致。
+fn setting_text_row(ui: &mut Ui, label_width: f32, add: impl FnOnce(&mut Ui)) {
+    ui.horizontal_top(|ui| {
+        setting_label_cell(ui, "", label_width);
+        let width = ui.available_width();
+        ui.allocate_ui_with_layout(egui::vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
+            ui.set_width(width);
+            add(ui);
+        });
+    });
+}
+
+/// 关于页「当前渲染」显示：启动时自动选后端的行为存为空串，按当前界面语言显示
+/// `Auto` / `自动` / `自動`；明确探测 / 指定了后端则直接显示名字。
+fn renderer_label(active_gpu: &str, locale: Locale) -> String {
+    if active_gpu.is_empty() {
+        ui_text(TrKey::Auto, locale).to_owned()
+    } else {
+        active_gpu.to_owned()
+    }
 }
 
 /// 设置页「标签 + 控件」一行里的标签格：固定宽度，右一列的控件才能对得齐。
@@ -10033,6 +10057,15 @@ mod tests {
             clear.max.x
         );
     }
+    /// 关于页的渲染后端：自动选择不固化中文，按界面语言显示；明确后端保持原名。
+    #[test]
+    fn renderer_auto_label_follows_interface_locale() {
+        assert_eq!(renderer_label("", Locale::ZhCn), "自动");
+        assert_eq!(renderer_label("", Locale::En), "Auto");
+        assert_eq!(renderer_label("", Locale::Ja), "自動");
+        assert_eq!(renderer_label("DX12", Locale::Ja), "DX12");
+    }
+
     /// 顶栏标题 + 数据版本放不下时整段省掉版本，不截成半截日期，也不压住右侧按钮。
     #[test]
     fn header_drops_version_when_it_does_not_fit() {

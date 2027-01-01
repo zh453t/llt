@@ -459,7 +459,9 @@ pub fn run_with(
     platform.active_gpu = if platform.gpu.allows_backend_choice() || explicit {
         backend_label(backends)
     } else {
-        llt_i18n::text(llt_i18n::Key::Auto, llt_i18n::Locale::ZhCn).to_owned()
+        // 空串表示「自动选择」：不把界面语言相关的中文标签固化进状态，
+        // 设置页显示时再按当前界面语言本地化。
+        String::new()
     };
     options.wgpu_options = wgpu_options(backends);
 

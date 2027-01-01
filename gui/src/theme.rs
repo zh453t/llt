@@ -187,10 +187,13 @@ pub fn turn_color(dark: bool) -> Color32 {
 }
 
 /// 筛选 chip 的内边距（左右, 上下）。
+///
+/// 触摸下高度仍是 30 点热区，左右收到 5 点：347 点窄屏上「排序 + 5 个 chip」
+/// （英文 / 日文带「票价 / 運賃」）才能保持一行，不再把最后一个 chip 挤到第二行。
 pub fn chip_padding() -> Vec2 {
     match pointer() {
         Pointer::Mouse => Vec2::new(7.0, 2.0),
-        Pointer::Touch => Vec2::new(8.0, 2.0),
+        Pointer::Touch => Vec2::new(5.0, 2.0),
     }
 }
 
