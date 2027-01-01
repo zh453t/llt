@@ -75,7 +75,7 @@ cargo test --workspace              # 默认用提交的 fixtures 迷你库，�
 Android 的 APK 单独构建（需要 `NDK`；`Gradle` 由仓库 `wrapper` 自带，见 [`docs/android.md`](docs/android.md)）：
 
 ```powershell
-pwsh -File android/build.ps1 -Release   # -> android/app/build/outputs/apk/release/app-release.apk
+pwsh -File android/build.ps1 -Release   # -> android/app/build/outputs/apk/release/app-arm64-v8a-release.apk（发布用）
 ```
 
 使用 Inno Setup 构建 Windows 安装包（需 7.2+，脚本位于 `scripts/installer/`）：

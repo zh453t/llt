@@ -6,7 +6,8 @@
     步骤：
       1. Rust cdylib：`cargo ndk` 交叉编译 `android/` 这个包，产物直接放进
          `app/src/main/jniLibs/<abi>/`；
-      2. Java + 打包：Gradle（AGP）编 `MainActivity` / `ImeBridge`、合并清单、打 APK；
+      2. Java + 打包：Gradle（AGP）编 `MainActivity` / `ImeBridge`、合并清单、按 ABI 拆分打 APK
+         （`app-arm64-v8a-<variant>.apk` 发布用、`app-x86_64-<variant>.apk` 仅模拟器测试）；
       3. release 包需要签名：没有证书就用 keytool 生成 `keystore/llt-release.jks`。
 
     APK **不内置数据库**：41 MB 的数据包不随包发，第一次启动在「数据」页下载或导入。
@@ -138,11 +139,20 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "gradle 失败（exit $LASTEXITCODE）" }
 
     $variant = if ($Release) { 'release' } else { 'debug' }
-    $apk = Join-Path $PSScriptRoot "app/build/outputs/apk/$variant/app-$variant.apk"
-    if (-not (Test-Path $apk)) { throw "没找到 $apk" }
-    $size = [math]::Round((Get-Item $apk).Length / 1MB, 1)
-    Write-Host "APK : $apk ($size MB)"
-    Write-Host "安装：adb install -r `"$apk`""
+    $apkBase = Join-Path $PSScriptRoot "app/build/outputs/apk/$variant"
+    $apkArm64 = Join-Path $apkBase "app-arm64-v8a-$variant.apk"
+    $apkX64 = Join-Path $apkBase "app-x86_64-$variant.apk"
+    if (-not (Test-Path $apkArm64)) { throw "没找到 arm64 APK：$apkArm64" }
+    $sizeArm64 = [math]::Round((Get-Item $apkArm64).Length / 1MB, 1)
+    Write-Host "APK (arm64-v8a 发布/真机): $apkArm64 ($sizeArm64 MB)"
+    if (Test-Path $apkX64) {
+        $sizeX64 = [math]::Round((Get-Item $apkX64).Length / 1MB, 1)
+        Write-Host "APK (x86_64 模拟器测试，不发布): $apkX64 ($sizeX64 MB)"
+    }
+    Write-Host "安装（真机/模拟器按架构选包）：adb install -r `"$apkArm64`""
+    if (Test-Path $apkX64) {
+        Write-Host "模拟器安装：adb install -r `"$apkX64`""
+    }
 } finally {
     Pop-Location
     # cargo 的进度条是用 256 色灰（SGR 38;5;8）画在同一个终端上的，退出时不保证复位；

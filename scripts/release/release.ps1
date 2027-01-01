@@ -9,7 +9,8 @@
                     versionCode 按日期递增，保证能覆盖安装；
       2. 构建       `cargo build --workspace --release` → `scripts/installer/build.ps1`
                     → `android/build.ps1 -Release`（-SkipAndroid 可跳过）；
-      3. 收集       两个产物复制到 out\release\：llt-gui-setup-x.y.z.exe、llt-gui-vx.y.z.apk，
+      3. 收集       两个产物复制到 out\release\：llt-gui-setup-x.y.z.exe、llt-gui-vx.y.z.apk
+                    （APK 只取 ABI 拆分后的 arm64-v8a 包），
                     并在缺省时按模板生成 out\release\release-notes-x.y.z.md；
       4. -Publish   `gh release create vx.y.z`，把 out\release\ 里的两个产物作为 Assets，
                     说明取自 release-notes-x.y.z.md。
@@ -204,10 +205,11 @@ if (-not $Publish -and -not $DryRun) {
     Write-Host ("  {0}  ({1:N1} MB)" -f (Split-Path -Leaf $setupExe), ((Get-Item $setupExe).Length / 1MB))
 
     if (-not $SkipAndroid) {
-        $builtApk = Join-Path $repoRoot 'android\app\build\outputs\apk\release\app-release.apk'
-        if (-not (Test-Path $builtApk)) { throw "找不到 APK：$builtApk（先跑一次构建）" }
+        # Android 按 ABI 拆分构建，但只发布 arm64-v8a 真机包；x86_64 仅留作本地模拟器测试。
+        $builtApk = Join-Path $repoRoot 'android\app\build\outputs\apk\release\app-arm64-v8a-release.apk'
+        if (-not (Test-Path $builtApk)) { throw "找不到 arm64 APK：$builtApk（先跑一次构建）" }
         Copy-Item -Force $builtApk $apkFile
-        Write-Host ("  {0}  ({1:N1} MB)" -f (Split-Path -Leaf $apkFile), ((Get-Item $apkFile).Length / 1MB))
+        Write-Host ("  {0}  ({1:N1} MB，arm64-v8a)" -f (Split-Path -Leaf $apkFile), ((Get-Item $apkFile).Length / 1MB))
     }
 }
 
@@ -223,7 +225,7 @@ if (-not (Test-Path $notesPath) -and -not $Publish) {
         "| ``llt-gui-setup-$Version.exe`` | Windows 10/11 x64 | 安装包，按用户安装到 ``%LOCALAPPDATA%\Programs\llt``，不需要管理员权限 |"
     )
     if (-not $SkipAndroid) {
-        $rows += "| ``llt-gui-v$Version.apk`` | Android 8.0+ | ``arm64-v8a``（真机）+ ``x86_64``（模拟器），已签名（CN=llt-gui） |"
+        $rows += "| ``llt-gui-v$Version.apk`` | Android 8.0+ arm64-v8a | 仅 ``arm64-v8a`` 真机包，已签名（CN=llt-gui） |"
     }
     $notes = @"
 **一句话说明这版做了什么。**

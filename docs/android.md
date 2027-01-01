@@ -259,8 +259,10 @@ android/
   `minSdk 26`、`compileSdk/targetSdk 36`、`hasCode=true`（因为有自己的 Java 类）。
   AGP 9.5 最高支持 API 37，36 在范围内；targetSdk ≥ 35 在 Android 15 起强制 edge-to-edge，
   36 起连 opt-out 都没了，正好与「自己问 WindowInsets」的做法一致。
-- 打包的两个 ABI：`arm64-v8a`（真机）+ `x86_64`（模拟器）。
-- `.so` 压缩进 APK：两个 ABI 加起来 30 MB，不压 APK 直接 29 MB；压完 13 MB。
+- **ABI 拆分**：`arm64-v8a`（真机/发布）与 `x86_64`（模拟器测试）分别生成
+  `app-arm64-v8a-<variant>.apk` / `app-x86_64-<variant>.apk`，每个包只带对应 ABI 的
+  `.so`；**发布只取 arm64 包**（当前约 8.7 MB），x86_64 包仅本地模拟器测试用（约 9.3 MB）。
+- `.so` 以 deflate 压缩进 APK（`jniLibs.useLegacyPackaging = true`），不压会再大十几 MB。
 - 开了 **Gradle 配置缓存**（`org.gradle.configuration-cache=true`）：实测参考
   `assembleRelease` 增量 1.84s → 1.45s（配置阶段 1.5s → 1.2s）。改 `build.gradle.kts`
   或 `gradle.properties` 后第一次会重建缓存（多几秒）；怀疑缓存有问题时用
@@ -342,7 +344,7 @@ pwsh -File android/stop-java.ps1     # 先 gradle --stop，失败再按路径结
 
 ```powershell
 pwsh -File android/build.ps1 -Release      # 开头会打印 SDK/NDK/JDK/Gradle 版本
-adb install -r android/app/build/outputs/apk/release/app-release.apk
+adb install -r android/app/build/outputs/apk/release/app-arm64-v8a-release.apk
 ```
 
 真机/模拟器上再点一遍「数据 → 检查更新」，能拿到线上版本就说明网络与清单都没问题。
@@ -356,12 +358,14 @@ adb install -r android/app/build/outputs/apk/release/app-release.apk
 ## 5 构建与安装
 
 ```powershell
-pwsh -File android/build.ps1 -Release    # cargo ndk → gradle assembleRelease
-adb install -r android/app/build/outputs/apk/release/app-release.apk
+pwsh -File android/build.ps1 -Release    # cargo ndk → gradle assembleRelease（按 ABI 拆包）
+adb install -r android/app/build/outputs/apk/release/app-arm64-v8a-release.apk
 adb logcat -s RustStdoutStderr           # Rust 侧日志（android-activity 重定向到 logcat）
 ```
 
-调试包（`-Debug`，默认）会带 `.debug` 后缀的包名，可以和发布包共存。
+调试包（`-Debug`，默认）会带 `.debug` 后缀的包名，可以和发布包共存；模拟器（x86_64）装
+`android/app/build/outputs/apk/debug/app-x86_64-debug.apk`（release 模拟器包为
+`app-x86_64-release.apk`，仅本地测试，不随 Release 发布）。
 
 模拟器：
 
@@ -590,5 +594,6 @@ adb shell screencap -p /sdcard/s.png   # 无窗口也能截屏
 8. **备份校验只到结构层**：查 `application_id`、结构版本、必需表；不做内容哈希。
 9. **下载失败只能整份重来**：没有断点续传；镜像只有明文 HTTP，被劫持/不可达时
    只能靠「导入备份」兜底。
-10. **没有应用图标**，也没有 32 位 ABI（`armeabi-v7a` / `x86`）。
+10. **没有应用图标**，也没有 32 位 ABI（`armeabi-v7a` / `x86`）；发布包只含 `arm64-v8a`，
+    `x86_64` 仅作本地模拟器测试包。
 11. **数据页的日志只有 3 行**：够看「下载 / 解包 / 解码 / 写入」，不做滚动日志。

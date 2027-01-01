@@ -46,7 +46,7 @@ pwsh -File scripts/release/release.ps1 -Version 0.3.0 -Publish
 
 ```
 out\release\llt-gui-setup-x.y.z.exe    # Inno Setup，按用户装到 %LOCALAPPDATA%\Programs\llt
-out\release\llt-gui-vx.y.z.apk             # arm64-v8a + x86_64，已签名，不带数据库
+out\release\llt-gui-vx.y.z.apk             # 仅 arm64-v8a（ABI 拆分后的真机包），已签名，不带数据库
 out\release\release-notes-x.y.z.md     # release body
 ```
 
@@ -77,4 +77,4 @@ out\release\release-notes-x.y.z.md     # release body
   `JAVA_HOME` / `LLT_GRADLE_JAVA_HOME` / `GRADLE_HOME`。只发桌面包时加 `-SkipAndroid`。
 - **tag 已经打过**：确认要覆盖就加 `-Force`（`gh release create` 会失败而不是覆盖，
   需要的话先 `gh release delete vx.y.z --cleanup-tag`）。
-- **产物体积异常**：安装包约 8 MB、APK 约 16 MB，差很多说明带上了数据库或漏了压缩配置。
+- **产物体积异常**：安装包约 7.6 MB、arm64 APK 约 8.7 MB，差很多说明带上了数据库、漏了压缩配置或误打了 x86_64/通用包。

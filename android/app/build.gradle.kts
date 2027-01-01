@@ -28,9 +28,16 @@ android {
         // 保证能覆盖安装（`INSTALL_FAILED_VERSION_DOWNGRADE` 的教训）。
         versionCode = 2026122901
         versionName = "0.5.1"
-        // 只打这两个 ABI：真机（arm64）与模拟器（x86_64）。
-        ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
+    }
+
+    // ABI 拆分：每个 APK 只带一个 ABI 的 .so，避免 x86_64 模拟器库把真机包撑大一倍。
+    // 两个 ABI 都产本地包（模拟器测试用 x86_64），发布只取 arm64-v8a。
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "x86_64")
+            isUniversalApk = false
         }
     }
 
@@ -65,8 +72,8 @@ android {
     }
 
     packaging {
-        // 压缩 .so：两个 ABI 的 .so 加起来 30 MB，不压的话 APK 直接 29 MB。
-        // 代价是安装时把它们解到 /data（多占一份空间），启动不用解压。
+        // 压缩 .so：两个 ABI 的 .so 加起来 30+ MB，拆分后每个包只带一个 ABI，再 deflate 压一半。
+        // 代价是安装时把它解到 /data（多占一份空间），启动不用解压。
         jniLibs.useLegacyPackaging = true
         // 工程没有 Kotlin 源码，不要带入 kotlin/*.kotlin_builtins 资源。
         resources {
