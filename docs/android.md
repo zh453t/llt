@@ -244,10 +244,10 @@ android/
   src/bars.rs           系统栏图标颜色（深/浅）的 JNI
   build.ps1             cargo ndk → gradle 一步到位（环境探测在 _env.ps1）
   _env.ps1              SDK / NDK / JDK / Gradle 从哪找（含来源回销）
-  build.gradle.kts      AGP 9.5.1 的 classpath 与仓库（国内镜像在前）
+  build.gradle.kts      AGP 9.5.3 的 classpath 与仓库（国内镜像在前）
   settings.gradle.kts   插件与依赖仓库，include(":app")
   gradle.properties     非 proxy / 内存 / 守护进程超时 / 配置缓存
-  gradlew、gradlew.bat、gradle/wrapper/   Gradle 9.9.3（分发包走腾讯镜像）
+  gradlew、gradlew.bat、gradle/wrapper/   Gradle 9.9.4（分发包走腾讯镜像）
   stop-java.ps1         结束占着 jbr 的 java.exe（升 Studio 前用）
   app/build.gradle.kts  ABI、minSdk、ndkVersion、签名、打包
   app/src/main/AndroidManifest.xml
@@ -285,7 +285,7 @@ ABI、签名都是标准配置，`ImeBridge` 也省掉了
 | Android SDK | 推荐装到惯例位置 `%LOCALAPPDATA%\Android\Sdk`（需要 platform 36、build-tools 36.0.0、platform-tools） |
 | Android NDK | 版本写在 `android/app/build.gradle.kts` 的 `ndkVersion`（当前 `27.3.13750724` = r27d） |
 | JDK | 17+；推荐直接用 Android Studio 自带的 `jbr`（与 Studio 同步升级，Gradle 9.9 支持 17–27） |
-| Gradle | **仓库自带 wrapper**（`android/gradlew.bat`，9.9.3，分发包走腾讯镜像）；AGP 9.5.1 要求 Gradle ≥ 9.6.0 |
+| Gradle | **仓库自带 wrapper**（`android/gradlew.bat`，9.9.4，分发包走腾讯镜像）；AGP 9.5.3 要求 Gradle ≥ 9.6.0 |
 | cargo-ndk | `cargo install cargo-ndk` |
 | 模拟器镜像 | `system-images;android-33;default;x86_64` |
 
@@ -318,7 +318,7 @@ cargo install cargo-ndk
 ### 工具链会被 Android Studio 更新改掉
 
 Studio 更新会替换自带的 `jbr`（JDK）、并可能顺带更新 SDK 组件。夹在仓库里的版本是
-**一处一个**：AGP `9.5.1`（`android/build.gradle.kts`）、Gradle `9.9.3`
+**一处一个**：AGP `9.5.3`（`android/build.gradle.kts`）、Gradle `9.9.4`
 （`android/gradle/wrapper/gradle-wrapper.properties`）、`compileSdk/targetSdk 36` 与
 `ndkVersion`（`android/app/build.gradle.kts`）。
 
