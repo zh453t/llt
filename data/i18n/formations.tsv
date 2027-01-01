@@ -35,7 +35,7 @@ ref	en	ja
 25G,双管供风，AC380V，集便	25G · dual-pipe air supply · AC380V · vacuum toilet	25G・二重管給気・AC380V・真空式トイレ
 25G,双管供风，DC600V,集便	25G · dual-pipe air supply · DC600V · vacuum toilet	25G・二重管給気・DC600V・真空式トイレ
 25G,双管供风，DC600V,集便,梅河口调向	25G · dual-pipe air supply · DC600V · vacuum toilet · reversal at Meihekou	25G・二重管給気・DC600V・真空式トイレ・梅河口で方向転換
-25G,双管供风，DC600V,集便，7511/2/3/4中卫调向	25G · dual-pipe air supply · DC600V · vacuum toilet · reversal at Zhongwei (7511/2/3/4)	25G・二重管給気・DC600V・真空式トイレ・中衛で方向転換（7511/2/3/4）
+25G,双管供风，DC600V,集便，7511/2/3/4中卫调向	25G · dual-pipe air supply · DC600V · vacuum toilet · reversal at Zhongwei (train 7511/2/3/4)	25G・二重管給気・DC600V・真空式トイレ・中衛で方向転換（7511/2/3/4）
 25G,双管供风，DC600V，集便,达州调向	25G · dual-pipe air supply · DC600V · vacuum toilet · reversal at Dazhou	25G・二重管給気・DC600V・真空式トイレ・達州で方向転換
 25G,直供600V，双管集便	25G · direct supply 600V · dual-pipe vacuum toilet	25G・直流供給600V・二重管真空式トイレ
 25G型,AC380V,单风管,集宁南调向	25G · AC380V · single air pipe · reversal at Jining South	25G型・AC380V・単一給気管・集寧南で方向転換
@@ -96,7 +96,7 @@ ref	en	ja
 25G型,DC600V,双管供风，集便，西安,安康调向	25G · DC600V · dual-pipe air supply · vacuum toilet · reversal at Xi'an / Ankang	25G型・DC600V・二重管給気・真空式トイレ・西安・安康で方向転換
 25G型,DC600V,双管供风，集便，集宁南调向	25G · DC600V · dual-pipe air supply · vacuum toilet · reversal at Jining South	25G型・DC600V・二重管給気・真空式トイレ・集寧南で方向転換
 25G型,DC600V,集便	25G · DC600V · vacuum toilet	25G型・DC600V・真空式トイレ
-25G型,DC600V,集便,K1302/3齐齐哈尔调向	25G · DC600V · vacuum toilet · reversal at Qiqihar (K1302/3)	25G型・DC600V・真空式トイレ・チチハルで方向転換（K1302/3）
+25G型,DC600V,集便,K1302/3齐齐哈尔调向	25G · DC600V · vacuum toilet · reversal at Qiqihar (train K1302/3)	25G型・DC600V・真空式トイレ・チチハルで方向転換（K1302/3）
 25G型,DC600V,集便,中卫调向。	25G · DC600V · vacuum toilet · reversal at Zhongwei	25G型・DC600V・真空式トイレ・中衛で方向転換
 25G型,DC600V,集便,信阳,襄阳调向	25G · DC600V · vacuum toilet · reversal at Xinyang / Xiangyang	25G型・DC600V・真空式トイレ・信陽・襄陽で方向転換
 25G型,DC600V,集便,南阳调向	25G · DC600V · vacuum toilet · reversal at Nanyang	25G型・DC600V・真空式トイレ・南陽で方向転換
@@ -113,7 +113,7 @@ ref	en	ja
 25G型,DC600V,集便,襄阳,郑州调向	25G · DC600V · vacuum toilet · reversal at Xiangyang / Zhengzhou	25G型・DC600V・真空式トイレ・襄陽・鄭州で方向転換
 25G型,DC600V,集便,襄阳调向	25G · DC600V · vacuum toilet · reversal at Xiangyang	25G型・DC600V・真空式トイレ・襄陽で方向転換
 25G型,DC600V,集便,西安调向	25G · DC600V · vacuum toilet · reversal at Xi'an	25G型・DC600V・真空式トイレ・西安で方向転換
-25G型,DC600V,集便。V6735/6/7/8兖州调向	25G · DC600V · vacuum toilet · reversal at Yanzhou (V6735/6/7/8)	25G型・DC600V・真空式トイレ・兗州で方向転換（V6735/6/7/8）
+25G型,DC600V,集便。V6735/6/7/8兖州调向	25G · DC600V · vacuum toilet · reversal at Yanzhou (train V6735/6/7/8)	25G型・DC600V・真空式トイレ・兗州で方向転換（V6735/6/7/8）
 25G型,DC600V,集便，双管供风	25G · DC600V · vacuum toilet · dual-pipe air supply	25G型・DC600V・真空式トイレ・二重管給気
 25G型,DC600V,集便，双风管	25G · DC600V · vacuum toilet · dual air pipe	25G型・DC600V・真空式トイレ・二重給気管
 25G型,DC600V,集便，双风管,北京调向	25G · DC600V · vacuum toilet · dual air pipe · reversal at Beijing	25G型・DC600V・真空式トイレ・二重給気管・北京で方向転換
@@ -130,8 +130,8 @@ ref	en	ja
 25G型,双管供风,AC380V,集便,吐鲁番北调向	25G · dual-pipe air supply · AC380V · vacuum toilet · reversal at Turpan North	25G型・二重管給気・AC380V・真空式トイレ・トルファン北で方向転換
 25G型,双管供风,AC380V,集便,商丘调向。	25G · dual-pipe air supply · AC380V · vacuum toilet · reversal at Shangqiu	25G型・二重管給気・AC380V・真空式トイレ・商丘で方向転換
 25G型,双管供风,AC380V,集便,大河沿调向	25G · dual-pipe air supply · AC380V · vacuum toilet · reversal at Daheyan	25G型・二重管給気・AC380V・真空式トイレ・大河沿で方向転換
-25G型,双管供风,AC380V,集便,好客山东·齐鲁1号文物研学列车,V206/7 V208/5次聊城调向	25G · dual-pipe air supply · AC380V · vacuum toilet · Hospitable Shandong · Qilu No. 1 cultural heritage study train · V206/7 · reversal at Liaocheng (V208/5次)	25G型・二重管給気・AC380V・真空式トイレ・好客山東・斉魯1号文化財学習列車・V206/7・聊城で方向転換（V208/5次）
-25G型,双管供风,AC380V,集便,好客山东·齐鲁1号旅游列车,Y738/5郯城调向	25G · dual-pipe air supply · AC380V · vacuum toilet · Hospitable Shandong · Qilu No. 1 tourist train · reversal at Tancheng (Y738/5)	25G型・二重管給気・AC380V・真空式トイレ・好客山東・斉魯1号観光列車・郯城で方向転換（Y738/5）
+25G型,双管供风,AC380V,集便,好客山东·齐鲁1号文物研学列车,V206/7 V208/5次聊城调向	25G · dual-pipe air supply · AC380V · vacuum toilet · Hospitable Shandong · Qilu No. 1 cultural heritage study train · V206/7 · reversal at Liaocheng (train V208/5)	25G型・二重管給気・AC380V・真空式トイレ・好客山東・斉魯1号文化財学習列車・V206/7・聊城で方向転換（V208/5次）
+25G型,双管供风,AC380V,集便,好客山东·齐鲁1号旅游列车,Y738/5郯城调向	25G · dual-pipe air supply · AC380V · vacuum toilet · Hospitable Shandong · Qilu No. 1 tourist train · reversal at Tancheng (train Y738/5)	25G型・二重管給気・AC380V・真空式トイレ・好客山東・斉魯1号観光列車・郯城で方向転換（Y738/5）
 25G型,双管供风,AC380V,集便,株洲,南京调向。	25G · dual-pipe air supply · AC380V · vacuum toilet · reversal at Zhuzhou / Nanjing	25G型・二重管給気・AC380V・真空式トイレ・株洲・南京で方向転換
 25G型,双管供风,AC380V,集便,玉林调向。	25G · dual-pipe air supply · AC380V · vacuum toilet · reversal at Yulin	25G型・二重管給気・AC380V・真空式トイレ・玉林で方向転換
 25G型,双管供风,AC380V,集便,经阿拉山口出入境	25G · dual-pipe air supply · AC380V · vacuum toilet · enters/exits via Alashankou	25G型・二重管給気・AC380V・真空式トイレ・アラ山口経由で出入国
@@ -160,7 +160,7 @@ ref	en	ja
 25G型,双管供风,集便,DC600V,德州调向	25G · dual-pipe air supply · vacuum toilet · DC600V · reversal at Dezhou	25G型・二重管給気・真空式トイレ・DC600V・徳州で方向転換
 25G型,双管供风,集便,哈尔滨东调向	25G · dual-pipe air supply · vacuum toilet · reversal at Harbin East	25G型・二重管給気・真空式トイレ・ハルビン東で方向転換
 25G型,双管供风,集便，四平调向	25G · dual-pipe air supply · vacuum toilet · reversal at Siping	25G型・二重管給気・真空式トイレ・四平で方向転換
-25G型,双管供风，AC380V,集便，V4671/2酒泉调向	25G · dual-pipe air supply · AC380V · vacuum toilet · reversal at Jiuquan (V4671/2)	25G型・二重管給気・AC380V・真空式トイレ・酒泉で方向転換（V4671/2）
+25G型,双管供风，AC380V,集便，V4671/2酒泉调向	25G · dual-pipe air supply · AC380V · vacuum toilet · reversal at Jiuquan (train V4671/2)	25G型・二重管給気・AC380V・真空式トイレ・酒泉で方向転換（V4671/2）
 25G型,双管供风，AC380V,集便，哈尔滨东调向	25G · dual-pipe air supply · AC380V · vacuum toilet · reversal at Harbin East	25G型・二重管給気・AC380V・真空式トイレ・ハルビン東で方向転換
 25G型,双管供风，DC600V,集便	25G · dual-pipe air supply · DC600V · vacuum toilet	25G型・二重管給気・DC600V・真空式トイレ
 25G型,双管供风，DC600V,集便，郑州、齐齐哈尔调向	25G · dual-pipe air supply · DC600V · vacuum toilet · reversal at Zhengzhou / Qiqihar	25G型・二重管給気・DC600V・真空式トイレ・鄭州・チチハルで方向転換
@@ -188,7 +188,7 @@ ref	en	ja
 25G型DC600V,集便，双风管,齐齐哈尔,集宁南调向	25G · DC600V · vacuum toilet · dual air pipe · reversal at Qiqihar / Jining South	25G型・DC600V・真空式トイレ・二重給気管・チチハル・集寧南で方向転換
 25G型DC600V单双供风、集便	25G · DC600V · single/dual-pipe air supply · vacuum toilet	25G型・DC600V・単/二重管給気・真空式トイレ
 25G型DC600V，双管供风，空调集便	25G · DC600V · dual-pipe air supply · air conditioning · vacuum toilet	25G型・DC600V・二重管給気・冷房・真空式トイレ
-25G型DC600V，双管供风，集便，V1045/6/7/8阜阳调向	25G · DC600V · dual-pipe air supply · vacuum toilet · reversal at Fuyang (V1045/6/7/8)	25G型・DC600V・二重管給気・真空式トイレ・阜陽で方向転換（V1045/6/7/8）
+25G型DC600V，双管供风，集便，V1045/6/7/8阜阳调向	25G · DC600V · dual-pipe air supply · vacuum toilet · reversal at Fuyang (train V1045/6/7/8)	25G型・DC600V・二重管給気・真空式トイレ・阜陽で方向転換（V1045/6/7/8）
 25G型DC600V，集便	25G · DC600V · vacuum toilet	25G型・DC600V・真空式トイレ
 25G型DC600V，集便.衢州调向	25G · DC600V · vacuum toilet · reversal at Quzhou	25G型・DC600V・真空式トイレ・衢州で方向転換
 25G型DC600V，集便，双管供风	25G · DC600V · vacuum toilet · dual-pipe air supply	25G型・DC600V・真空式トイレ・二重管給気
@@ -246,7 +246,7 @@ ref	en	ja
 25K,双管供风，AC380V，集便，北京丰台调向,	25K · dual-pipe air supply · AC380V · vacuum toilet · reversal at Beijing Fengtai	25K・二重管給気・AC380V・真空式トイレ・北京豊台で方向転換
 25K,双管供风，AC380V，集便，株洲调向	25K · dual-pipe air supply · AC380V · vacuum toilet · reversal at Zhuzhou	25K・二重管給気・AC380V・真空式トイレ・株洲で方向転換
 25K型,AC380V,双管供风,集便	25K · AC380V · dual-pipe air supply · vacuum toilet	25K型・AC380V・二重管給気・真空式トイレ
-25K型,AC380V,双管供风,集便,K395/6次新乡调向	25K · AC380V · dual-pipe air supply · vacuum toilet · reversal at Xinxiang (K395/6次)	25K型・AC380V・二重管給気・真空式トイレ・新郷で方向転換（K395/6次）
+25K型,AC380V,双管供风,集便,K395/6次新乡调向	25K · AC380V · dual-pipe air supply · vacuum toilet · reversal at Xinxiang (train K395/6)	25K型・AC380V・二重管給気・真空式トイレ・新郷で方向転換（K395/6次）
 25K型,AC380V,双管供风,集便,南京调向	25K · AC380V · dual-pipe air supply · vacuum toilet · reversal at Nanjing	25K型・AC380V・二重管給気・真空式トイレ・南京で方向転換
 25K型,AC380V,双管供风,集便,株洲调向	25K · AC380V · dual-pipe air supply · vacuum toilet · reversal at Zhuzhou	25K型・AC380V・二重管給気・真空式トイレ・株洲で方向転換
 25K型,AC380V,集便	25K · AC380V · vacuum toilet	25K型・AC380V・真空式トイレ
@@ -288,8 +288,8 @@ ref	en	ja
 25T型,DC600V,双管供风,集便。	25T · DC600V · dual-pipe air supply · vacuum toilet	25T型・DC600V・二重管給気・真空式トイレ
 25T型,DC600V,双管供风，集便	25T · DC600V · dual-pipe air supply · vacuum toilet	25T型・DC600V・二重管給気・真空式トイレ
 25T型,DC600V,集便	25T · DC600V · vacuum toilet	25T型・DC600V・真空式トイレ
-25T型,DC600V,集便,Z298/5/6/7长沙调向	25T · DC600V · vacuum toilet · reversal at Changsha (Z298/5/6/7)	25T型・DC600V・真空式トイレ・長沙で方向転換（Z298/5/6/7）
-25T型,DC600V,集便,Z298/5/6/7长沙调向，Z55/8/6/7广州白云调向	25T · DC600V · vacuum toilet · reversal at Changsha (Z298/5/6/7) · reversal at Guangzhou Baiyun (Z55/8/6/7)	25T型・DC600V・真空式トイレ・長沙で方向転換（Z298/5/6/7）・広州白雲で方向転換（Z55/8/6/7）
+25T型,DC600V,集便,Z298/5/6/7长沙调向	25T · DC600V · vacuum toilet · reversal at Changsha (train Z298/5/6/7)	25T型・DC600V・真空式トイレ・長沙で方向転換（Z298/5/6/7）
+25T型,DC600V,集便,Z298/5/6/7长沙调向，Z55/8/6/7广州白云调向	25T · DC600V · vacuum toilet · reversal at Changsha (train Z298/5/6/7) · reversal at Guangzhou Baiyun (train Z55/8/6/7)	25T型・DC600V・真空式トイレ・長沙で方向転換（Z298/5/6/7）・広州白雲で方向転換（Z55/8/6/7）
 25T型,DC600V,集便,徐州调向	25T · DC600V · vacuum toilet · reversal at Xuzhou	25T型・DC600V・真空式トイレ・徐州で方向転換
 25T型,DC600V，双管供风，空调集便	25T · DC600V · dual-pipe air supply · air conditioning · vacuum toilet	25T型・DC600V・二重管給気・冷房・真空式トイレ
 25T型,DC600V，双管供风，集便	25T · DC600V · dual-pipe air supply · vacuum toilet	25T型・DC600V・二重管給気・真空式トイレ
@@ -347,7 +347,7 @@ CR300AF型重联	CR300AF (coupled)	CR300AF型・重連
 CR300BF,池州调向	CR300BF · reversal at Chizhou	CR300BF・池州で方向転換
 CR300BF型重联	CR300BF (coupled)	CR300BF型・重連
 CR400AF,曲阜东调向	CR400AF · reversal at Qufu East	CR400AF・曲阜東で方向転換
-CR400AF-A,G233/2次长沙南调向	CR400AF-A · reversal at Changsha South (G233/2次)	CR400AF-A・長沙南で方向転換（G233/2次）
+CR400AF-A,G233/2次长沙南调向	CR400AF-A · reversal at Changsha South (train G233/2)	CR400AF-A・長沙南で方向転換（G233/2次）
 CR400AF-A,铜仁南调向	CR400AF-A · reversal at Tongren South	CR400AF-A・銅仁南で方向転換
 CR400AF-AE,南昌东调向	CR400AF-AE · reversal at Nanchang East	CR400AF-AE・南昌東で方向転換
 CR400AF-G型重联	CR400AF-G (coupled)	CR400AF-G型・重連
@@ -392,8 +392,8 @@ CRH380A,张家界西,重庆东调向	CRH380A · reversal at Zhangjiajie West / C
 CRH380A,盘州调向	CRH380A · reversal at Panzhou	CRH380A・盤州で方向転換
 CRH380A,邵阳调向	CRH380A · reversal at Shaoyang	CRH380A・邵陽で方向転換
 CRH380A型重联	CRH380A (coupled)	CRH380A型・重連
-CRH380B,T3311次曲阜东调向	CRH380B · reversal at Qufu East (T3311次)	CRH380B・曲阜東で方向転換（T3311次）
-CRH380B,T7956/7次郑州东调向	CRH380B · reversal at Zhengzhou East (T7956/7次)	CRH380B・鄭州東で方向転換（T7956/7次）
+CRH380B,T3311次曲阜东调向	CRH380B · reversal at Qufu East (train T3311)	CRH380B・曲阜東で方向転換（T3311次）
+CRH380B,T7956/7次郑州东调向	CRH380B · reversal at Zhengzhou East (train T7956/7)	CRH380B・鄭州東で方向転換（T7956/7次）
 CRH380B,曲阜东调向	CRH380B · reversal at Qufu East	CRH380B・曲阜東で方向転換
 CRH380BG型重联	CRH380BG (coupled)	CRH380BG型・重連
 CRH380BL,,日照调向	CRH380BL · reversal at Rizhao	CRH380BL・日照で方向転換

@@ -47,12 +47,12 @@ LibSeatRw	软卧	Soft sleeper	軟臥	席别全称
 LibSeatGr	高级软卧	Deluxe soft sleeper	高級軟臥	席别全称
 LibSeatZy	一等座	First-class seat	一等座	席别全称
 LibSeatZe	二等座	Second-class seat	二等座	席别全称
-LibSeatTz	特等座	Premier seat	特等座	席别全称
-LibSeatGg	优选一等座	Preferred first-class seat	優選一等座	席别全称
-LibSeatYb	优一等	Premium first-class	優一等	席别全称
-LibSeatSwz	商务座	Business class	商務座	席别全称
-LibSeatSrrb	动卧	Sleeper EMU	動臥	席别全称
-LibSeatWz	无座	Standing	立席	席别全称
+LibSeatTz	特等座	VIP seat	特等座	席别全称
+LibSeatGg	优选一等座	Premium first-class seat	優選一等座	席别全称
+LibSeatYb	优一等	Premium first-class seat	優一等	席别全称
+LibSeatSwz	商务座	Business-class seat	商務座	席别全称
+LibSeatSrrb	动卧	EMU sleeper	動臥	席别全称
+LibSeatWz	无座	Standing ticket	立席	席别全称
 LibSeatShortYz	硬座	Hard seat	硬座	余票摘要短名
 LibSeatShortRz	软座	Soft seat	軟座	余票摘要短名
 LibSeatShortYw	硬卧	Hard sleeper	硬臥	余票摘要短名
@@ -60,21 +60,21 @@ LibSeatShortRw	软卧	Soft sleeper	軟臥	余票摘要短名
 LibSeatShortGr	高软	Deluxe sleeper	高級軟臥	余票摘要短名
 LibSeatShortZy	一等	First class	一等	余票摘要短名
 LibSeatShortZe	二等	Second class	二等	余票摘要短名
-LibSeatShortTz	特等	Premier	特等	余票摘要短名
-LibSeatShortGg	优一	Preferred	優一	余票摘要短名
-LibSeatShortYb	优一	Preferred	優一	余票摘要短名
+LibSeatShortTz	特等	VIP	特等	余票摘要短名
+LibSeatShortGg	优一	Premium	優一	余票摘要短名
+LibSeatShortYb	优一	Premium	優一	余票摘要短名
 LibSeatShortSwz	商务	Business	商務	余票摘要短名
 LibSeatShortSrrb	动卧	Sleeper	動臥	余票摘要短名
 LibSeatShortWz	无座	Standing	立席	余票摘要短名
 LibTicketBookable	预订	Bookable	予約可	12306 购票按钮
 LibTicketPaused	暂停发售	Sales paused	発売停止	12306 购票按钮
-LibTicketStopped	列车停运	Service cancelled	運休	12306 购票按钮
+LibTicketStopped	列车停运	Train cancelled	運休	12306 购票按钮
 LibTicketUnavailable	当前不可购票	Unavailable	購入不可	12306 购票按钮
 LibAvailabilityAvailable	有	Available	空席あり	余票原文
 LibAvailabilitySoldOut	无	Sold out	満席	余票原文
 LibAvailabilityUnknown	不明	Unknown	不明	余票原文
 LibStatusRunning	列车正常开行。	Train is running as scheduled.	列車は通常どおり運転しています。	12306 列车状态
-LibStatusNotRunning	列车运输组织调整，本日不开行。	Service cancelled today due to operational adjustments.	輸送調整のため本日は運転しません。	12306 列车状态
+LibStatusNotRunning	列车运输组织调整，本日不开行。	Train does not run today due to operational adjustments.	輸送調整のため本日は運転しません。	12306 列车状态
 LibStatusNotFound	未查到该车次。	Train not found.	該当列車が見つかりません。	12306 列车状态
 LibErrorConfig	在线查询配置错误：{message}	Online query configuration error: {message}	オンライン照会の設定エラー：{message}	在线错误前缀
 LibErrorHttp	在线查询网络错误：{message}	Online query network error: {message}	オンライン照会の通信エラー：{message}	在线错误前缀
@@ -305,7 +305,7 @@ DetailDurationSpanDays	{duration} ({days}天)	{duration} ({days}d)	{duration}（
 DetailDurationLabel	用时	Duration	所要時間	详情标签
 DetailDurationTip	首站发车到末站到达，括号内为跨天天数	From first-station departure to last-station arrival; parentheses show days spanned	始発駅の発車から終着駅の到着まで。括弧内はまたぐ日数です	用时悬停
 DetailDutyLabel	交路	Duty	運用	详情标签
-DetailFormationLabel	车型	Train type	車両形式	详情标签
+DetailFormationLabel	车型	Rolling stock	車両形式	详情标签
 DetailOperatorLabel	担当	Operator	担当	详情标签
 DetailDiningLabel	餐车	Dining car	食堂車	详情标签
 DetailDateOutsideRange	查询日期不在上述区间内，显示的是全部区间	Queried date is outside the listed range; showing all ranges	照会日は上記の期間外のため、全期間を表示しています	交路/餐车区间外提示
@@ -369,7 +369,7 @@ FareCodeTipOnline	在线补录：本地库没有这趟车，点行看 12306 时�
 FareTicketAvailableShort	有	Available	あり	余票短文案
 FareTicketSoldOutShort	无	Sold out	なし	余票短文案
 FareNoAvailTip	12306 没有返回这趟车的余票	12306 did not return availability for this train	12306 がこの列車の空席情報を返しませんでした	余票列悬停
-FareCancelled	列车停运	Service cancelled	運休	余票列悬停
+FareCancelled	列车停运	Train cancelled	運休	余票列悬停
 FareUnavailable	当前不可购票	Unavailable	購入不可	余票列悬停
 FareOnlineAvailTip	12306 余票	12306 availability	12306 空席	余票列悬停
 FareStaleTicketTip	{time} 查询的旧价：盘上缓存不含余票，正在刷新	Stale price from {time}: cached data has no availability; refreshing	{time} に照会した旧運賃：キャッシュに空席情報がなく、更新中	旧缓存余票悬停
@@ -377,7 +377,7 @@ FareOnlineOffTip	打开「在线查询」后显示 12306 实时余票	Turn on On
 FareSeatTip	{seat}：{ticket}	{seat}: {ticket}	{seat}：{ticket}	余票格悬停
 FareTicketPriceSuffix	（￥{price}）	(¥{price})	（￥{price}）	余票格悬停
 StopsSwitchedTrainTip	从本站起车次改为 {train}	Train number changes to {train} from this station	当駅から列車番号が {train} に変わります	停站标记悬停
-StopsTurnBadge	调向	Reverses	進行方向変更	停站标记
+StopsTurnBadge	调向	Reversal	進行方向変更	停站标记
 StopsTurnTip	列车在本站调向（换向运行）	Train reverses direction at this station	列車は当駅で進行方向を変えます	停站标记悬停
 StopsStationTipFirst	{station} · 停留 {minutes} 分	{station} · {minutes} min stop	{station} · 停車 {minutes} 分	站名悬停首行
 StopsStationTipSecond	点击查看该站的时刻表	Click to view this station's timetable	クリックしてこの駅の時刻表を表示	站名悬停次行
@@ -385,21 +385,21 @@ StopsDayN	第 {day} 天	Day {day}	{day} 日目	停站天数
 StopsDwellMinutes	{minutes} 分	{minutes} min	{minutes} 分	停留时长
 ViaHeaderStation	站点	Station	駅	经由表表头
 ViaHeaderLine	线路	Line	路線	经由表表头
-ViaHeaderKm	里程	Mileage	営業キロ	经由表表头
+ViaHeaderKm	里程	Distance	営業キロ	经由表表头
 ViaStopHere	本站停靠	Stops here	当駅に停車	经由站名悬停
 ViaPassThrough	通过（不停站）	Passes through (no stop)	通過（停車せず）	经由站名悬停
-ViaNonPassengerTip	非办客站点（线路所 / 信号所 / 未收录等）	Non-passenger point (junction, signal box, unlisted, etc.)	旅客扱いなしの地点（分岐点・信号所・未収録など）	经由站名悬停
+ViaNonPassengerTip	非办客站点（线路所 / 信号所 / 未收录等）	Non-passenger point (block post, signal box, unlisted, etc.)	旅客扱いなしの地点（分岐点・信号所・未収録など）	经由站名悬停
 ViaNewLineTip	由此进入 {lines}	Continues onto {lines} from here	ここから {lines} に入ります	换线悬停
 ViaLegendStop	停站	Stops	停車	经由图例
 ViaLegendStopTip	车次在该站办理客运，站名用蓝色	The train stops for passengers here; shown in blue	この駅で旅客を扱います。駅名は青色で表示	经由图例悬停
 ViaLegendChange	换线	Line change	路線変更	经由图例
 ViaLegendChangeTip	由此进入另一条线路，线路名用橙色	Continues onto another line from here; shown in orange	ここから別の路線に入ります。路線名は橙色で表示	经由图例悬停
 ViaLegendNonPassenger	非办客	Non-passenger	旅客扱いなし	经由图例
-ViaLegendNonPassengerTip	不办理客运的站点：线路所、信号所、未收录的货运站等，可被「只看车站」隐藏	Points not serving passengers (junctions, signal boxes, unlisted freight stations, etc.); hide with Stations only	旅客扱いをしない地点（分岐点・信号所・未収録の貨物駅など）。「駅のみ表示」で非表示にできます	经由图例悬停
+ViaLegendNonPassengerTip	不办理客运的站点：线路所、信号所、未收录的货运站等，可被「只看车站」隐藏	Points not serving passengers (block posts, signal boxes, unlisted freight stations, etc.); hide with Stations only	旅客扱いをしない地点（分岐点・信号所・未収録の貨物駅など）。「駅のみ表示」で非表示にできます	经由图例悬停
 ViaBack	返回	Back	戻る	经由页按钮
 ViaClose	关闭	Close	閉じる	经由页按钮
 ViaTitle	经由	Via	経由	经由页标题
-ViaEntrySummary	{count} 途经点 · {total} km	{count} points · {total} km	{count} 経由点 · {total} km	经由入口摘要
+ViaEntrySummary	{count} 途经点 · {total} km	{count} waypoints · {total} km	{count} 経由点 · {total} km	经由入口摘要
 ViaView	查看	View	表示	经由入口提示
 ViaOpenPage	打开经由页	Open the via page	経由ページを開く	经由入口悬停
 ViaStationsOnly	只看车站	Stations only	駅のみ表示	经由页勾选

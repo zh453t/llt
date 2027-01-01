@@ -1,10 +1,10 @@
 ref	en	ja	aliases	source
 七滦线	Qidaoqiao–Luanxian Line	七灤線		rule
 万凉线	Wanzhou–Liangwu Line	万涼線		rule
-三万线	Sanjiang Line	三万線		rule
+三万线	Sanjiang–Wansheng Line	三万線		rule
 三眼桥联络	Sanyanqiao Connecting Line	三眼橋連絡線		rule
 上海南线	Shanghai South–Chunshen Line	上海南線		rule
-上海南联络	Shanghai South–Shenzhuang Connecting Line	上海南連絡線		rule
+上海南联络	Shanghai South–Xinzhuang Connecting Line	上海南連絡線		rule
 上牛联络线	Shangguoguan Block Post–Niuwangbei Block Post Connecting Line	上牛連絡線		rule
 上铅线	Shangrao–Yanshan West Line	上鉛線		rule
 下隔线	Xiaxindian–Gepu Line	下隔線		rule
@@ -37,7 +37,7 @@ ref	en	ja	aliases	source
 京原线	Beijing–Yuanping Railway	京原線		rule
 京哈京沈段	Beijing Chaoyang–Shenyang Section	京哈京瀋区間		manual
 京哈沈哈段	Shenyang North–Harbin Section	京哈瀋哈区間		manual
-京哈线	Beijing–Harbin Line	京哈線	jinghaxian	manual
+京哈线	Beijing–Harbin Railway	京哈線	jinghaxian	manual
 京哈联络线	Qiandingxiangxi Block Post–Houdingxiangdong Block Post Connecting Line	京哈連絡線		rule
 京唐城际线	Beijing–Tangshan Intercity Railway	京唐都市間鉄道		manual
 京广线	Beijing–Guangzhou Railway	京広線		rule
@@ -52,12 +52,12 @@ ref	en	ja	aliases	source
 京津城际线	Beijing–Tianjin Intercity Railway	京津都市間鉄道		manual
 京津联络线	Tianjin West Connecting Line	京津連絡線		rule
 京济联络线	Jinan West–Jinan Connecting Line	京済連絡線		rule
-京港合安段	Beijing–Hong Kong (Hefei–Anqing Section)	京港合安区間		rule
-京港商合段	Beijing–Hong Kong (Shangqiu–Hefei Section)	京港商合区間		rule
-京港安九段	Beijing–Hong Kong (Anqing–Jiujiang Section)	京港安九区間		rule
-京港昌赣段	Beijing–Hong Kong (Nanchang–Ganzhou Section)	京港昌贛区間		rule
-京港赣深段	Beijing–Hong Kong (Ganzhou–Shenzhen Section)	京港贛深区間		rule
-京港雄商段	Beijing–Hong Kong (Xiong'an–Shangqiu Section)	京港雄商区間		rule
+京港合安段	Beijing–Hong Kong HSR (Hefei–Anqing Section)	京港合安区間		rule
+京港商合段	Beijing–Hong Kong HSR (Shangqiu–Hefei Section)	京港商合区間		rule
+京港安九段	Beijing–Hong Kong HSR (Anqing–Jiujiang Section)	京港安九区間		rule
+京港昌赣段	Beijing–Hong Kong HSR (Nanchang–Ganzhou Section)	京港昌贛区間		rule
+京港赣深段	Beijing–Hong Kong HSR (Ganzhou–Shenzhen Section)	京港贛深区間		rule
+京港雄商段	Beijing–Hong Kong HSR (Xiong'an–Shangqiu Section)	京港雄商区間		rule
 京滨城际	Baodi–Beichen Intercity Railway	京浜都市間鉄道		rule
 京西线	Beijing West–Beijing Line	京西線		rule
 京西联络线	Beijing West Connecting Line	京西連絡線		rule
@@ -69,8 +69,8 @@ ref	en	ja	aliases	source
 仙村联络线	Xiancun Connecting Line	仙村連絡線		rule
 仙桃城际	Dafu–Xiantao Intercity Railway	仙桃都市間鉄道		rule
 伊加线	Yitulihe–Jiagedaqi Line	伊加線		rule
-伊敏线	Haila'er East–Yimin Line	伊敏線		rule
-伊阿线	Yimin–A'ershan Line	伊阿線		rule
+伊敏线	Hailar East–Yimin Line	伊敏線		rule
+伊阿线	Yimin–Arxan Line	伊阿線		rule
 何临联络线	Hezhai–Lintong East Connecting Line	何臨連絡線		rule
 何家联络线	Nanchang South Connecting Line	何家連絡線		rule
 余花联络线	Yujiawan–Wuhan East Connecting Line	余花連絡線		rule
@@ -82,7 +82,7 @@ ref	en	ja	aliases	source
 兰张中武段	Zhongchuan Airport–Wuwei East Section	蘭張中武区間		rule
 兰新客专线	Lanzhou–Xinjiang Passenger-Dedicated Line	蘭新旅客専用線		rule
 兰新线	Lanzhou–Xinjiang Railway	蘭新線		rule
-兰渝兰夏段	Lanzhou East Section	蘭渝蘭夏区間		rule
+兰渝兰夏段	Lanzhou East–Xiaguanying Section	蘭渝蘭夏区間		rule
 兰渝兰渭段	Lanzhou East–Weituo Section	蘭渝蘭渭区間		rule
 兰青线	Lanzhou–Xining Railway	蘭青線		rule
 兴发村联络	Changde Connecting Line	興発村連絡線		rule
@@ -92,7 +92,7 @@ ref	en	ja	aliases	source
 兴胡线	Xinglongchang–Tangjiatuo Line	興胡線		rule
 内六线	Neijiang–Liupanshui Line	内六線		rule
 准东线	Zhundong–Zhundong North Line	準東線		rule
-凤上线	Fenghuangcheng–Zhangdian Line	鳳上線		rule
+凤上线	Fenghuangcheng–Changdian Line	鳳上線		rule
 凤凰联络线	Fenghuang Airport Connecting Line	鳳凰連絡線		rule
 凤厢联络线	Fenglingbei Block Post–Xiangzhu Block Post Connecting Line	鳳廂連絡線		rule
 刘家村联络	Liujia Block Post–Shijiacun Block Post Connecting Line	劉家村連絡線		rule
@@ -101,7 +101,7 @@ ref	en	ja	aliases	source
 勃七线	Boli–Qitaihe Line	勃七線		rule
 包兰线	Baotou–Lanzhou Railway	包蘭線		rule
 包包联络线	Baotou–Baotou West Connecting Line	包包連絡線		rule
-包环线	Baotou East–Kundoulunzhao Ring Line	包環状線		rule
+包环线	Baotou East–Kundulunzhao Ring Line	包環状線		rule
 包白线	Baotou–Baiyun'ebo Line	包白線		rule
 包石线	Baotou East–Erdao Shahe Line	包石線		rule
 包神线	Baotou–Shenmu Railway	包神線		rule
@@ -124,7 +124,7 @@ ref	en	ja	aliases	source
 南唐联络线	Nanchang South Connecting Line	南唐連絡線		rule
 南夏宋联络	Qufu East Connecting Line	南夏宋連絡線		rule
 南平北联线	Houling Block Post–Hongxing Block Post Connecting Line	南平北連絡線		rule
-南广客专	Nanning–Guangzhou South Passenger-Dedicated Line	南広旅客専用線		rule
+南广客专	Nanning–Guangzhou Passenger-Dedicated Line	南広旅客専用線		rule
 南昆客专线	Nanning–Kunming Passenger-Dedicated Line	南昆旅客専用線		rule
 南昆线	Nanning–Kunming Railway	南昆線		rule
 南昌西环线	Lehua–Xiangtang Ring Line	南昌西環状線		rule
@@ -167,11 +167,11 @@ ref	en	ja	aliases	source
 向哈向同段	Xiangyangchuan–Tongjiang Section	向哈向同区間		rule
 向梁线	Xiangtang–Liangjiadu Line	向梁線		rule
 向潭线	Xiangtang–Tangang Line	向潭線		rule
-周中联络线	Zhongchuan Airport Connecting Line	周中連絡線		manual
+周中联络线	Zhoujialiang–Zhongchuan Airport Connecting Line	周中連絡線		manual
 呼衡联络线	Hengshui North Connecting Line	呼衡連絡線		rule
 呼鄂线	Taigemu–Ordos Line	呼鄂線		rule
 和龙线	Longjing–Helong Line	和竜線		rule
-咸铜线	Xianyang–Tong Chuandong Line	咸銅線		manual
+咸铜线	Xianyang–Tongchuan Railway	咸銅線		manual
 哈伊高铁	Harbin–Yichun HSR	哈伊高速鉄道		rule
 哈佳线	Harbin–Jiamusi Railway	哈佳線		rule
 哈密联络线	Hami East–Hami Connecting Line	ハミ連絡線		rule
@@ -224,7 +224,7 @@ ref	en	ja	aliases	source
 太陆联络线	Taicang Connecting Line	太陸連絡線		rule
 头门港线	Linhai East–Toumengang Line	頭門港線		rule
 奎北线	Kuitun–Beitunshi Line	奎北線		rule
-姚田联络线	Yaojiawobao Block Post–Tianjiawobao Block Post Connecting Line	姚田連絡線		rule
+姚田联络线	Yaojiawopu Block Post–Tianjiawopu Block Post Connecting Line	姚田連絡線		rule
 威宁线	Shiqiaozi–Benxi Line	威寧線		rule
 威红线	Weishe–Hongguo Line	威紅線		rule
 娄邵联络线	Loudi South Connecting Line	婁邵連絡線		rule
@@ -247,7 +247,7 @@ ref	en	ja	aliases	source
 定银线	Dingbian–Yinchuan South Line	定銀線		rule
 宜兴高铁	Yichang North–Xingshan High-Speed Railway	宜興高速鉄道		rule
 宜宾西联络	Yibin–Yibin West Connecting Line	宜賓西連絡線		rule
-宜皂联络线	Yibin Connecting Line	宜皂連絡線		manual
+宜皂联络线	Yibin–Zaojuebang Connecting Line	宜皂連絡線		manual
 宝中线	Baoji–Zhongwei Line	宝中線		rule
 宝成线	Baoji–Chengdu Line	宝成線		rule
 宣杭线	Xuancheng–Hangzhou Line	宣杭線		rule
@@ -274,7 +274,7 @@ ref	en	ja	aliases	source
 川黔线	Luohuang–Guiyang Line	川黔線		rule
 巢马高铁	Chaohu East–Ma'anshan South High-Speed Railway	巣馬高速鉄道		rule
 巴南巴强段	Bazhong East–Peng'an West Section	巴南巴強区間		rule
-干武线	Gantang–Wuwei South Line	乾武線		manual
+干武线	Gantang–Wuwei South Railway	乾武線		manual
 平南线	Pinghu–Shenzhenxi Line	平南線		rule
 平汝线	Pingluo–Rujigou Line	平汝線		rule
 平湖联络线	Pinghu Connecting Line	平湖連絡線		rule
@@ -282,18 +282,18 @@ ref	en	ja	aliases	source
 广三线	Guangzhou–Sanshui Line	広三線		rule
 广九线	Guangzhou–Kowloon Railway	広九線		rule
 广大线	Guangtong–Dali East Line	広大線		rule
-广惠城际线	Fanyu–Huizhou North Intercity Railway	広恵都市間鉄道		manual
+广惠城际线	Guangzhou–Huizhou Intercity Railway	広恵都市間鉄道		manual
 广昆广温段	Guangtong North–Wenquan Section	広昆広温区間		rule
 广深港广深	Guangzhou–Shenzhen–Hong Kong Express Rail Link (Guangzhou–Shenzhen Section)	広深港広深		rule
 广深港福田	Guangzhou–Shenzhen–Hong Kong Express Rail Link (Futian Section)	広深港福田		rule
 广深港香港	Guangzhou–Shenzhen–Hong Kong Express Rail Link (Hong Kong Section)	広深港香港		rule
-广清城际线	Guangzhou Baiyun–Feixia Intercity Railway	広清都市間鉄道		manual
+广清城际线	Guangzhou–Qingyuan Intercity Railway	広清都市間鉄道		manual
 广湛高铁	Guangzhou–Zhanjiang HSR	広湛高速鉄道		rule
-广环城际	Huadou–Fanyu Intercity Railway	広環都市間鉄道		rule
+广环城际	Huadu–Panyu Intercity Railway	広環都市間鉄道		rule
 广珠城际线	Guangzhou–Zhuhai Intercity Railway	広珠都市間鉄道		manual
 广珠线	Guangzhou–Zhuhai Railway	広珠線		rule
 广石线	Guangzhou North–Shitan Line	広石線		rule
-广肇城际线	Fanyu–Zhaoqing Intercity Railway	広肇都市間鉄道		manual
+广肇城际线	Guangzhou–Zhaoqing Intercity Railway	広肇都市間鉄道		manual
 广茂线	Guangzhou–Maoming Railway	広茂線		rule
 广达线	Guangyuan–Dushi Line	広達線		rule
 庐铜线	Ketan–Wuwei South Line	廬銅線		rule
@@ -306,7 +306,7 @@ ref	en	ja	aliases	source
 张吉怀高铁	Zhangjiajie West–Huaihua South High-Speed Railway	張吉懐高速鉄道		rule
 张大客专线	Huai'an–Huairen East Passenger-Dedicated Line	張大旅客専用線		rule
 张沙联络线	Zhangjiajie West Connecting Line	張沙連絡線		rule
-弥蒙高铁	Mile–Honghe High-Speed Railway	弥蒙高速鉄道		manual
+弥蒙高铁	Mile–Mengzi High-Speed Railway	弥蒙高速鉄道		manual
 强南联络线	Nanchong North Connecting Line	強南連絡線		rule
 徐兰高速线	Xuzhou–Lanzhou HSR	徐蘭高速線		rule
 徐州东联络	Xuzhou East Connecting Line	徐州東連絡線		rule
@@ -358,9 +358,9 @@ ref	en	ja	aliases	source
 昆万磨万段	Mohan (Border)–Wanxiang Section	昆万磨万区間		rule
 昆明南联络	Kunming South–Kunming Connecting Line	昆明南連絡線		rule
 昆河线	Kunmingbei–Caoba Line	昆河線		rule
-昆玉线	Zhongyicun–Yuxi South Line	昆玉線		manual
+昆玉线	Kunming–Yuxi Railway	昆玉線		manual
 昆阳线	Dushupu–Kunyang Line	昆陽線		rule
-昌九城际线	Nanchang West–Jiujiang Intercity Railway	昌九都市間鉄道		manual
+昌九城际线	Nanchang–Jiujiang Intercity Railway	昌九都市間鉄道		manual
 昌北联络线	Lehua–Nanchang North Connecting Line	昌北連絡線		rule
 昌福线	Nanchang West–Fuzhou Line	昌福線		rule
 普家村联络	Kunyang Connecting Line	普家村連絡線		rule
@@ -389,7 +389,7 @@ ref	en	ja	aliases	source
 林碧线	Linhai–Bishui Line	林碧線		rule
 枣临线	Zaozhuang West–Zhubao Line	棗臨線		rule
 柳南客专线	Liuzhou–Nanning Passenger-Dedicated Line	柳南旅客専用線		rule
-柳广线	Guang'anmen Line	柳広線		rule
+柳广线	Liucun–Guang'anmen Line	柳広線		rule
 柳广联络线	Lingcun Block Post–Hejizhen Block Post Connecting Line	柳広連絡線		rule
 柳沟南联络	Liugou South–Shuangta Connecting Line	柳溝南連絡線		rule
 格库线	Wutumeiren–Korla Line	格庫線		rule
@@ -407,13 +407,13 @@ ref	en	ja	aliases	source
 樵冯外绕线	Qiaopingshan Block Post–Fengjiawan Block Post Bypass Line	樵馮外環線		rule
 武九大庐段	Dayebei–Lushan Section	武九大廬区間		rule
 武九线	Wuchang–Jiujiang West Line	武九線		rule
-武冈城际线	Gediannan–Huanggang East Intercity Railway	武岡都市間鉄道		manual
-武咸城际	Nanhudong–Xianning South Intercity Railway	武咸都市間鉄道		manual
+武冈城际线	Wuhan–Huanggang Intercity Railway	武岡都市間鉄道		manual
+武咸城际	Wuhan–Xianning Intercity Railway	武咸都市間鉄道		manual
 武孝城际	Hankou–Yunmeng East Intercity Railway	武孝都市間鉄道		rule
 武昌南环线	Wuchang South–Heliu Ring Line	武昌南環状線		rule
 武汉外绕线	Wuchang East Bypass Line	武漢外環線		rule
 武津线	Wuqing–Tianjin West Line	武津線		rule
-武石城际线	Huashannan–Dayebei Intercity Railway	武石都市間鉄道		manual
+武石城际线	Wuhan–Huangshi Intercity Railway	武石都市間鉄道		manual
 武西走革段	Zoumaling Block Post–Gexin Block Post Section	武西走革区間		rule
 武西高铁	Yunmeng East–Xi'an East High-Speed Railway	武西高速鉄道		rule
 毕织线	Bijie East–Zhijin Line	畢織線		rule
@@ -430,21 +430,21 @@ ref	en	ja	aliases	source
 江大联络线	Datian–Jiangcun Connecting Line	江大連絡線		rule
 江宁联络线	Jiangning Connecting Line	江寧連絡線		rule
 江荔联络线	Guangzhou Baiyun Connecting Line	江茘連絡線		rule
-江都联络线	Jiangdou Connecting Line	江都連絡線		rule
-江长联络线	Jiangcun–Zhanggang Connecting Line	江長連絡線		rule
+江都联络线	Jiangdu Connecting Line	江都連絡線		rule
+江长联络线	Jiangcun–Changgang Connecting Line	江長連絡線		rule
 江门线	Xiaolan–Jiangmen Line	江門線		rule
 池黄高铁	Yixian East–Chizhou High-Speed Railway	池黄高速鉄道		rule
 汤阴东联络	Tangyindong–Tangyin Connecting Line	湯陰東連絡線		rule
 汤鹤鹤汤段	Tangyin–Hebishifeng Section	湯鶴鶴湯区間		rule
 汪兰联络线	Gui'an Connecting Line	汪蘭連絡線		rule
-沈丹客专线	Shenyang South–Dandong Passenger-Dedicated Line	瀋丹旅客専用線		manual
-沈丹线	Shenyang–Dandong Line	瀋丹線		manual
+沈丹客专线	Shenyang–Dandong Passenger-Dedicated Line	瀋丹旅客専用線		manual
+沈丹线	Shenyang–Dandong Railway	瀋丹線		manual
 沈佳沈敦段	Shenyang North–Dunhua South Section	瀋佳瀋敦区間		manual
 沈佳牡佳段	Mudanjiang–Jiamusi Section	瀋佳牡佳区間		manual
-沈吉铁路	Shenyangdong–Jilin Railway	瀋吉鉄道		manual
+沈吉铁路	Shenyang–Jilin Railway	瀋吉鉄道		manual
 沈大线	Shenyang–Dalian Railway	瀋大線		manual
 沈大高速线	Shenyang–Dalian HSR	瀋大高速線		manual
-沈山线	Shenyang–Shanhaiguan Line	瀋山線		manual
+沈山线	Shenyang–Shanhaiguan Railway	瀋山線		manual
 沈金三渤段	Santai–Bohai Section	瀋金三渤区間		manual
 沙坝联络线	Shaba–Miyi East Connecting Line	沙壩連絡線		rule
 沙尔塔拉环	Sha'er Tala–Yan Jiga Ring Line	沙爾塔拉環状線		rule
@@ -452,12 +452,12 @@ ref	en	ja	aliases	source
 沙河线	Beijing–Shahe Line	沙河線		rule
 沙狮联络线	Shatoudong Block Post–Shishan West Block Post Connecting Line	沙獅連絡線		rule
 沟海线	Goubangzi–Haicheng Line	溝海線		rule
-沪宁沿江	Nanjing South–Taicang Line	滬寧沿江高速鉄道		manual
+沪宁沿江	Shanghai–Nanjing Riverside High-Speed Railway	滬寧沿江高速鉄道		manual
 沪宁高速	Shanghai–Nanjing HSR	滬寧高速線		rule
 沪昆线	Shanghai–Kunming Railway	滬昆線		rule
 沪昆高速线	Shanghai–Kunming HSR	滬昆高速線		rule
-沪春线	Shanghai South–Shenzhuang Line	滬春線		rule
-沪渝蓉武宜	Hanchuan North–Yichang North Line	滬渝蓉高速鉄道武宜段		manual
+沪春线	Shanghai South–Xinzhuang Line	滬春線		rule
+沪渝蓉武宜	Shanghai–Chongqing–Chengdu HSR (Wuhan–Yichang Section)	滬渝蓉高速鉄道武宜段		manual
 沪苏湖高铁	Shanghai–Suzhou–Huzhou HSR	滬蘇湖高速鉄道		rule
 沪苏通线	Zhaodian–Huangdu Line	滬蘇通線		rule
 河茂线	Hechun–Maoming West Line	河茂線		rule
@@ -489,7 +489,7 @@ ref	en	ja	aliases	source
 淮蚌高铁	Huaibei North–Bengbu South High-Speed Railway	淮蚌高速鉄道		rule
 淮阜高铁	Shuangduiji–Fuyang West High-Speed Railway	淮阜高速鉄道		rule
 深湛江湛段	Jiangmen–Zhanjiang West Section	深湛江湛区間		rule
-清冠线	Qingliu–Guanzhishan South Line	清冠線		rule
+清冠线	Qingliu–Guanzhaishan South Line	清冠線		rule
 清回联络线	Qingliang Block Post–Huilong'an Block Post Connecting Line	清回連絡線		rule
 渝厦渝常段	Chongqing East–Taoyuan Section	渝廈渝常区間		rule
 渝厦益长段	Changde–Ningxiang West Section	渝廈益長区間		rule
@@ -503,7 +503,7 @@ ref	en	ja	aliases	source
 渭井线	Weituo–Jingkou Line	渭井線		rule
 湖雍线	Huchao–Nayongxi Line	湖雍線		rule
 湘桂线	Hunan–Guangxi Railway	湘桂線		rule
-湘潭城际线	Muyun–Xiangtan Intercity Railway	湘潭都市間鉄道		manual
+湘潭城际线	Changsha–Xiangtan Intercity Railway	湘潭都市間鉄道		manual
 湛海线	Tangkou–Hai'an South Line	湛海線		rule
 溪田线	Benxi–Tianshifu Line	渓田線		rule
 滇藏铁路	Dali East–Shangri-La Railway	滇蔵鉄道		rule
@@ -581,15 +581,15 @@ ref	en	ja	aliases	source
 离堆公园线	Juyuan–Liduigongyuan Line	離堆公園線		rule
 秦双联络线	Shuanglong South Connecting Line	秦双連絡線		rule
 秦商联络线	Shangqiu Connecting Line	秦商連絡線		rule
-穆城联络线	Muleng–Xiachengzi Connecting Line	穆城連絡線		rule
-穗深城际线	Zhuliao–Shenzhen Airport Intercity Railway	穂深都市間鉄道		manual
+穆城联络线	Muling–Xiachengzi Connecting Line	穆城連絡線		rule
+穗深城际线	Guangzhou–Shenzhen Intercity Railway	穂深都市間鉄道		manual
 笕桥线	Linpingnan–Jianqiao Line	筧橋線		rule
 符夹线	Fuliji–Jiahezhai Line	符夾線		rule
 米易联络线	Miyi East–Miyi Connecting Line	米易連絡線		rule
 米雄联络线	Xiong'an Connecting Line	米雄連絡線		rule
-粤海轮渡	Hai'an South–Haikou Ferry	粤海連絡船		manual
+粤海轮渡	Hai'an South–Haikou Train Ferry	粤海連絡船		manual
 精霍线	Jinghe–Khorgos Railway	精霍線		rule
-红会线	Baiyin West–Zhangzheng Line	紅会線		rule
+红会线	Baiyin West–Changzheng Line	紅会線		rule
 红滠线	Hong'an West–Shekou Line	紅灄線		rule
 绥佳线	Suihua–Jiamusi Line	綏佳線		rule
 绵泸内泸段	Neijiang North–Luzhou Section	綿瀘内瀘区間		rule
@@ -597,7 +597,7 @@ ref	en	ja	aliases	source
 耿义联络线	Sanyicun Connecting Line	耿義連絡線		rule
 聊城东线	Liaocheng–Liaocheng East Line	聊城東線		rule
 肥西联络线	Feixi Connecting Line	肥西連絡線		rule
-肥长线	Feidong–Zhang'anji Line	肥長線		rule
+肥长线	Feidong–Chang'anji Line	肥長線		rule
 胶新线	Jiaozhou–Xinyi Railway	膠新線		rule
 胶济客专线	Qingdao–Jinan Passenger-Dedicated Line	膠済旅客専用線		rule
 胶济线	Qingdao–Jinan Railway	膠済線		rule
@@ -615,8 +615,8 @@ ref	en	ja	aliases	source
 荆荆高铁	Jingmen West–Jingzhou High-Speed Railway	荊荊高速鉄道		rule
 草店村疏解	Xi'an North Relief Line	草店村疏解線		rule
 荔南联络线	Liwan Block Post–Wuyanqiao Block Post Connecting Line	茘南連絡線		rule
-莞塘广线	Dongguan South Line	莞塘広線		rule
-莞塘深线	Dongguan South Line	莞塘深線		rule
+莞塘广线	Dongguan–Tangxia–Guangzhou Line	莞塘広線		rule
+莞塘深线	Dongguan–Tangxia–Shenzhen Line	莞塘深線		rule
 营口线	Dashiqiao–Yingkou Line	営口線		rule
 蓝烟线	Lancun–Yantai Railway	藍煙線		rule
 蔡歌联络线	Geleshan Connecting Line	蔡歌連絡線		rule
@@ -676,13 +676,13 @@ ref	en	ja	aliases	source
 邯济线	Handan–Jinan Railway	邯済線		rule
 邯长线	Handan–Changzhi Railway	邯長線		rule
 郎家庄联络	Langjiazhuang Block Post–Pangjiatun Block Post Connecting Line	郎家荘連絡線		rule
-郑东西南线	Putianxi Line	鄭東西南線		rule
+郑东西南线	Zhengzhou East Southwest Line	鄭東西南線		rule
 郑太客专线	Zhengzhou–Taiyuan Passenger-Dedicated Line	鄭太旅客専用線		rule
 郑州东北线	Putianxi–Zhengzhou East Line	鄭州東北線		rule
 郑州东南东	Zhengzhou East Line	鄭州東南東		rule
 郑州东杨庄	Yangzhuang Block Post–Hongbaosuo Line	鄭州東楊荘		rule
 郑开城际	Zhengzhou East–Kaifeng Intercity Railway	鄭開都市間鉄道		rule
-郑机城际线	Zhengzhou East–Zhengzhou Airport Economy Zone Intercity Railway	鄭機都市間鉄道		manual
+郑机城际线	Zhengzhou–Xinzheng Airport Intercity Railway	鄭機都市間鉄道		manual
 郑渝高铁	Zhengzhou–Chongqing HSR	鄭渝高速鉄道		rule
 郑荥线	Zhongyuan–Zhengzhou West Line	鄭滎線		rule
 郑阜联络线	Zhengzhou Airport Economy Zone Connecting Line	鄭阜連絡線		rule
@@ -709,11 +709,11 @@ ref	en	ja	aliases	source
 铜山联络线	Tongshan Connecting Line	銅山連絡線		rule
 铜陵北联络	Tongling North Connecting Line	銅陵北連絡線		rule
 银兰高铁	Yinchuan–Shuping High-Speed Railway	銀蘭高速鉄道		rule
-银巴铁路	Barunbieli–Bayanhaote Railway	銀巴鉄道		rule
+银巴铁路	Barunbieli–Bayanhot Railway	銀巴鉄道		rule
 银西西吴段	Xi'an North–Wuzhong Section	銀西西呉区間		rule
 锡乌哈忙段	Harinula–Manghantun Section	錫烏哈忙区間		rule
 锡乌锡霍段	Xilinhot–Huolinhe Section	錫烏錫霍区間		rule
-锡二线	Haiyanhudouge–Xili Line	錫二線		rule
+锡二线	Haiyanhuduge–Xili Line	錫二線		rule
 锦承线	Jinzhou–Chengde Line	錦承線		rule
 锦新联络线	Yixianxi–Lijin Connecting Line	錦新連絡線		rule
 镇江联络线	Zhenjiang Connecting Line	鎮江連絡線		rule
@@ -721,10 +721,10 @@ ref	en	ja	aliases	source
 长东联络线	Guiyang East Connecting Line	長東連絡線		rule
 长图线	Changchun–Tumen Line	長図線		rule
 长塘联络线	Hengyang North Connecting Line	長塘連絡線		rule
-长株城际线	Changsha West–Zhuzhou South Intercity Railway	長株都市間鉄道		manual
+长株城际线	Changsha–Zhuzhou Intercity Railway	長株都市間鉄道		manual
 长珲城际	Changchun–Hunchun Intercity Railway	長琿都市間鉄道		rule
 长白线	Changchun–Baicheng Line	長白線		rule
-长荆线	Zhangjiangbu–Jingmen Line	長荊線		rule
+长荆线	Changjiangbu–Jingmen Line	長荊線		rule
 长西联络线	Changchun West–Changchun Connecting Line	長西連絡線		rule
 长黄联络线	Changsha West Connecting Line	長黄連絡線		rule
 阜六线	Yuanzhai–Fenlukou Line	阜六線		rule
@@ -732,7 +732,7 @@ ref	en	ja	aliases	source
 阜金线	Fuxin South–Lijin Line	阜金線		rule
 阜阳西联络	Fuyang North–Fuyang Connecting Line	阜陽西連絡線		rule
 阜黄黄黄段	Xishui South–Huangmei East Section	阜黄黄黄区間		rule
-防东铁路	Fangchenggang North–Dongxing Railway	防東鉄道		rule
+防东铁路	Fangchenggang North–Dongxingshi Railway	防東鉄道		rule
 阳安线	Yangpingguan–Ankang Line	陽安線		rule
 阳泉东线	Yangquan North–Yangquan East Line	陽泉東線		rule
 阳涉白左段	Baiyangshu–Zuoquan Section	陽渉白左区間		rule
@@ -760,7 +760,7 @@ ref	en	ja	aliases	source
 青三联络线	Qingbaijiang East–Sanxingdui Connecting Line	青三連絡線		rule
 青烟直通线	Zhifu–Yantai Through Line	青煙直通線		rule
 青盐线	Qingdao North–Yancheng North Line	青塩線		rule
-青荣城际线	Qingdao North–Rongcheng Intercity Railway	青栄都市間鉄道		manual
+青荣城际线	Qingdao–Rongcheng Intercity Railway	青栄都市間鉄道		manual
 青藏线	Qinghai–Tibet Railway	青蔵線		rule
 韩原线	Hanjialing–Yuanping Line	韓原線		rule
 韶山线	Xiangshao–Shaoshan Line	韶山線		rule
@@ -795,7 +795,7 @@ ref	en	ja	aliases	source
 齐昂线	Qiqihar–Ang'angxi Line	斉昂線		rule
 齐河联络线	Qihe–Jinan West Connecting Line	斉河連絡線		rule
 齐红线	Qiqihar–Hongqiying Line	斉紅線		rule
-龙岩西北线	Huyi Block Post–Aibei Block Post Line	竜岩西北線		manual
+龙岩西北线	Longyan Northwest Line	竜岩西北線		manual
 龙怀联络线	Huaihua South Connecting Line	竜懐連絡線		rule
 龙泉联络线	Longquan–Quanyan Connecting Line	竜泉連絡線		rule
 龙湖联络线	Longhu Connecting Line	竜湖連絡線		rule

@@ -419,7 +419,7 @@ mod tests {
         assert_eq!(line_display_text(Locale::En, "测试线"), "Test Line");
         assert_eq!(
             line_display_text(Locale::En, "京哈线/皇姑屯线"),
-            "Beijing–Harbin Line/Huanggutun Line"
+            "Beijing–Harbin Railway/Huanggutun Line"
         );
         assert_eq!(
             line_display_text(Locale::Ja, "京哈线/未知线"),

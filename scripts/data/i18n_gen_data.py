@@ -262,6 +262,62 @@ PLACE_EN_OVERRIDES: dict[str, str] = {
     "吉兰泰": "Jilantai", "额济纳": "Ejina", "策克": "Ceke",
 }
 
+# 2026-01 英文站名按 12306 station_name.js、中文/英文维基百科车站条目审校后的修正。
+PLACE_EN_OVERRIDES.update({
+    "海拉尔": "Hailar",
+    "海拉尔东": "Hailar East",
+    "乌兰浩特": "Ulanhot",
+    "巴彦浩特": "Bayanhot",
+    "阿尔山": "Arxan",
+    "东兴市": "Dongxingshi",
+    "白旗": "Baiqi",
+    "红旗": "Hongqi",
+    "红旗所": "Hongqi Block Post",
+    "沙后所": "Shahousuo",
+    "镇江关": "Zhenjiangguan",
+    "长寿湖": "Changshouhu",
+    "吴圩机场": "Wuxu Airport",
+    "珠海长隆": "Zhuhai Chimelong",
+})
+
+# 人工条目沿用旧别名时，按官方拼音/维基百科英文名修正搜索别名。
+PLACE_ALIAS_OVERRIDES: dict[str, str] = {
+    "佛山": "foshan",
+    "佛山西": "foshanxi",
+    "厦门": "xiamen",
+    "厦门北": "xiamenbei",
+    "厦门高崎": "xiamengaoqi",
+    "都匀": "duyun",
+    "都匀东": "duyundong",
+    "长寿": "changshou",
+    "长寿北": "changshoubei",
+    "长寿湖": "changshouhu",
+    "吴圩机场": "wuxujichang",
+    "巴彦高勒": "bayangaole",
+    "弥勒": "mile",
+    "广州长隆": "guangzhouchanglong",
+    "珠海长隆": "zhuhaichanglong",
+    "褚家湾": "zhujiawan",
+    "铅山西": "yanshanxi",
+}
+
+# 单字地名读音（覆盖 pypinyin 单字默认读音，多字词组仍由 PHRASE_PINYIN 优先）。
+PLACE_CHAR_PINYIN: dict[str, str] = {
+    "长": "chang",
+    "都": "du",
+    "佛": "fo",
+    "勒": "le",
+    "棱": "ling",
+    "什": "shi",
+    "茜": "xi",
+    "峙": "shi",
+    "刹": "cha",
+    "涌": "chong",
+    "曾": "zeng",
+    "仇": "qiu",
+    "厦": "xia",
+}
+
 # 日文惯用名 / 少数民族片假名 / 港澳台覆盖。
 PLACE_JA_OVERRIDES: dict[str, str] = {
     "香港": "香港", "香港西九龙": "香港西九龍", "香港红磡": "紅磡", "红磡": "紅磡",
@@ -404,6 +460,52 @@ PHRASE_PINYIN: dict[str, str] = {
     "上蔡": "shang cai", "汝南": "ru nan", "西平": "xi ping",
 }
 
+# 2026-01 英文审校发现的多音字 / 地名特例（12306 官方拼音与维基百科车站条目）。
+PHRASE_PINYIN.update({
+    "长子": "zhang zi",
+    "番禺": "pan yu",
+    "泊头": "bo tou",
+    "滑浚": "hua xun",
+    "太姥山": "tai mu shan",
+    "尉犁": "yu li",
+    "莘庄": "xin zhuang",
+    "冠豸山": "guan zhai shan",
+    "牟平": "mu ping",
+    "繁峙": "fan shi",
+    "水茜": "shui xi",
+    "麻涌": "ma chong",
+    "南仇": "nan qiu",
+    "褚家湾": "zhu jia wan",
+    "吴圩": "wu xu",
+    "北马圈子": "bei ma juan zi",
+    "南堡": "nan pu",
+    "双城堡": "shuang cheng pu",
+    "兴泉堡": "xing quan bu",
+    "平原堡": "ping yuan pu",
+    "惠安堡": "hui an pu",
+    "林盛堡": "lin sheng pu",
+    "柴沟堡": "chai gou bu",
+    "甜水堡": "tian shui bu",
+    "白奎堡": "bai kui pu",
+    "祁家堡": "qi jia pu",
+    "红寺堡": "hong si bu",
+    "通远堡": "tong yuan pu",
+    "阳明堡": "yang ming bu",
+    "吴堡": "wu bu",
+    "三十里堡": "san shi li pu",
+    "一间堡": "yi jian pu",
+    "余粮堡": "yu liang pu",
+    "大堡": "da pu",
+    "羊堡": "yang pu",
+    "堡子湾": "bu zi wan",
+    "姚家窝堡": "yao jia wo pu",
+    "田家窝堡": "tian jia wo pu",
+    "大埔": "da pu",
+    "宝坻": "bao di",
+    "洪洞": "hong tong",
+    "礼乐": "li yue",
+})
+
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 
@@ -498,7 +600,11 @@ def pinyin_word(text: str) -> str:
             continue
         char, rest = rest[0], rest[1:]
         if "\u4e00" <= char <= "\u9fff":
-            syls = lazy_pinyin(char, style=Style.NORMAL, errors="ignore")
+            read = PLACE_CHAR_PINYIN.get(char)
+            if read:
+                syls = [read]
+            else:
+                syls = lazy_pinyin(char, style=Style.NORMAL, errors="ignore")
             piece = syllable_join(syls) if syls else char
             if result and piece and piece[0] in "aoe":
                 result += "'"
@@ -520,7 +626,8 @@ def pinyin_phrase(text: str) -> str:
 
 
 def pinyin_alias(text: str) -> str:
-    return pinyin_phrase(text).replace(" ", "").replace("'", "").replace("–", "").lower()
+    # 与英文列共用同一套多音字表，避免 jieba 切词导致别名与显示名不一致。
+    return pinyin_word(text).replace(" ", "").replace("'", "").replace("–", "").lower()
 
 
 def place_en(zh: str, all_places: set[str]) -> str:
@@ -594,19 +701,19 @@ def gen_places(db: sqlite3.Connection, existing: dict[str, list[str]]) -> tuple[
     for zh in names:
         en = place_en(zh, all_places)
         ja = place_ja(zh)
-        # 已有手动条目优先保留（夹具 + 人工覆盖）。
+        # 已有手动条目优先保留（夹具 + 人工覆盖）；但显式覆盖表以脚本为准。
         manual = existing.get(zh)
         if manual and len(manual) >= 5 and manual[4].strip() == "manual":
-            en = manual[1].strip() or en
-            ja = manual[2].strip() or ja
+            en = PLACE_EN_OVERRIDES.get(zh, manual[1].strip() or en)
+            ja = PLACE_JA_OVERRIDES.get(zh, manual[2].strip() or ja)
             aliases = manual[3].strip()
             source = "manual"
         else:
             aliases = pinyin_alias(zh)
             source = "manual" if zh in PLACE_EN_OVERRIDES or zh in PLACE_JA_OVERRIDES else "rule"
-            # 保留已有的非空别名（例如人工补的官方英文变体）。
-            if manual and len(manual) >= 5 and manual[3].strip():
-                aliases = manual[3].strip()
+        if zh in PLACE_ALIAS_OVERRIDES:
+            aliases = PLACE_ALIAS_OVERRIDES[zh]
+            source = "manual"
         rows.append([zh, en, ja, aliases, source])
         mapping[zh] = (en, ja)
     return rows, mapping
@@ -749,12 +856,12 @@ LINE_EN_TRUNK: dict[str, str] = {
     "合九线": "Hefei–Jiujiang Railway",
     "合宁联络线": "Hefei–Nanjing Connecting Line",
     "合福高速线": "Hefei–Fuzhou HSR",
-    "京港合安段": "Beijing–Hong Kong (Hefei–Anqing Section)",
-    "京港商合段": "Beijing–Hong Kong (Shangqiu–Hefei Section)",
-    "京港安九段": "Beijing–Hong Kong (Anqing–Jiujiang Section)",
-    "京港昌赣段": "Beijing–Hong Kong (Nanchang–Ganzhou Section)",
-    "京港赣深段": "Beijing–Hong Kong (Ganzhou–Shenzhen Section)",
-    "京港雄商段": "Beijing–Hong Kong (Xiong'an–Shangqiu Section)",
+    "京港合安段": "Beijing–Hong Kong HSR (Hefei–Anqing Section)",
+    "京港商合段": "Beijing–Hong Kong HSR (Shangqiu–Hefei Section)",
+    "京港安九段": "Beijing–Hong Kong HSR (Anqing–Jiujiang Section)",
+    "京港昌赣段": "Beijing–Hong Kong HSR (Nanchang–Ganzhou Section)",
+    "京港赣深段": "Beijing–Hong Kong HSR (Ganzhou–Shenzhen Section)",
+    "京港雄商段": "Beijing–Hong Kong HSR (Xiong'an–Shangqiu Section)",
     "京津城际线": "Beijing–Tianjin Intercity Railway",
     "京津城际": "Beijing–Tianjin Intercity Railway",
     "广深港香港": "Guangzhou–Shenzhen–Hong Kong Express Rail Link (Hong Kong Section)",
@@ -803,6 +910,40 @@ LINE_EN_TRUNK: dict[str, str] = {
     "精霍线": "Jinghe–Khorgos Railway",
     "哈额线": "Hami–Ejin Railway",
     "临哈线": "Linhe–Hami Railway",
+    # 2026-01 英文线路名按官方名称/英文维基百科审校后的修正。
+    "咸铜线": "Xianyang–Tongchuan Railway",
+    "沈丹线": "Shenyang–Dandong Railway",
+    "沈丹客专线": "Shenyang–Dandong Passenger-Dedicated Line",
+    "沈吉铁路": "Shenyang–Jilin Railway",
+    "沈山线": "Shenyang–Shanhaiguan Railway",
+    "干武线": "Gantang–Wuwei South Railway",
+    "广惠城际线": "Guangzhou–Huizhou Intercity Railway",
+    "广清城际线": "Guangzhou–Qingyuan Intercity Railway",
+    "广肇城际线": "Guangzhou–Zhaoqing Intercity Railway",
+    "昌九城际线": "Nanchang–Jiujiang Intercity Railway",
+    "武冈城际线": "Wuhan–Huanggang Intercity Railway",
+    "武咸城际": "Wuhan–Xianning Intercity Railway",
+    "武石城际线": "Wuhan–Huangshi Intercity Railway",
+    "穗深城际线": "Guangzhou–Shenzhen Intercity Railway",
+    "郑机城际线": "Zhengzhou–Xinzheng Airport Intercity Railway",
+    "长株城际线": "Changsha–Zhuzhou Intercity Railway",
+    "湘潭城际线": "Changsha–Xiangtan Intercity Railway",
+    "青荣城际线": "Qingdao–Rongcheng Intercity Railway",
+    "弥蒙高铁": "Mile–Mengzi High-Speed Railway",
+    "沪宁沿江": "Shanghai–Nanjing Riverside High-Speed Railway",
+    "沪渝蓉武宜": "Shanghai–Chongqing–Chengdu HSR (Wuhan–Yichang Section)",
+    "昆玉线": "Kunming–Yuxi Railway",
+    "南广客专": "Nanning–Guangzhou Passenger-Dedicated Line",
+    "三万线": "Sanjiang–Wansheng Line",
+    "柳广线": "Liucun–Guang'anmen Line",
+    "兰渝兰夏段": "Lanzhou East–Xiaguanying Section",
+    "龙岩西北线": "Longyan Northwest Line",
+    "周中联络线": "Zhoujialiang–Zhongchuan Airport Connecting Line",
+    "宜皂联络线": "Yibin–Zaojuebang Connecting Line",
+    "粤海轮渡": "Hai'an South–Haikou Train Ferry",
+    "莞塘广线": "Dongguan–Tangxia–Guangzhou Line",
+    "莞塘深线": "Dongguan–Tangxia–Shenzhen Line",
+    "郑东西南线": "Zhengzhou East Southwest Line",
 }
 
 
@@ -838,8 +979,9 @@ def gen_lines(
     for name in db_names:
         manual = existing.get(name)
         if manual and len(manual) >= 5 and manual[4].strip() == "manual":
+            en = LINE_EN_TRUNK.get(name, manual[1].strip())
             rows.append(
-                [name, manual[1].strip(), manual[2].strip(), manual[3].strip(), "manual"]
+                [name, en, manual[2].strip(), manual[3].strip(), "manual"]
             )
             continue
         suffix_zh, suffix_en, suffix_ja = suffix_of(name)
@@ -1240,7 +1382,8 @@ def translate_text_tokens(text: str, places_map: dict[str, tuple[str, str]], *, 
         translated = " / ".join(
             places_map.get(n, (pinyin_phrase(n), None))[0] for n in names
         )
-        suffix = f" ({train_prefix})" if train_prefix else ""
+        train_en = train_prefix.replace("次", "").strip()
+        suffix = f" (train {train_en})" if train_en else ""
         return f"reversal at {translated}{suffix}"
     plain_model = re.match(r"^([A-Za-z0-9][A-Za-z0-9-]*)型$", key)
     if plain_model and any(ch.isdigit() for ch in plain_model.group(1)):
