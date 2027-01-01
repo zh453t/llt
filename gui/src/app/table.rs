@@ -42,6 +42,16 @@ pub(super) struct ColumnTable<'a, C> {
     pub(super) auto: Vec<C>,
 }
 
+/// 触摸两行详情标题里「起终点」相对车次号行盒的间距。
+///
+/// 24 点粗体车次号的行盒下缘自带一段留白；沿用全局 `item_spacing.y`（表格行距
+/// 7 / 8 点）会在 Android 高 DPI 下显得像空了一行。收紧到小间距后既不空一行、
+/// 也不贴到字形上（之前 -3 太窄）。
+const DETAIL_TITLE_ROUTE_OFFSET: f32 = 2.0;
+
+/// 桌面非紧凑详情标题里车次号与起终点两行之间的视觉间距。
+const DETAIL_TITLE_ROUTE_GAP: f32 = 6.0;
+
 /// 详情标题区：车次号（粗体）+ 线路 + 关闭按钮。
 ///
 /// 不随宽度改变结构：车次号一行、线路一行，窄侧栏与底部面板一致。
@@ -62,9 +72,12 @@ pub(super) fn header_ui(
     let line_height = |id: egui::FontId| ui.ctx().fonts_mut(|fonts| fonts.row_height(&id));
     let code_h = line_height(egui::FontId::new(theme::FONT_CODE, fonts::bold_family()));
     let route_h = line_height(egui::FontId::proportional(theme::FONT_BODY));
-    let content_h = code_h + route_h;
+    let content_h = code_h + route_h + DETAIL_TITLE_ROUTE_OFFSET;
     let single_line_h = code_h.max(route_h);
-    let row_height = theme::control_height().max(content_h);
+    // 桌面非紧凑标题只在这行放车次号，起终点在 Sides 外面另起一行；
+    // 若这里也按两行高度占位，会白留出整整一行再叠 add_space，桌面两行间距又被撑大。
+    let title_h = if compact { content_h } else { single_line_h };
+    let row_height = theme::control_height().max(title_h);
     egui::Sides::new().height(row_height).shrink_left().show(
         ui,
         |ui| {
@@ -105,7 +118,10 @@ pub(super) fn header_ui(
                     ui.add_space(((row_height - content) / 2.0 - bias).max(0.0));
                     if two_lines {
                         // 两行：车次在上、始发 → 终到在下，靠左对齐。
+                        // 不继承全局表格行距，否则 24 点车次号的留白再叠 8 点会显得空一行。
+                        ui.spacing_mut().item_spacing.y = 0.0;
                         ui.label(bold(&detail.summary.code).size(theme::FONT_CODE));
+                        ui.add_space(DETAIL_TITLE_ROUTE_OFFSET);
                         ui.add(egui::Label::new(
                             RichText::new(&route).size(theme::FONT_BODY),
                         ))
@@ -154,7 +170,9 @@ pub(super) fn header_ui(
         },
     );
     if !compact {
-        ui.add_space(2.0);
+        // 桌面起终点紧随车次号；父 Ui 的全局 item_spacing.y（表格行距 7 / 8 点）
+        // 会在下一个 Label 前自动加上，所以这里只补足到视觉 6 点的差值。
+        ui.add_space(DETAIL_TITLE_ROUTE_GAP - ui.spacing().item_spacing.y);
         ui.label(RichText::new(&route).size(theme::FONT_BODY));
     }
     if let Some(open) = &state.open {
