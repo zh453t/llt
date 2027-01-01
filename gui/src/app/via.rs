@@ -623,9 +623,11 @@ pub(super) fn via_page_ui(
         .frame(frame)
         .backdrop_color(egui::Color32::from_black_alpha(120))
         .show(&ctx, |ui| {
-            // 只给下限，别再压上限：`set_max_width` 会把内容钉在「屏宽 - 48」
-            // 上，正好比经由表「显示里程列」的阈值（300 点）少半格，里程列就没了。
-            ui.set_min_size(inner);
+            // 与列设置弹窗同一个坑：Area 会按 id 记忆尺寸，而经由表用 exact 列宽
+            // 跟着 ui.available_width() 铺满；不把内容宽度钉死在 inner.x 上，每次
+            // 测量都会把弹窗再撑宽一圈，几帧内就会长到超出窗口。
+            ui.set_width(inner.x);
+            ui.set_min_height(inner.y);
             close = via_page_content_ui(ui, detail, &extras.via, stations_only, compact, touch);
         });
     if close || response.should_close() {
