@@ -25,7 +25,7 @@
 | `gui/src/files.rs` | 文件选择器桥接（桌面/Android） | 导入导出选文件 |
 | `gui/src/clock.rs` | 可注入的今天/钟点/时间戳/备份时间戳 | 任何需要「现在」的新代码 |
 | `gui/src/test_ui.rs` | `#[cfg(test)]` 无头 kittest Harness（字体、主题、缺字策略） | 新增 kittest 测试辅助 |
-| `gui/examples/inspect_client.rs` | 运行中 GUI 的 inspection 协议客户端：树/点击/输入/尺寸/截图/smoke | 场景脚本调试、扩展 `scenario.ps1` |
+| `gui/examples/inspect_client.rs` | 运行中 GUI 的 inspection 协议客户端：树/点击/滚动/输入/尺寸/截图/smoke | 场景脚本调试、扩展 `scenario.ps1` |
 | `android/` | 独立 Cargo 包：NativeActivity、JNI、Kotlin、Gradle、`Platform` 的 Android 组装 | 仅 Android 平台层/打包 |
 | `crates/llt-i18n` | 三语界面文案（`data/i18n/ui.tsv` → `Key` / `text`）、数据译表（`data/i18n/*.tsv`）与系统语言标签解析 | 新增界面文案、补数据译表、加语言、改系统语言回落 |
 | `crates/lltdb` | 只读 SQLite 查询语义：开行、跨天、同城、经由、票价、直达/中转 | 查询口径与 SQL |
@@ -95,5 +95,6 @@
 - `pwsh -File scripts/debug/scenario.ps1 ...`：起 inspection 版 GUI（固定配置/时钟/离线），跑
   `inspect_client smoke` 并断言界面树 + 截图到 `out/agent/...`；`-KeepOpen` 保留进程供手工
   `inspect_client` 命令调试（见 `scripts/debug/README.md`）。
-- `scripts/debug/*.ps1`：旧 Win32 置前/点击/截图路径，远程会话不可靠时优先上面的协议路径。
+- `scripts/debug/*.ps1`：旧 Win32 置前/点击/截图路径，远程会话不可靠时优先上面的协议路径；
+  Android 真机 / 模拟器的安装、截图、点击、滑动、按键用 `scripts/debug/android.ps1`（不改系统显示设置）。
 - `cargo test --workspace` 默认用 `fixtures/`；`LLT_TEST_DB` 可切换真实 `out/timetable` 库验证。

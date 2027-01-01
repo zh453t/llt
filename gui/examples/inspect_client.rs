@@ -10,7 +10,8 @@
 //! inspect_client --addr 127.0.0.1:5719 tree [--grep 文本] [--all]
 //! inspect_client --addr 127.0.0.1:5719 shot out/shot.png [--scale 1.0]
 //! inspect_client --addr 127.0.0.1:5719 resize 1280 800
-//! inspect_client --addr 127.0.0.1:5719 click "路线" [--contains]
+//! inspect_client --addr 127.0.0.1:5719 click "路线" [--clickable] [--exact]
+//! inspect_client --addr 127.0.0.1:5719 scroll 400 [--at X,Y]
 //! inspect_client --addr 127.0.0.1:5719 type "北京南"
 //! inspect_client --addr 127.0.0.1:5719 key enter
 //! inspect_client --addr 127.0.0.1:5719 smoke --out out/agent/smoke
@@ -26,7 +27,10 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail};
 use egui_inspection::protocol::read_handshake;
 use egui_inspection::{Request, Response, read_message, write_message};
-use llt_gui::egui::{Event, Key, Modifiers, PointerButton, Pos2, accesskit};
+use llt_gui::egui::{
+    Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, TouchPhase, Vec2,
+    accesskit,
+};
 
 const DEFAULT_ADDR: &str = "127.0.0.1:5719";
 const DEFAULT_WAIT: Duration = Duration::from_secs(15);
@@ -194,6 +198,19 @@ impl Client {
             modifiers: Modifiers::NONE,
         }])
     }
+
+    /// 把指针移到 `pos` 上滚轮滚动 `dy` 逻辑点（正值向下滚，显示更下方的内容）。
+    fn scroll(&mut self, dy: f32, pos: Pos2) -> Result<()> {
+        self.apply_events(vec![Event::PointerMoved(pos)])?;
+        // egui 的 delta 表示「内容移动方向」：内容往上移才是向下翻页，所以取负。
+        self.apply_events(vec![Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, -dy),
+            phase: TouchPhase::Move,
+            source: MouseWheelSource::Wheel,
+            modifiers: Modifiers::NONE,
+        }])
+    }
 }
 
 struct TreeSnapshot {
@@ -238,6 +255,34 @@ impl TreeSnapshot {
                 && node.role() != accesskit::Role::Label
                 && node.role() != accesskit::Role::TextInput
         })
+    }
+
+    /// 界面里所有节点矩形的并集中心：没显式给 `--at` 时的滚动落点。
+    fn viewport_center(&self) -> Pos2 {
+        let mut rect: Option<accesskit::Rect> = None;
+        for (_, node) in &self.nodes {
+            let Some(bounds) = node.bounds() else {
+                continue;
+            };
+            rect = Some(match rect {
+                None => bounds,
+                Some(current) => {
+                    let mut merged = current;
+                    merged.x0 = merged.x0.min(bounds.x0);
+                    merged.y0 = merged.y0.min(bounds.y0);
+                    merged.x1 = merged.x1.max(bounds.x1);
+                    merged.y1 = merged.y1.max(bounds.y1);
+                    merged
+                }
+            });
+        }
+        match rect {
+            Some(rect) if rect.width() > 0.0 && rect.height() > 0.0 => Pos2::new(
+                ((rect.x0 + rect.x1) * 0.5) as f32,
+                ((rect.y0 + rect.y1) * 0.5) as f32,
+            ),
+            _ => Pos2::new(200.0, 200.0),
+        }
     }
 
     fn assert_text(&self, needle: &str) -> Result<()> {
@@ -366,7 +411,10 @@ fn parse_args(args: Vec<String>) -> Result<Parsed> {
             wait = Duration::from_millis(value.parse().context("--wait 要毫秒数")?);
         } else if arg.starts_with("--") {
             // 选项值：`--out DIR` 或裸开关 `--exact` / `--all`
-            let takes_value = matches!(arg.as_str(), "--grep" | "--out" | "--scale" | "--locale");
+            let takes_value = matches!(
+                arg.as_str(),
+                "--grep" | "--out" | "--scale" | "--locale" | "--at"
+            );
             let value = takes_value.then(|| iter.next()).flatten();
             flags.push((arg, value));
         } else {
@@ -396,10 +444,9 @@ impl Parsed {
 
 fn run() -> Result<()> {
     let parsed = parse_args(std::env::args().skip(1).collect())?;
-    let command =
-        parsed.params.first().map(String::as_str).context(
-            "缺少命令（info / tree / shot / resize / click / type / key / wait / smoke）",
-        )?;
+    let command = parsed.params.first().map(String::as_str).context(
+        "缺少命令（info / tree / shot / resize / click / scroll / type / key / wait / smoke）",
+    )?;
     if command == "wait" {
         // 只等端口来说话，不读别的。
         let mut client = Client::connect(&parsed.addr, parsed.wait)?;
@@ -454,9 +501,45 @@ fn run() -> Result<()> {
             let needle = parsed
                 .params
                 .get(1)
-                .context("click 需要文字：click <文本>")?;
-            client.click_text(needle, parsed.has("--exact"), false)?;
+                .context("click 需要文字：click <文本> [--clickable] [--exact]")?;
+            client.click_text(needle, parsed.has("--exact"), parsed.has("--clickable"))?;
             println!("已点击「{needle}」");
+        }
+        "scroll" => {
+            let dy: f32 = parsed
+                .params
+                .get(1)
+                .context("scroll 需要滚动量：scroll <dy> [--at X,Y]")?
+                .parse()
+                .context("滚动量要数字")?;
+            let pos = match parsed.flag("--at").and_then(|value| value) {
+                Some(at) => {
+                    let mut parts = at.split(',');
+                    let x: f32 = parts
+                        .next()
+                        .context("--at 要 X,Y")?
+                        .parse()
+                        .context("--at 的 X 要数字")?;
+                    let y: f32 = parts
+                        .next()
+                        .context("--at 要 X,Y")?
+                        .parse()
+                        .context("--at 的 Y 要数字")?;
+                    Pos2::new(x, y)
+                }
+                None => {
+                    // 也接受位置参数：scroll <dy> <x> <y>。
+                    match (parsed.params.get(2), parsed.params.get(3)) {
+                        (Some(x), Some(y)) => Pos2::new(
+                            x.parse().context("X 要数字")?,
+                            y.parse().context("Y 要数字")?,
+                        ),
+                        _ => client.tree()?.viewport_center(),
+                    }
+                }
+            };
+            client.scroll(dy, pos)?;
+            println!("已滚动 {dy} 点（落点 {:.0},{:.0}）", pos.x, pos.y);
         }
         "type" => {
             let text = parsed.params.get(1).context("type 需要文字：type <文本>")?;
@@ -512,7 +595,10 @@ struct SmokeText {
     link_prefix: &'static str,
     link_contains: &'static str,
     run_plan: &'static str,
+    /// 桌面详情面板的关闭按钮。
     close: &'static str,
+    /// 触摸整页详情的返回按钮（`-Touch` 时没有 `close`）。
+    back: &'static str,
 }
 
 impl SmokeText {
@@ -527,16 +613,19 @@ impl SmokeText {
                 link_contains: "train details",
                 run_plan: "Running calendar",
                 close: "Close",
+                back: "Back",
             },
             "ja" => Self {
                 tabs: ["駅間", "列車", "駅", "設定"],
                 placeholders: ["出発駅", "到着駅"],
                 route_view: "路線",
-                depart_after: "出発はこれ以降",
+                // 触摸摘要里中间夹着时间（「出発は 12:01 以降」），只匹配前缀兼容桌面与触摸。
+                depart_after: "出発は",
                 link_prefix: "",
                 link_contains: "列車詳細を開く",
                 run_plan: "運転計画",
                 close: "閉じる",
+                back: "戻る",
             },
             _ => Self {
                 tabs: ["站站", "车次", "车站", "设置"],
@@ -547,6 +636,7 @@ impl SmokeText {
                 link_contains: "车次详情",
                 run_plan: "开行计划",
                 close: "关闭",
+                back: "返回",
             },
         }
     }
@@ -620,8 +710,11 @@ fn smoke(client: &mut Client, out: &Path, text: SmokeText) -> Result<()> {
     let tree = client.tree()?;
     tree.assert_text(text.run_plan)
         .context("打开车次详情后没有开行计划月历")?;
-    tree.assert_text(text.close)
-        .context("打开车次详情后没有关闭按钮")?;
+    // 桌面详情是面板（「关闭」），触摸详情是整页（「返回」）。
+    if tree.find_text(text.close, false).is_none() {
+        tree.assert_text(text.back)
+            .context("打开车次详情后没有关闭 / 返回按钮")?;
+    }
     client.screenshot(&out.join("04-detail.png"), 1.0)?;
 
     println!("smoke 通过，截图在 {}", out.display());

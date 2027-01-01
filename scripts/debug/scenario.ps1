@@ -28,10 +28,16 @@
     数据语言（follow_ui / zh-cn / en / ja）；不填沿用默认跟随界面。
 
 .PARAMETER Today
-    固定「今天」（YYYY-MM-DD），默认 2026-11-08。
+    固定「今天」（YYYY-MM-DD），默认 2026-12-29。
+    该日期同时落在 fixture（2026-01-01..2026-12-31）与完整库（车次 date_from
+    自 2026-12-28 起）的有效范围内，避免完整库上查到「全车不开行」导致路线视图为空。
 
 .PARAMETER Now
     固定当前钟点（HH:MM），默认 12:00。
+
+.PARAMETER Touch
+    按触摸屏（LLT_TOUCH=1）启动，复现手机布局（底栏标签页、整页详情、触摸参数区）；
+    不填时沿用外部 LLT_TOUCH（未设即桌面鼠标布局）。
 
 .PARAMETER Database
     时刻表数据库路径；缺省用 out\timetable\llt-timetable.sqlite。
@@ -66,8 +72,9 @@ param(
     [int]$Height = 800,
     [string]$OutDir,
     [string]$Database,
-    [string]$Today = '2026-11-08',
+    [string]$Today = '2026-12-29',
     [string]$Now = '12:00',
+    [switch]$Touch,
     [switch]$SkipBuild,
     [switch]$KeepOpen
 )
@@ -211,6 +218,7 @@ $envOverrides = @{
     LLT_NOW         = $Now
     LLT_OFFLINE     = '1'
 }
+if ($Touch) { $envOverrides['LLT_TOUCH'] = '1' }
 $savedEnv = @{}
 $proc = $null
 $ok = $false
@@ -228,7 +236,8 @@ try {
             [Environment]::SetEnvironmentVariable($name, $savedEnv[$name], 'Process')
         }
     }
-    Write-Host "==> 已启动 llt-gui（pid $($proc.Id)，inspection $addr，今天 $Today $Now，主题 $Theme，${Width}×${Height}）"
+    $pointerLabel = if ($Touch) { '触摸' } elseif ($env:LLT_TOUCH) { '触摸（继承 LLT_TOUCH）' } else { '鼠标' }
+    Write-Host "==> 已启动 llt-gui（pid $($proc.Id)，inspection $addr，今天 $Today $Now，主题 $Theme，${Width}×${Height}，$pointerLabel）"
 
     function Invoke-Client([string[]]$ClientArgs) {
         & $clientExe @ClientArgs
