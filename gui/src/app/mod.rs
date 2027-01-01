@@ -5579,7 +5579,7 @@ impl LltApp {
                     // 扣掉纵向滚动条：内容正好铺满可用宽度时，最后那一列会被滚动条蓋掉一截。
                     let viewport = ui.available_width() - TABLE_SCROLL_BAR;
                     let stale = column_layout_stale(ui, "train_stops");
-                    let natural = stops_table_width(stop_columns.as_deref(), viewport);
+                    let natural = stops_table_width(ui, stop_columns.as_deref(), viewport);
                     // 用户把列拖宽后表格内容宽度要跟上去；窗口尺寸变了的那一帧
                     // 回到自然宽度，让列重新自适应。
                     let needed = if stale {
@@ -5775,7 +5775,7 @@ impl LltApp {
                         // 扣掉纵向滚动条：内容正好铺满可用宽度时，最后那一列会被滚动条蓋掉一截。
                         let viewport = ui.available_width() - TABLE_SCROLL_BAR;
                         let stale = column_layout_stale(ui, "train_stops");
-                        let natural = stops_table_width(stop_columns.as_deref(), viewport);
+                        let natural = stops_table_width(ui, stop_columns.as_deref(), viewport);
                         // 用户把列拖宽后表格内容宽度要跟上去；窗口尺寸变了的那一帧
                         // 回到自然宽度，让列重新自适应。
                         let needed = if stale {
@@ -5899,26 +5899,50 @@ impl LltApp {
                 );
         });
         ui.add_space(theme::GAP_XS);
-        // 图例行：「只看车站」在左，图例靠右。
-        ui.scope(|ui| {
-            ui.spacing_mut().interact_size.y = theme::chip_height();
-            egui::Sides::new()
-                .height(theme::chip_height())
-                .extend()
-                .show(
-                    ui,
-                    |ui| {
-                        ui.checkbox(
-                            &mut stations_only,
-                            meta(i18n::tr(ui.ctx(), TrKey::AppStationsOnly)),
-                        );
-                    },
-                    |ui| {
-                        ui.spacing_mut().item_spacing.x = theme::GAP_XS;
-                        via_legend_ui(ui);
-                    },
+        // 图例行：「只看车站」在左，图例靠右。英文 / 日文图例更宽，栏内放不下时
+        // 先把图例整体换到下一行按项折行，别在分栏右侧互相挤压 / 裁切。
+        let legend_width = via_legend_width(ui);
+        let stations_width = via_stations_only_reserve(ui);
+        if stations_width + theme::GAP_S + legend_width <= ui.available_width() {
+            ui.scope(|ui| {
+                ui.spacing_mut().interact_size.y = theme::chip_height();
+                egui::Sides::new()
+                    .height(theme::chip_height())
+                    .extend()
+                    .show(
+                        ui,
+                        |ui| {
+                            ui.checkbox(
+                                &mut stations_only,
+                                meta(i18n::tr(ui.ctx(), TrKey::AppStationsOnly)),
+                            );
+                        },
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+                            via_legend_ui(ui);
+                        },
+                    );
+            });
+        } else {
+            ui.scope(|ui| {
+                ui.spacing_mut().interact_size.y = theme::chip_height();
+                ui.checkbox(
+                    &mut stations_only,
+                    meta(i18n::tr(ui.ctx(), TrKey::AppStationsOnly)),
                 );
-        });
+            });
+            ui.add_space(theme::GAP_XS);
+            let line = ui
+                .ctx()
+                .fonts_mut(|fonts| fonts.row_height(&theme::meta_font()));
+            ui.scope(|ui| {
+                ui.spacing_mut().interact_size.y = line;
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+                    via_legend_ui(ui);
+                });
+            });
+        }
         ui.add_space(theme::GAP_XS);
         // 高度按整行取整（同经由弹窗），避免表格底部出现半截行。
         let height = ui.available_height();
@@ -6874,7 +6898,13 @@ impl LltApp {
         let width = (screen.x - outer_margin * 2.0 - inner_margin * 2.0).clamp(240.0, 480.0);
         // 五项条件一屏放得下就别把弹窗拉得太高，让后面的行程卡片还看得见；
         // 横屏高度不够时 body 走滚动，底部按钮始终留在可见区。
-        let sheet_height = (screen.y * 0.46).clamp(280.0, 400.0);
+        // 英 / 日文窄屏下表单标签改到控件上方（逐行堆叠），多给一点高度让五项仍能看全。
+        let stacked = route::custom_form_stacked(width, i18n::locale(ctx));
+        let sheet_height = if stacked {
+            (screen.y * 0.60).clamp(280.0, 460.0)
+        } else {
+            (screen.y * 0.46).clamp(280.0, 400.0)
+        };
         let header_height = theme::control_height();
         let footer_height = theme::bar_height();
         let body_height = (sheet_height

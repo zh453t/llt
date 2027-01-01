@@ -658,12 +658,8 @@ pub(super) fn extras_ui(
         let cars: Vec<String> = dining.iter().map(|car| car.display(data_locale)).collect();
         let text = cars.join(llt_i18n::ui::list_separator(data_locale));
         detail_row(ui, i18n::tr(ui.ctx(), TrKey::DetailDiningLabel), |ui| {
-            ui.add(
-                egui::Label::new(RichText::new(&text).size(theme::FONT_BODY))
-                    .truncate()
-                    .show_tooltip_when_elided(false),
-            )
-            .on_hover_text(text);
+            ui.add(egui::Label::new(RichText::new(&text).size(theme::FONT_BODY)).wrap())
+                .on_hover_text(text);
         });
     }
 
@@ -898,7 +894,10 @@ pub(super) fn run_plan_ui(
     }
 
     ui.add_space(theme::GAP_XS);
-    ui.horizontal(|ui| {
+    // 图例四项在英文下有一百多点宽，窄屏（347/420）必须按项换行；每项是单独一个
+    // 控件（色块 + 文字一起画），`horizontal_wrapped` 才能在项与项之间折行，
+    // 不会把「Out of range / Expired」拆成两半，也不会让「Queried date」伸出右缘被裁。
+    ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = theme::GAP_XS;
         legend_swatch(
             ui,
@@ -950,6 +949,8 @@ pub(super) enum SwatchKind {
     Plain,
 }
 
+/// 一个图例项：小方块 + 文字作为**单个控件**排版，外层 `horizontal_wrapped` 才能
+/// 在项与项之间换行（两段独立控件会被拆开，甚至整项伸出右缘）。
 pub(super) fn legend_swatch(
     ui: &mut Ui,
     kind: SwatchKind,
@@ -957,31 +958,58 @@ pub(super) fn legend_swatch(
     color: Color32,
     text: &str,
 ) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(11.0, 11.0), Sense::hover());
+    let font = theme::meta_font();
+    let swatch = 11.0;
+    let gap = theme::GAP_XS;
+    let text_width = ui.ctx().fonts_mut(|fonts| {
+        fonts
+            .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::PLACEHOLDER)
+            .size()
+            .x
+    });
+    let height = ui
+        .ctx()
+        .fonts_mut(|fonts| fonts.row_height(&font))
+        .max(swatch);
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(swatch + gap + text_width, height),
+        Sense::hover(),
+    );
+    let swatch_rect = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + swatch * 0.5, rect.center().y),
+        egui::vec2(swatch, swatch),
+    );
     let painter = ui.painter();
     match kind {
         SwatchKind::Filled => {
-            painter.rect_filled(rect, 3.0, fill);
+            painter.rect_filled(swatch_rect, 3.0, fill);
         }
         SwatchKind::Struck => {
             painter.line_segment(
                 [
-                    egui::pos2(rect.left() + 1.0, rect.bottom() - 1.0),
-                    egui::pos2(rect.right() - 1.0, rect.top() + 1.0),
+                    egui::pos2(swatch_rect.left() + 1.0, swatch_rect.bottom() - 1.0),
+                    egui::pos2(swatch_rect.right() - 1.0, swatch_rect.top() + 1.0),
                 ],
                 egui::Stroke::new(1.5, color),
             );
         }
         SwatchKind::Plain => {
             painter.rect_stroke(
-                rect,
+                swatch_rect,
                 3.0,
                 egui::Stroke::new(1.0, color),
                 egui::StrokeKind::Inside,
             );
         }
     }
-    ui.label(meta(text).color(color));
+    painter.text(
+        egui::pos2(rect.left() + swatch + gap, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        text,
+        font,
+        color,
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), text));
 }
 
 /// `yyyymm` 前后挪若干个月。
@@ -1419,6 +1447,75 @@ mod tests {
                 .iter()
                 .any(|label| label == "开行 2026-11-01 ~ 2026-11-30"),
             "在线时刻表不画开行计划，也不画开行区间：{labels:?}"
+        );
+    }
+
+    /// 英文开行计划图例在 347 点触摸宽度下必须按项换行，不能把「Queried date」裁到右缘外。
+    #[test]
+    fn run_plan_legend_wraps_inside_narrow_english_width() {
+        fn collect_text(shape: &egui::Shape, out: &mut Vec<egui::epaint::TextShape>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.clone()),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect_text(shape, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        theme::install(&ctx, theme::Pointer::Mouse);
+        i18n::install(&ctx, Locale::En, Locale::En);
+        let mut train = summary(20261101, 20261130);
+        train.rule_index = Some(1);
+        let rules = std::collections::HashMap::from([(
+            1,
+            TrainRule {
+                period: 7,
+                mask: 15,
+            },
+        )]);
+        let mut month = 0;
+        let mut output = ctx.run_ui(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(347.0, 520.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        let mut plan = RunPlan {
+                            rules: &rules,
+                            month: &mut month,
+                            available: true,
+                        };
+                        run_plan_ui(ui, &train, &mut plan, true, 20261110);
+                    },
+                );
+            });
+        });
+        output.textures_delta.clear();
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            collect_text(&clipped.shape, &mut texts);
+        }
+        let find = |label: &str| {
+            texts
+                .iter()
+                .find(|text| text.galley.text() == label)
+                .unwrap_or_else(|| panic!("图例里没有「{label}」"))
+        };
+        let running = find("Running");
+        let queried = find("Queried date");
+        let right = queried.pos.x + queried.galley.size().x;
+        assert!(
+            right <= 347.0 + 0.5,
+            "Queried date 右缘 {right:.1} 超出 347 点宽度"
+        );
+        assert!(
+            queried.pos.y > running.pos.y + 4.0,
+            "窄屏图例应换到下一行（Running y={}，Queried date y={}）",
+            running.pos.y,
+            queried.pos.y
         );
     }
 }

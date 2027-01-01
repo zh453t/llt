@@ -1457,10 +1457,14 @@ fn primary_row_ui(ui: &mut Ui, primary: &Primary<'_>, selected: bool) -> Option<
                 i18n::tr(ui.ctx(), TrKey::RouteDirect).to_owned()
             };
             let times = format!("{depart} → {}", timed_text(arrive, arrive_min, base));
+            // 右端标签/历时固定完整显示，左侧时刻车次 / 站名在窄列里截断：
+            // 以前用 `extend()` 时两侧各自按自然宽度从左右画，英文长站名会直接压到
+            // 右侧文字上（`Beijing South → Shanghai HongqiaoFirst leg 5h 42m`）。
             egui::Sides::new()
                 .height(line_height)
                 .spacing(theme::GAP_S)
-                .extend()
+                .shrink_right()
+                .truncate()
                 .show(
                     ui,
                     |ui| {
@@ -1474,11 +1478,12 @@ fn primary_row_ui(ui: &mut Ui, primary: &Primary<'_>, selected: bool) -> Option<
             egui::Sides::new()
                 .height(line_height)
                 .spacing(theme::GAP_S)
-                .extend()
+                .shrink_left()
+                .truncate()
                 .show(
                     ui,
                     |ui| {
-                        ui.label(meta(station_text).weak());
+                        ui.add(egui::Label::new(meta(&station_text).weak()).truncate());
                     },
                     |ui| {
                         ui.label(meta(metric).weak());
@@ -2021,6 +2026,20 @@ const CUSTOM_FORM_THREE_COLS_MIN_WIDTH: f32 = 780.0;
 /// 定制条件区可用宽 ≥ 它时横排两列；更窄（触摸竖屏）维持逐行表单。
 const CUSTOM_FORM_TWO_COLS_MIN_WIDTH: f32 = 600.0;
 
+/// 英文 / 日文界面下，条件区窄于它就把标签挪到控件上方（逐行堆叠）。
+///
+/// 非中文标签列 [`theme::CUSTOM_FORM_LABEL_WIDTH_INTL`] 已经占 112 点；在 347 / 420
+/// 点触摸屏的弹窗内容宽只有 290–360 点，留给控件的宽度连发车窗的两对时分格与
+/// 等级多选都放不下，会被挤到折行、再被滚动区裁掉。中文标签列只有 56 点，保持
+/// 原来的左标签右控件布局不变。取 380：比 420 屏弹窗内容宽（约 360）再宽一档，
+/// 避免弹窗高度判断与实际表单可用宽在边界上不一致。
+const CUSTOM_FORM_STACK_MIN_WIDTH: f32 = 380.0;
+
+/// 当前可用宽与界面语言下，定制表单是否改成「标签在控件上方」的逐行排法。
+pub(crate) fn custom_form_stacked(width: f32, locale: Locale) -> bool {
+    locale != Locale::ZhCn && width < CUSTOM_FORM_STACK_MIN_WIDTH
+}
+
 /// 接续发车这格剩余宽小于它时，小时 / 分钟格收到 [`theme::CLOCK_DRAG_WIDTH`]。
 const CUSTOM_CLOCK_COMPACT_WIDTH: f32 = 300.0;
 
@@ -2100,6 +2119,7 @@ pub(crate) fn custom_form_ui(
     let lbl_wait = ui_text(TrKey::RouteMinWaitLabel, locale);
     let label_width = theme::custom_form_label_width(locale);
     let extra_label = label_width - theme::CUSTOM_FORM_LABEL_WIDTH;
+    let stacked = custom_form_stacked(width, locale);
     if width >= CUSTOM_FORM_THREE_COLS_MIN_WIDTH + extra_label * 3.0 {
         // 宽屏：左列换乘站（含同城勾选与解析结果下一行），中列接续等级 + 车次，
         // 右列发车窗 + 最低时限。
@@ -2140,24 +2160,38 @@ pub(crate) fn custom_form_ui(
             });
         });
     } else {
-        // 窄屏 / 触摸竖屏：仍逐行，标签对齐。
-        form_row_with_width(ui, lbl_station, label_width, |ui| {
+        // 窄屏 / 触摸竖屏：中文按标签列对齐；英 / 日标签太宽时改成标签在控件上方，
+        // 把整行宽度留给时间窗与多选。
+        custom_form_row(ui, lbl_station, label_width, stacked, |ui| {
             custom_station_fields_ui(ui, custom, db, &mut change, false);
         });
-        form_row_with_width(ui, lbl_class, label_width, |ui| {
+        custom_form_row(ui, lbl_class, label_width, stacked, |ui| {
             custom_class_fields_ui(ui, custom, &mut change);
         });
-        form_row_with_width(ui, lbl_depart, label_width, |ui| {
+        custom_form_row(ui, lbl_depart, label_width, stacked, |ui| {
             custom_depart_fields_ui(ui, custom, &mut change);
         });
-        form_row_with_width(ui, lbl_train, label_width, |ui| {
+        custom_form_row(ui, lbl_train, label_width, stacked, |ui| {
             custom_train_fields_ui(ui, custom, &mut change);
         });
-        form_row_with_width(ui, lbl_wait, label_width, |ui| {
+        custom_form_row(ui, lbl_wait, label_width, stacked, |ui| {
             custom_min_wait_fields_ui(ui, custom, &mut change, max_wait_hours);
         });
     }
     change
+}
+
+/// 定制表单的一行：宽屏 / 中文沿用固定标签列，国际语言窄屏把标签放在控件上方。
+fn custom_form_row(ui: &mut Ui, label: &str, width: f32, stacked: bool, add: impl FnOnce(&mut Ui)) {
+    if stacked {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.add(egui::Label::new(meta(label).weak()).wrap());
+            add(ui);
+        });
+    } else {
+        form_row_with_width(ui, label, width, add);
+    }
 }
 
 /// 换乘站输入 + 候选弹层；解析文案由外层按列宽度决定同行还是放下一行。
@@ -2679,7 +2713,7 @@ fn fare_total_ui(ui: &mut Ui, route: &Route, online: Option<OnlineView<'_>>) {
 fn station_ui(ui: &mut Ui, station: &str, time: &str, minute: i64, base: i64) {
     let clock = timed_text(time, minute, base);
     let shown = llt_i18n::data::place(i18n::data_locale(ui.ctx()), station);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label(bold(shown));
         ui.spacing_mut().item_spacing.x = theme::GAP_XS;
         ui.label(theme::mono(clock));
@@ -4752,6 +4786,144 @@ mod tests {
         harness.get_by_label("返回路线").click();
         harness.run();
         assert!(!harness.state().custom.open, "再点退回自动路线");
+    }
+
+    /// 英文路线树一级行：长站名在窄左栏里必须截断，不能和右侧历时相撞。
+    #[test]
+    fn english_tree_row_truncates_station_before_duration() {
+        fn collect_text(shape: &egui::Shape, out: &mut Vec<egui::epaint::TextShape>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.clone()),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect_text(shape, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let route = Route {
+            legs: vec![Leg {
+                train_index: 1,
+                train: "G1".to_owned(),
+                from_station: "北京南".to_owned(),
+                from_index: 10,
+                to_station: "上海虹桥".to_owned(),
+                to_index: 20,
+                depart: "06:14".to_owned(),
+                arrive: "11:56".to_owned(),
+                depart_min: clock_min("06:14"),
+                arrive_min: clock_min("11:56"),
+                duration_min: 342,
+                running: true,
+                wait_min: None,
+                seat_mask: 48,
+                fare: None,
+            }],
+        };
+        let routes = vec![route];
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx, &[], Locale::En);
+        i18n::install(&ctx, Locale::En, Locale::En);
+        theme::install(&ctx, theme::Pointer::Mouse);
+        let mut output = ctx.run_ui(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(700.0, 420.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        let mut state = RouteState::default();
+                        let _ = cards_ui(ui, &routes, &mut state, None, None, CardHeader::None);
+                    },
+                );
+            });
+        });
+        output.textures_delta.clear();
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            collect_text(&clipped.shape, &mut texts);
+        }
+        let station = texts
+            .iter()
+            .find(|text| text.galley.text().starts_with("Beijing South"))
+            .expect("应画出英文站名行");
+        let metric = texts
+            .iter()
+            .find(|text| text.galley.text().starts_with("Total "))
+            .expect("应画出英文全程历时");
+        let station_right = station.visual_bounding_rect().right();
+        let metric_left = metric.visual_bounding_rect().left();
+        assert!(
+            station_right + 1.0 <= metric_left,
+            "站名（右缘 {station_right:.1}）不应压到历时（左缘 {metric_left:.1}）：{} / {}",
+            station.galley.text(),
+            metric.galley.text()
+        );
+    }
+
+    /// 英文窄屏（291 点）定制表单：标签应在控件上方，控件整行不超出可用宽。
+    #[test]
+    fn english_narrow_custom_form_stacks_labels_above_controls() {
+        fn collect_text(shape: &egui::Shape, out: &mut Vec<egui::epaint::TextShape>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.clone()),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect_text(shape, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        theme::install(&ctx, theme::Pointer::Mouse);
+        i18n::install(&ctx, Locale::En, Locale::En);
+        let mut custom = CustomState::default();
+        let mut left = 0.0;
+        let mut output = ctx.run_ui(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(291.0, 600.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        left = ui.cursor().left();
+                        let _ = custom_form_ui(ui, &mut custom, None, 14, true);
+                    },
+                );
+            });
+        });
+        output.textures_delta.clear();
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            collect_text(&clipped.shape, &mut texts);
+        }
+        let label = texts
+            .iter()
+            .find(|text| text.galley.text() == "Connecting depart")
+            .expect("应画出接续发车标签");
+        let hour = texts
+            .iter()
+            .find(|text| text.galley.text() == "23")
+            .expect("应画出结束时间的小时格");
+        assert!(
+            hour.pos.y > label.pos.y + 8.0,
+            "窄屏英文表单里标签应在时间控件上方（标签 y={}，控件 y={}）",
+            label.pos.y,
+            hour.pos.y
+        );
+        for text in &texts {
+            if text.galley.text().is_empty() {
+                continue;
+            }
+            let rect = text.visual_bounding_rect();
+            assert!(
+                rect.right().is_finite() && rect.right() <= left + 291.0 + 0.5,
+                "控件文字「{}」右缘 {:.1} 超出可用宽 {:.1}",
+                text.galley.text(),
+                rect.right(),
+                left + 291.0
+            );
+        }
     }
 
     #[test]

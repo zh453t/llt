@@ -2,14 +2,38 @@
 
 use super::*;
 
-/// 停站表要占多宽：列比可用宽度窄时就是可用宽度（铺满），否则是各列自然宽度之和。
-pub(super) fn stops_table_width(custom: Option<&[columns::StopColumn]>, content_width: f32) -> f32 {
-    let specs = table_specs(
+/// 停站表的列描述：在 `columns::spec` 的自然宽度上再兜住当前语言表头的宽度。
+///
+/// 英文表头 `Section speed` / `Distance` 比中文 / 日文长，按正文数字宽度取的列宽
+/// 会让表头被裁；这里按实际排出来的表头宽度补足（含左右内边距）。列多时整表
+/// 变宽由外层两向滚动区承接，表头至少能读全。
+fn stop_specs(
+    ui: &Ui,
+    custom: Option<&[columns::StopColumn]>,
+    content_width: f32,
+) -> Vec<columns::Spec<columns::StopColumn>> {
+    let mut specs = table_specs(
         custom,
         columns::StopColumn::auto,
         columns::StopColumn::spec,
         content_width,
     );
+    let head_font = egui::FontId::new(theme::FONT_META, fonts::bold_family());
+    for spec in &mut specs {
+        let head = i18n::tr(ui.ctx(), spec.head);
+        let needed = text_width(ui, head, head_font.clone()) + theme::CELL_PAD_X * 2.0 + 1.0;
+        spec.width = spec.width.max(needed);
+    }
+    specs
+}
+
+/// 停站表要占多宽：列比可用宽度窄时就是可用宽度（铺满），否则是各列自然宽度之和。
+pub(super) fn stops_table_width(
+    ui: &Ui,
+    custom: Option<&[columns::StopColumn]>,
+    content_width: f32,
+) -> f32 {
+    let specs = stop_specs(ui, custom, content_width);
     let (_, total) = column_widths(&specs, content_width, theme::CELL_GAP_X);
     total
 }
@@ -105,8 +129,10 @@ pub(super) struct StopRowPlan {
     pub(super) heights: Vec<f32>,
     /// 标记是否并排；`false` 时换行。
     pub(super) inline: Vec<bool>,
-    /// 上面那一条的高度（= 普通行高），换行行里站名与其余列都居中在这一条里。
-    pub(super) band: f32,
+    /// 站名格的高度：普通行等于 `band`，长英文站名折行时更高，其余列仍居中在站名这一条里。
+    pub(super) station_bands: Vec<f32>,
+    /// 站名实际排了几行（1 = 不折行，沿用截断路径）。
+    pub(super) station_lines: Vec<usize>,
 }
 
 impl StopRowPlan {
@@ -120,12 +146,15 @@ impl StopRowPlan {
         let band = theme::detail_row_height();
         let mut heights = vec![band; stops.len()];
         let mut inline = vec![true; stops.len()];
+        let mut station_bands = vec![band; stops.len()];
+        let mut station_lines = vec![1usize; stops.len()];
         // 没显示站名列就没有标记，也不用量宽度。
         let Some(station_width) = station_width else {
             return Self {
                 heights,
                 inline,
-                band,
+                station_bands,
+                station_lines,
             };
         };
         // 标记行高：按字体量一行 `FONT_META` 文字，外加一点上下余量（主题给的下限兜底）。
@@ -133,28 +162,52 @@ impl StopRowPlan {
             .ctx()
             .fonts_mut(|fonts| fonts.row_height(&egui::FontId::proportional(theme::FONT_META)));
         let marker_line = (meta_row + theme::GAP_XS * 0.5).max(theme::detail_marker_line_height());
+        let body_line = ui
+            .ctx()
+            .fonts_mut(|fonts| fonts.row_height(&egui::FontId::proportional(theme::FONT_BODY)));
+        let wrap_width = station_width.max(1.0);
         for (index, stop) in stops.iter().enumerate() {
+            // 始发 / 终到站名是粗体，量宽度要用粗体字体，否则差出一点就误判换行。
+            let terminal = stop.seq == 1 || Some(stop.seq) == last_seq;
+            let name_family = if terminal {
+                fonts::bold_family()
+            } else {
+                egui::FontFamily::Proportional
+            };
+            let name_font = egui::FontId::new(theme::FONT_BODY, name_family);
+            let station = localized_station(ui, &stop.station);
+            // 英文长站名按列宽折行（行高跟着加高），不再被省略号截成 `Shanghai Ho…`。
+            let rows = ui
+                .ctx()
+                .fonts_mut(|fonts| {
+                    fonts
+                        .layout(
+                            station.to_owned(),
+                            name_font.clone(),
+                            egui::Color32::PLACEHOLDER,
+                            wrap_width,
+                        )
+                        .rows
+                        .len()
+                })
+                .max(1);
+            station_lines[index] = rows;
+            station_bands[index] = band + (rows as f32 - 1.0) * body_line;
+            heights[index] = station_bands[index];
             let Some(badge) = &badges[index] else {
                 continue;
             };
-            // 始发 / 终到站名是粗体，量宽度要用粗体字体，否则差出一点就误判换行。
-            let terminal = stop.seq == 1 || Some(stop.seq) == last_seq;
-            let name_font = if terminal {
-                egui::FontId::new(theme::FONT_BODY, fonts::bold_family())
-            } else {
-                egui::FontId::proportional(theme::FONT_BODY)
-            };
-            let needed =
-                text_width(ui, localized_station(ui, &stop.station), name_font) + badge.width(ui);
+            let needed = text_width(ui, station, name_font) + badge.width(ui);
             if needed > station_width {
                 inline[index] = false;
-                heights[index] = band + marker_line;
+                heights[index] = station_bands[index] + marker_line;
             }
         }
         Self {
             heights,
             inline,
-            band,
+            station_bands,
+            station_lines,
         }
     }
 
@@ -178,7 +231,7 @@ pub(super) fn stops_table_ui(
     content_width: f32,
 ) -> Option<String> {
     use columns::StopColumn as Col;
-    let specs: Vec<columns::Spec<Col>> = table_specs(custom, Col::auto, Col::spec, content_width);
+    let specs: Vec<columns::Spec<Col>> = stop_specs(ui, custom, content_width);
     let spacing = theme::CELL_GAP_X;
     let (widths, _) = column_widths(&specs, content_width, spacing);
     let width = content_width;
@@ -250,9 +303,11 @@ pub(super) fn stops_table_ui(
                         // 详情停站表把这两格留空，不再把同一个钟点重复写两遍。
                         let is_first = index == 0;
                         let is_last = index + 1 == stops.len();
-                        // 换行行：站名与其余列留在上面那一条（`band`）里，标记挂在多出来的
+                        // 换行行：站名与其余列留在上面那一条（`station_bands`）里，标记挂在多出来的
                         // 那条里，所以非站名列要把内容矩形收窄到上面那一条，否则会整格居中。
-                        let band = (!plan.inline[index]).then_some(plan.band);
+                        let station_band = plan.station_bands[index];
+                        let wrap_station = plan.station_lines[index] > 1;
+                        let band = (!plan.inline[index]).then_some(station_band);
                         // 不再按「第 N 天」画跨日分隔线：「天」列本身已经写明第几天，
                         // 那条横线在密集表格里只会和斑马纹、行分隔线抢注意力。
                         for spec in &specs {
@@ -280,39 +335,40 @@ pub(super) fn stops_table_ui(
                                             .as_ref()
                                             .map(|badge| badge.items(ui))
                                             .unwrap_or_default();
+                                        let link = |ui: &mut Ui, clicked: &mut Option<String>| {
+                                            let hit = if wrap_station {
+                                                link_cell_wrapped(ui, text, tip)
+                                            } else {
+                                                link_cell(ui, text, tip)
+                                            };
+                                            if hit {
+                                                *clicked = Some(stop.station.clone());
+                                            }
+                                        };
                                         if plan.inline[index] {
                                             // 并排：站名占掉标记之外的宽度（放得下才走这里）。
                                             // 不用 `ui.horizontal`：它按 `interact_size.y`（触摸 37 点）
                                             // 定高，比停站表行高（28 点）高；多出来的部分被 egui 往下推，
                                             // 站名就沉到格子下缘（见 gui/AGENTS.md）。这里和换行分支
-                                            // 一样按 `plan.band` 显式定高，站名与时刻才在同一条水平线上。
+                                            // 一样按 `station_band` 显式定高，站名与时刻才在同一条水平线上。
                                             if marks.is_empty() {
                                                 ui.allocate_ui_with_layout(
                                                     egui::vec2(
                                                         ui.available_width().max(24.0),
-                                                        plan.band,
+                                                        station_band,
                                                     ),
                                                     cell_layout(),
-                                                    |ui| {
-                                                        if link_cell(ui, text, tip) {
-                                                            clicked = Some(stop.station.clone());
-                                                        }
-                                                    },
+                                                    |ui| link(ui, &mut clicked),
                                                 );
                                             } else {
                                                 egui::Sides::new()
-                                                    .height(plan.band)
+                                                    .height(station_band)
                                                     .spacing(theme::GAP_XS)
                                                     .shrink_left()
                                                     .truncate()
                                                     .show(
                                                         ui,
-                                                        |ui| {
-                                                            if link_cell(ui, text, tip) {
-                                                                clicked =
-                                                                    Some(stop.station.clone());
-                                                            }
-                                                        },
+                                                        |ui| link(ui, &mut clicked),
                                                         |ui| {
                                                             ui.spacing_mut().item_spacing.x =
                                                                 theme::GAP_XS;
@@ -336,13 +392,9 @@ pub(super) fn stops_table_ui(
                                                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                                                 let width = ui.available_width();
                                                 ui.allocate_ui_with_layout(
-                                                    egui::vec2(width, plan.band),
+                                                    egui::vec2(width, station_band),
                                                     cell_layout(),
-                                                    |ui| {
-                                                        if link_cell(ui, text, tip) {
-                                                            clicked = Some(stop.station.clone());
-                                                        }
-                                                    },
+                                                    |ui| link(ui, &mut clicked),
                                                 );
                                                 // 标记那条的高度 = 这一行比普通行多出来的部分。
                                                 let rest = ui.available_height().max(0.0);
@@ -720,6 +772,72 @@ pub(super) mod stops_table_tests {
         assert!(has("区间均速"), "应画出区间均速表头");
         assert!(has("69 km/h"), "无锡行应显示累计均速 69 km/h");
         assert!(has("88 km/h"), "苏州行应显示区间均速 88 km/h");
+    }
+
+    /// 英文停站表：长站名在列宽内折行（不再省略号截断），行高由 `StopRowPlan` 加高。
+    #[test]
+    fn english_station_name_wraps_instead_of_ellipsis() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx, theme::Pointer::Mouse);
+        i18n::install(&ctx, Locale::En, Locale::En);
+        let stops = vec![stop(1, "北京南", "05:50"), stop(2, "上海虹桥", "06:30")];
+        let mut output = ctx.run_ui(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(300.0, 240.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        stops_table_ui(ui, &stops, None, 300.0);
+                    },
+                );
+            });
+        });
+        output.textures_delta.clear();
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            collect_text(&clipped.shape, &mut texts);
+        }
+        let station = texts
+            .iter()
+            .find(|text| text.galley.text().starts_with("Shanghai Hongqiao"))
+            .expect("应画出英文站名");
+        assert!(
+            station.galley.rows.len() > 1,
+            "300 点宽下 Shanghai Hongqiao 应折成两行：rows={} text={:?}",
+            station.galley.rows.len(),
+            station.galley.text()
+        );
+        assert!(
+            !station.galley.text().contains('…'),
+            "折行路径不该再被截成省略号：{:?}",
+            station.galley.text()
+        );
+    }
+
+    /// 英文表头（Section speed / Distance）要按表头实际宽度把列补足，不被裁切。
+    #[test]
+    fn english_stop_headers_fit_their_columns() {
+        use columns::StopColumn as Col;
+        let ctx = egui::Context::default();
+        theme::install(&ctx, theme::Pointer::Mouse);
+        i18n::install(&ctx, Locale::En, Locale::En);
+        let picked = [Col::Station, Col::Km, Col::Speed, Col::IntervalSpeed];
+        let mut output = ctx.run_ui(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let specs = stop_specs(ui, Some(&picked), 320.0);
+                for spec in &specs {
+                    let head = i18n::tr(ui.ctx(), spec.head);
+                    let font = egui::FontId::new(theme::FONT_META, fonts::bold_family());
+                    let needed = text_width(ui, head, font) + theme::CELL_PAD_X * 2.0;
+                    assert!(
+                        spec.width + 0.5 >= needed,
+                        "表头「{head}」需要 {needed:.1} 点，列宽只有 {:.1}",
+                        spec.width
+                    );
+                }
+            });
+        });
+        output.textures_delta.clear();
     }
 }
 

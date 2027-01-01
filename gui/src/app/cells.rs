@@ -23,14 +23,36 @@ pub(crate) fn empty_state(ui: &mut Ui, title: &str, hint: &str) {
 /// 用 `Label` 而不是 `egui::Link`，是为了保留 `.truncate()`——
 /// 窄列里的长站名要截断，链接不能把列撑破。
 pub(crate) fn link_cell(ui: &mut Ui, text: RichText, tip: impl Into<egui::WidgetText>) -> bool {
+    link_cell_impl(ui, text, tip, false)
+}
+
+/// 同 [`link_cell`]，但文字放不下时在列宽内折行（停站表英文长站名用，行高由调用方加高）。
+pub(crate) fn link_cell_wrapped(
+    ui: &mut Ui,
+    text: RichText,
+    tip: impl Into<egui::WidgetText>,
+) -> bool {
+    link_cell_impl(ui, text, tip, true)
+}
+
+fn link_cell_impl(
+    ui: &mut Ui,
+    text: RichText,
+    tip: impl Into<egui::WidgetText>,
+    wrap: bool,
+) -> bool {
     let color = ui.visuals().hyperlink_color;
-    let label = ui.add(
-        egui::Label::new(text.color(color))
+    let text = text.color(color);
+    let widget = if wrap {
+        egui::Label::new(text).wrap().selectable(false)
+    } else {
+        egui::Label::new(text)
             .truncate()
             .selectable(false)
             // 悬停全文由下面的命中区统一给，别让 Label 再叠一层自动提示。
-            .show_tooltip_when_elided(false),
-    );
+            .show_tooltip_when_elided(false)
+    };
+    let label = ui.add(widget);
     // 只有字形本身是入口；命中区向外放宽一点（鼠标 2/4，触摸 6/8），
     // 免得「缩小热区」变成「点不中」。放宽量仍小于行高的一半，不会串到相邻行。
     let pad = theme::link_hot_pad();
@@ -287,7 +309,15 @@ pub(super) fn online_toggle(ui: &mut Ui, enabled: &mut bool, online: &mut Online
 /// 文字自己再折一次只会把一行拆成两半。
 pub(super) fn online_status(ui: &mut Ui, online: &mut OnlineQueries) {
     if let Some(status) = online.status(i18n::locale(ui.ctx())) {
-        ui.add(egui::Label::new(meta(status).weak()).truncate());
+        // 失败原因可能是一整句英文 / 日文，不能截断：超出一行时在可用宽内折行，
+        // 悬停仍可看完整原文（外层 `horizontal_wrapped` 放不下时也会整块挪到下一行）。
+        let hover = status.clone();
+        ui.add(
+            egui::Label::new(meta(&status).weak())
+                .wrap()
+                .selectable(false),
+        )
+        .on_hover_text(hover);
     }
     if online.has_error()
         && ui
@@ -321,14 +351,6 @@ pub(super) fn paint_status_dot(
             egui::Stroke::new(stroke, color),
         );
     }
-}
-
-/// 占一个圆点大小的位置并画出来：图例与状态列用（它们是独立的那一格）。
-pub(super) fn status_dot(ui: &mut Ui, filled: bool, color: Color32) -> egui::Response {
-    let diameter = theme::dot_diameter(theme::FONT_META);
-    let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(diameter), Sense::hover());
-    paint_status_dot(ui.painter(), rect.center(), diameter, filled, color);
-    response
 }
 
 /// 按 `galley` 里 `●` / `○` 的位置补画圆点（那两个字形本身是透明的）。
@@ -425,6 +447,75 @@ pub(super) mod status_dot_tests {
             "空心圈外径 {}，实心圆 {}，两者应当一样大",
             hollow.radius + hollow.stroke.width * 0.5,
             filled.radius
+        );
+    }
+
+    /// 英文失败原因是一整句长文案：在线状态应折行并保留全文，不再被截断。
+    #[test]
+    fn online_failure_status_wraps_instead_of_truncating() {
+        fn collect_text(shape: &egui::Shape, out: &mut Vec<egui::epaint::TextShape>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.clone()),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect_text(shape, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        theme::install(&ctx, theme::Pointer::Mouse);
+        i18n::install(&ctx, Locale::En, Locale::En);
+        let mut online = OnlineQueries::default();
+        let date = jiff::civil::Date::new(2027, 1, 3).unwrap();
+        online.sync(
+            &ctx,
+            None,
+            true,
+            crate::online::QueryId {
+                from: "北京南".to_owned(),
+                to: "上海虹桥".to_owned(),
+                date,
+            },
+            &[crate::online::Key {
+                from: "北京南".to_owned(),
+                to: "上海虹桥".to_owned(),
+                date,
+            }],
+            &HashMap::new(),
+        );
+        online.seed_error_for_test("connection timed out while contacting the timetable service");
+        let mut output = ctx.run_ui(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(220.0, 120.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        ui.horizontal_wrapped(|ui| online_status(ui, &mut online));
+                    },
+                );
+            });
+        });
+        output.textures_delta.clear();
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            collect_text(&clipped.shape, &mut texts);
+        }
+        let status = texts
+            .iter()
+            .find(|text| text.galley.text().contains("online data unavailable"))
+            .expect("应画出失败状态");
+        assert!(
+            status.galley.rows.len() > 1,
+            "220 点宽下长失败句应折行：rows={} text={:?}",
+            status.galley.rows.len(),
+            status.galley.text()
+        );
+        assert!(
+            status.galley.text().contains("timetable service"),
+            "状态文字不能被截掉末尾：{:?}",
+            status.galley.text()
         );
     }
 

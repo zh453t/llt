@@ -10,6 +10,31 @@ pub(super) fn line_set(line: &str) -> std::collections::HashSet<&str> {
         .collect()
 }
 
+/// 经由表显示里程列的最小可用宽。
+///
+/// 以前 300 点就留 76 点里程列，347 点触摸屏上站名与英文线路名只剩一百点出头，
+/// 站名被截成 `Dujakan Blo…`、长线路名横向溢出。低于这个宽度先收起里程列，
+/// 把宽度让给站名与线路名；再宽一点（420 / 桌面分栏）里程列照常显示。
+const VIA_KM_MIN_WIDTH: f32 = 360.0;
+
+/// 经由表里一行线路名的显示文本：跨线站（`A/B`）按 `/` 拆成多行，
+/// 每条原子线路名按数据语言翻译。单条长线路名再由 [`egui::Label::wrap`] 在列宽内换行。
+fn via_line_text(locale: Locale, raw: &str) -> String {
+    if raw.contains('/') {
+        let joined = raw
+            .split('/')
+            .map(str::trim)
+            .filter(|segment| !segment.is_empty())
+            .map(|segment| llt_i18n::data::line(locale, segment))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !joined.is_empty() {
+            return joined;
+        }
+    }
+    llt_i18n::data::line_display_text(locale, raw)
+}
+
 /// 经由表：站点 / 线路 / 里程。
 ///
 /// 三种标记互不干扰：
@@ -37,8 +62,21 @@ pub(super) fn via_table_ui(
         .collect();
 
     let width = ui.available_width();
-    let show_km = width >= 300.0;
-    let station_width = (width * 0.32).clamp(96.0, 132.0) + theme::CELL_PAD_X * 2.0;
+    let show_km = width >= VIA_KM_MIN_WIDTH;
+    let pad2 = theme::CELL_PAD_X * 2.0;
+    // 英文站名比中日文长：多分一点给站名列，不够的长站名在格内折行而不是省略号截断。
+    let station_width = match data_locale {
+        Locale::En => (width * 0.40).clamp(120.0, 180.0),
+        _ => (width * 0.32).clamp(96.0, 132.0),
+    } + pad2;
+    let km_width = 76.0 + pad2;
+    let line_width = (width - station_width - if show_km { km_width } else { 0.0 }).max(96.0);
+    let station_wrap = (station_width - pad2).max(1.0);
+    let line_wrap = (line_width - pad2).max(1.0);
+    let line_texts: Vec<String> = shown
+        .iter()
+        .map(|point| via_line_text(data_locale, &point.line))
+        .collect();
     let header_top = ui.cursor().top();
     // max_height 是「表头 + 表体」的总高度；max_scroll_height 只约束表体。
     let pitch = theme::detail_row_height() + theme::table_row_gap();
@@ -46,6 +84,39 @@ pub(super) fn via_table_ui(
     let line_height = ui
         .ctx()
         .fonts_mut(|fonts| fonts.row_height(&egui::FontId::proportional(theme::FONT_BODY)));
+    let row_height = theme::detail_row_height();
+    let body_font = egui::FontId::proportional(theme::FONT_BODY);
+    // 行高预先按列宽量好：跨线名按 `/` 分行、单条长线路名与英文长站名再按列宽折行，
+    // 行高按最多的那格加高，交给 `heterogeneous_rows` 只画可见行。
+    let heights: Vec<f32> = shown
+        .iter()
+        .enumerate()
+        .map(|(index, point)| {
+            let station_text = llt_i18n::data::place(data_locale, &point.station);
+            let (line_rows, station_rows) = ui.ctx().fonts_mut(|fonts| {
+                let line_rows = fonts
+                    .layout(
+                        line_texts[index].clone(),
+                        body_font.clone(),
+                        egui::Color32::PLACEHOLDER,
+                        line_wrap,
+                    )
+                    .rows
+                    .len();
+                let station_rows = fonts
+                    .layout(
+                        station_text.to_owned(),
+                        body_font.clone(),
+                        egui::Color32::PLACEHOLDER,
+                        station_wrap,
+                    )
+                    .rows
+                    .len();
+                (line_rows, station_rows)
+            });
+            via_rows_height(line_rows.max(station_rows), row_height, line_height)
+        })
+        .collect();
     let body_max = (max_height - theme::detail_header_total()).max(pitch);
     let mut table = TableBuilder::new(ui)
         .id_salt(("via_table", id, salt, width.round() as i32))
@@ -54,10 +125,10 @@ pub(super) fn via_table_ui(
         .min_scrolled_height(0.0)
         .max_scroll_height(body_max)
         .cell_layout(cell_layout())
-        .column(Column::initial(station_width).at_least(96.0))
-        .column(Column::remainder().at_least(96.0));
+        .column(Column::exact(station_width))
+        .column(Column::exact(line_width));
     if show_km {
-        table = table.column(Column::initial(76.0 + theme::CELL_PAD_X * 2.0));
+        table = table.column(Column::exact(km_width));
     }
 
     table
@@ -111,27 +182,22 @@ pub(super) fn via_table_ui(
                         } else {
                             text
                         };
-                        ui.add(
-                            egui::Label::new(text)
-                                .truncate()
-                                .show_tooltip_when_elided(false),
-                        )
-                        .on_hover_text(if point.is_station {
-                            if is_stop {
-                                i18n::tr(ui.ctx(), TrKey::ViaStopHere)
+                        // 长站名在列宽内折行，不再截成 `Dujakan Blo…`；行高已按折行数加高。
+                        ui.add(egui::Label::new(text).wrap())
+                            .on_hover_text(if point.is_station {
+                                if is_stop {
+                                    i18n::tr(ui.ctx(), TrKey::ViaStopHere)
+                                } else {
+                                    i18n::tr(ui.ctx(), TrKey::ViaPassThrough)
+                                }
                             } else {
-                                i18n::tr(ui.ctx(), TrKey::ViaPassThrough)
-                            }
-                        } else {
-                            i18n::tr(ui.ctx(), TrKey::ViaNonPassengerTip)
-                        });
+                                i18n::tr(ui.ctx(), TrKey::ViaNonPassengerTip)
+                            });
                     })
                 });
                 row.col(|ui| {
                     cell_pad(ui, |ui| {
                         let warn = ui.visuals().warn_fg_color;
-                        let line_text = llt_i18n::data::line_display_text(data_locale, &point.line);
-                        let shown_line = line_text.as_str();
                         let tip = if changed {
                             let lines = new_lines
                                 .iter()
@@ -140,41 +206,15 @@ pub(super) fn via_table_ui(
                                 .join(" / ");
                             i18n::tr(ui.ctx(), TrKey::ViaEnterLine).replace("{lines}", &lines)
                         } else {
-                            line_text.clone()
+                            llt_i18n::data::line_display_text(data_locale, &point.line)
                         };
-                        // 跨线站的线路名写作 `A/B`（共用本站）。不截成「A/…」，而是按 `/`
-                        // 拆开、每条线占一行——手机与桌面读法一致，行高由下面的循环按段数放大。
-                        // 只有单条线路（没有 `/`）的名太长时才退回截断，那种行不放大行高。
-                        if point.line.contains('/') {
-                            // 用一个带换行符的 Label，而不是 ui.vertical + 多个 Label：
-                            // 前者的垂直居中与其它单元格完全一致；ui.vertical 在单元格里
-                            // 会贴顶，上下内边距一多一少。
-                            let joined = point
-                                .line
-                                .split('/')
-                                .map(str::trim)
-                                .filter(|segment| !segment.is_empty())
-                                .map(|segment| llt_i18n::data::line(data_locale, segment))
-                                .collect::<Vec<_>>()
-                                .join("\n");
-                            let mut text = RichText::new(joined);
-                            if changed {
-                                text = text.color(warn);
-                            }
-                            ui.add(egui::Label::new(text)).on_hover_text(tip);
-                        } else {
-                            let text = if changed {
-                                RichText::new(shown_line).color(warn)
-                            } else {
-                                RichText::new(shown_line)
-                            };
-                            ui.add(
-                                egui::Label::new(text)
-                                    .truncate()
-                                    .show_tooltip_when_elided(false),
-                            )
-                            .on_hover_text(tip);
+                        // 跨线站用换行符拆成多行、单条长线路名按列宽折行；两种都
+                        // 按同一条路径排版，行数已在上面的 `heights` 里量好。
+                        let mut text = RichText::new(line_texts[index].as_str());
+                        if changed {
+                            text = text.color(warn);
                         }
+                        ui.add(egui::Label::new(text).wrap()).on_hover_text(tip);
                     })
                 });
                 if show_km {
@@ -185,14 +225,9 @@ pub(super) fn via_table_ui(
                     });
                 }
             };
-            // 线路被拆成多行的那几行要高一点，但行高可以预先算出来（按 `/` 的段数），
-            // 所以照样交给 `heterogeneous_rows`：它和 `rows` 一样只画可见行，
-            // 逐个 `body.row` 才会把每一行都画一遍。
-            let row_height = theme::detail_row_height();
-            let heights = shown
-                .iter()
-                .map(move |point| via_row_height(&point.line, row_height, line_height));
-            body.heterogeneous_rows(heights, |row| {
+            // 行高已经按实际折行数算好，照样交给 `heterogeneous_rows`：
+            // 它和 `rows` 一样只画可见行，逐个 `body.row` 才会把每一行都画一遍。
+            body.heterogeneous_rows(heights.iter().copied(), |row| {
                 let index = row.index();
                 draw(row, index);
             });
@@ -203,13 +238,19 @@ pub(super) fn via_table_ui(
 /// 经由表的行高：线路名按 `/` 拆成多行的那一行要高一点。
 ///
 /// 多出来的每一条是一行正文的高度（`line_height`），由字体算、不写死。
+#[cfg(test)]
 pub(super) fn via_row_height(line: &str, row_height: f32, line_height: f32) -> f32 {
     let segments = line
         .split('/')
         .filter(|segment| !segment.trim().is_empty())
-        .count()
-        .max(1);
-    row_height + (segments as f32 - 1.0) * line_height
+        .count();
+    via_rows_height(segments, row_height, line_height)
+}
+
+/// 按实际排版行数算行高：每多一行加一条正文高度（至少按一行算）。
+pub(super) fn via_rows_height(rows: usize, row_height: f32, line_height: f32) -> f32 {
+    let rows = rows.max(1);
+    row_height + (rows as f32 - 1.0) * line_height
 }
 
 /// 经由图例三项的文案与悬停说明，颜色按顺序取「停站（蓝）/ 换线（橙）/ 非办客（灰）」。
@@ -254,21 +295,25 @@ pub(super) fn via_legend_ui(ui: &mut Ui) {
 
 /// 图例的自然宽度，给拿它并进抬头的布局定宽用。
 ///
-/// 与 [`legend_item`] 一一对应：圆点、点后间距、文字，加上每项行尾的
-/// [`theme::GAP_XS`]；项与项之间也按 [`theme::GAP_XS`] 算，再多留一份当取整余量
+/// 与 [`legend_item`] 一一对应：每项是「圆点 + 点后间距 + 文字」一个控件，
+/// 项与项之间按 [`theme::GAP_XS`] 排；再多留一份 [`theme::GAP_XS`] 当取整余量
 /// ——宽度只能多不能少，少了最后一项「非办客」会挤出定宽、压到旁边的「只看车站」。
 /// `legend_width_matches_rendered_legend` 拿着实际排出来的宽度守这一点。
 pub(super) fn via_legend_width(ui: &Ui) -> f32 {
     let dot = theme::dot_diameter(theme::FONT_META);
-    let font = egui::FontId::proportional(theme::FONT_META);
+    let font = theme::meta_font();
     let legend = via_legend_items(ui);
     let items: f32 = legend
         .iter()
-        .map(|(label, _)| {
-            dot + LEGEND_DOT_GAP + text_width(ui, label, font.clone()) + theme::GAP_XS
-        })
+        .map(|(label, _)| dot + LEGEND_DOT_GAP + text_width(ui, label, font.clone()))
         .sum();
-    items + theme::GAP_XS * legend.len() as f32
+    items + theme::GAP_XS * legend.len().saturating_sub(1) as f32 + theme::GAP_XS
+}
+
+/// 经由页「只看车站」复选框的预留宽度（勾选框 + 文字 + 余量）。
+pub(super) fn via_stations_only_reserve(ui: &Ui) -> f32 {
+    let label = i18n::tr(ui.ctx(), TrKey::ViaStationsOnly);
+    (text_width(ui, label, theme::meta_font()) + 48.0).max(104.0)
 }
 
 /// 经由抬头左块（「返回 / 关闭」按钮 + 经由 + 车次 + 路由）的自然宽度。
@@ -302,15 +347,33 @@ pub(super) fn via_head_width(ui: &Ui, detail: &TrainDetail, compact: bool, touch
     width
 }
 
+/// 一个图例项：圆点 + 文字作为**单个控件**排版。
+///
+/// 以前包一层 `ui.horizontal`，放进 `horizontal_wrapped` 时子 UI 仍按整行占位，
+/// 英文长图例不会按项换行而是伸出右缘。单控件由 `horizontal_wrapped` 直接按项折行，
+/// 也不会把「Non-passenger」拆开。
 pub(super) fn legend_item(ui: &mut Ui, color: Color32, label: &str, tip: &str) {
-    // 包一层 horizontal：放进 `horizontal_wrapped` 时整项作为一组换行，
-    // 不会把「非办客」拆成「非办」+「客」。
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = LEGEND_DOT_GAP;
-        status_dot(ui, true, color);
-        ui.label(meta(label)).on_hover_text(tip);
-    });
-    ui.add_space(theme::GAP_XS);
+    let dot = theme::dot_diameter(theme::FONT_META);
+    let font = theme::meta_font();
+    let width = dot + LEGEND_DOT_GAP + text_width(ui, label, font.clone());
+    let height = ui.ctx().fonts_mut(|fonts| fonts.row_height(&font)).max(dot);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
+    paint_status_dot(
+        ui.painter(),
+        egui::pos2(rect.left() + dot * 0.5, rect.center().y),
+        dot,
+        true,
+        color,
+    );
+    ui.painter().text(
+        egui::pos2(rect.left() + dot + LEGEND_DOT_GAP, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        font,
+        ui.visuals().text_color(),
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), label));
+    response.on_hover_text(tip);
 }
 
 /// 折叠标题的三角箭头（不依赖字体里的几何符号）。
@@ -411,7 +474,8 @@ pub(super) fn via_page_content_ui(
     let route = localized_route_text(ui, &detail.summary.first, &detail.summary.last);
     let legend_width = via_legend_width(ui);
     // 「只看车站」固定在右端：先按它的预留宽度判断图例能否并进抬头这一行。
-    let reserve = 104.0;
+    // 复选框宽度 = 勾选框 + 文字；英文 / 日文比中文长，不能沿用中文的 104 点。
+    let reserve = via_stations_only_reserve(ui);
     let available = ui.available_width();
     let inline_legend =
         via_head_width(ui, detail, compact, touch) + theme::GAP_S + legend_width + reserve
@@ -666,6 +730,87 @@ pub(super) mod via_table_tests {
                 "{pointer:?}: 空段被算成了一行"
             );
         }
+    }
+
+    /// 英文长线路名要在列宽内折行并加高行，不能横向溢出把里程列顶出屏幕；
+    /// 长站名同样折行，不再被省略号截成 `Dujiakan Blo…`。
+    #[test]
+    fn english_long_line_and_station_wrap_within_column() {
+        fn collect_text(shape: &egui::Shape, out: &mut Vec<egui::epaint::TextShape>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.clone()),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect_text(shape, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let via = vec![
+            point(1, "北京西", "京沪高速线", 0),
+            point(2, "杜家坎所", "京西联络线/京广高铁", 20),
+        ];
+        let ctx = egui::Context::default();
+        theme::install(&ctx, theme::Pointer::Touch);
+        i18n::install(&ctx, Locale::En, Locale::En);
+        let mut left = 0.0;
+        let mut output = ctx.run_ui(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(300.0, 260.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        left = ui.cursor().left();
+                        via_table_ui(ui, &via, false, &[], 1, 260.0, "test");
+                    },
+                );
+            });
+        });
+        output.textures_delta.clear();
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            collect_text(&clipped.shape, &mut texts);
+        }
+        let line = texts
+            .iter()
+            .find(|text| {
+                text.galley
+                    .text()
+                    .starts_with("Beijing West Connecting Line")
+            })
+            .expect("应画出英文线路名");
+        assert!(
+            line.galley.rows.len() > 2,
+            "跨线英文名应在两条原子线与列宽折行之外再多占行：rows={}",
+            line.galley.rows.len()
+        );
+        let station = texts
+            .iter()
+            .find(|text| text.galley.text().starts_with("Dujiakan Block Post"))
+            .expect("应画出英文站名");
+        assert!(
+            station.galley.rows.len() > 1,
+            "英文长站名应折行而不是截断：rows={}",
+            station.galley.rows.len()
+        );
+        for text in &texts {
+            let rect = text.visual_bounding_rect();
+            assert!(
+                rect.right() <= left + 300.0 + 0.5,
+                "经由表文字「{}」右缘 {:.1} 超出可用宽 {:.1}",
+                text.galley.text(),
+                rect.right(),
+                left + 300.0
+            );
+        }
+        let row = theme::detail_row_height();
+        let line_h =
+            ctx.fonts_mut(|fonts| fonts.row_height(&egui::FontId::proportional(theme::FONT_BODY)));
+        assert!(
+            via_rows_height(2, row, line_h) > row,
+            "折成多行的行高应大于单行"
+        );
     }
 
     /// 图例的定宽（`via_legend_width`）不能比实际排出来的窄。
