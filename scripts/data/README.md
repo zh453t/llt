@@ -68,6 +68,22 @@ py scripts/data/i18n_check.py --json --list-missing 20
 `ref` 补进对应 TSV 即可，不需要重建数据库。
 
 
+## `i18n_docs_check.py`
+
+检查面向用户的文档（`README.md`、`gui/README.md`、`cli/README.md`、`docs/fare-sources.md`）
+的 `.en.md` / `.ja.md` 译文与中文源的结构一致性：语言条、围栏代码块（代码一致、
+注释可译但位置对应）、标题层级、链接、行内技术 token、表格行列数。只做静态检查，不修改文件；`--strict` 有缺口返回 1，
+已接入 `scripts/check.ps1`。
+
+```powershell
+py scripts/data/i18n_docs_check.py
+py scripts/data/i18n_docs_check.py --strict
+py scripts/data/i18n_docs_check.py --json
+```
+
+口径见 [`docs/i18n.md`](../../docs/i18n.md)「用户文档多语言」。
+
+
 ## `make_bold_font.py`
 
 重新生成 Android 随包粗体子集（`llt-bold.otf` 中文 / `llt-bold-jp.otf` 日文）。源字体需自行下载

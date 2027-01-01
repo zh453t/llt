@@ -9,6 +9,7 @@
       3. cargo clippy --workspace --all-targets -- -D warnings
       4. cargo test --workspace
       5. cargo doc -p llt-i18n -p lltdb -p lltdata -p lltnet --no-deps（RUSTDOCFLAGS=-D warnings）
+     6. 用户文档三语一致性：py scripts/data/i18n_docs_check.py --strict
 
     测试默认读仓库提交的 fixtures\llt-timetable.sqlite，不依赖本机 out/ 数据；
     想拿完整本机库验证时设 LLT_TEST_DB=<库路径>。
@@ -91,6 +92,11 @@ try {
             Invoke-Cargo 'cargo doc -p llt-i18n -p lltdb -p lltdata -p lltnet --no-deps' @(
                 'doc', '-p', 'llt-i18n', '-p', 'lltdb', '-p', 'lltdata', '-p', 'lltnet', '--no-deps'
             )
+            Write-Host '==> 用户文档三语一致性'
+            & py (Join-Path $repoRoot 'scripts\data\i18n_docs_check.py') --strict
+            if ($LASTEXITCODE -ne 0) {
+                throw "用户文档三语一致性失败（退出码 $LASTEXITCODE）"
+            }
         } finally {
             [Environment]::SetEnvironmentVariable('RUSTDOCFLAGS', $previous, 'Process')
         }
