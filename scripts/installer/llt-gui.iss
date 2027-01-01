@@ -11,7 +11,7 @@
 ;; 显示名按安装语言由 [CustomMessages] 的 AppName 提供：
 ;;   中文 / 日本語：路路通；English：LLT。
 #ifndef MyAppVersion
-  #define MyAppVersion "0.5.1"
+  #define MyAppVersion "0.6.0"
 #endif
 #ifndef MyAppPublisher
   #define MyAppPublisher "llt"
