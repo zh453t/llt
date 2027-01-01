@@ -174,7 +174,7 @@ emulator -avd llt -no-window -gpu swiftshader_indirect -no-audio -no-snapshot
   （改窗口尺寸验宽窄布局）、`shot.ps1 -Window`（PrintWindow 抓整窗，窗口比屏幕宽时必用）、
   `slowdrag.ps1`（长按拖拽）；协议调试见 §4。公共逻辑在 `_common.ps1`，坐标是物理像素，
   除 `shot.ps1` 全屏模式外都要求 `llt-gui` 正在运行。
-- `scripts/installer/`：`pwsh -File scripts/installer/build.ps1 [-Build] [-BundleDb] [-Version x.y.z]`，
+- `scripts/installer/`：`pwsh -File scripts/installer/build.ps1 [-Build] [-BundleDb] [-Version x.y.z] [-Compression lzma2|zstd] [-NoCompression]`，
   版本默认读 `Cargo.toml` 的 `[workspace.package] version`，产物写 `out/installer/`。
   `.iss` 里的源目录 / 输出目录 / 数据库路径相对脚本位置解析，改动脚本层级时三个 `#define` 要同步。
 - `scripts/release/`：`release.ps1`（统一版本号 → 构建两个包 → `gh` 发 Release），流程见 §8。

@@ -3,7 +3,7 @@
 ;
 ; 源码目录默认是仓库根的 target\release（相对本脚本所在目录解析）。
 ; 可用命令行覆盖下面的 define，例如：
-;   ISCC.exe /dMyAppVersion=1.2.3 scripts\installer\llt-gui.iss
+;   ISCC.exe --define=MyAppVersion=1.2.3 scripts\installer\llt-gui.iss
 ; 常规用法见同目录的 build.ps1。
 ; ---------------------------------------------------------------------------
 
@@ -32,6 +32,10 @@
 #ifndef BundleDb
   #define BundleDb "0"
 #endif
+; 设为 1 时使用 zstd 压缩（Inno Setup 7.2+；默认用体积更小的 lzma2/ultra64）
+#ifndef UseZstd
+  #define UseZstd "0"
+#endif
 #ifndef MyDbSource
   #define MyDbSource "..\..\out\timetable\llt-timetable.sqlite"
 #endif
@@ -52,13 +56,24 @@ DefaultDirName={userpf}\llt
 DefaultGroupName={cm:AppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
+; llt-gui.exe 是 x64，安装程序也用 64 位（Inno Setup 7 新特性）：启用高熵 ASLR，
+; 在 Arm64 Windows 11 上经 x64 模拟运行；已有的 32 位安装可无缝升级覆盖。
+SetupArchitecture=x64
 OutputDir={#MyOutputDir}
 OutputBaseFilename={#MyOutputBaseFilename}
+#if UseZstd == "1"
+; zstd 19 级（Inno Setup 7.2+）：解压快约 20 倍，体积比 lzma2 大 5–15%。
+Compression=zstd
+#else
 Compression=lzma2/ultra64
+#endif
 SolidCompression=yes
 WizardStyle=modern
+; 卸载项在「应用和功能」里显示 exe 自身图标。
+UninstallDisplayIcon={app}\{#MyAppExeName}
 VersionInfoDescription=llt-gui Setup
 VersionInfoProductName=llt-gui
+VersionInfoVersion={#MyAppVersion}
 ; 不设 SetupIconFile：llt-gui.exe 体积很大，无法内嵌为安装程序图标资源。
 ; 程序菜单/桌面快捷方式仍以 exe 自身为图标（见 [Icons]）。
 ; UninstallDisplayName 缺省用 AppVerName，随语言显示「路路通 x.y.z」/「LLT x.y.z」。
