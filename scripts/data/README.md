@@ -70,17 +70,18 @@ py scripts/data/i18n_check.py --json --list-missing 20
 
 ## `make_bold_font.py`
 
-重新生成 Android 随包粗体子集（当前用于日文 `llt-bold-jp.otf`）。源字体需自行下载
-（OFL 1.1）：Noto Sans CJK JP Bold，例如
+重新生成 Android 随包粗体子集（`llt-bold.otf` 中文 / `llt-bold-jp.otf` 日文）。源字体需自行下载
+（OFL 1.1）：Noto Sans SC Bold 与 Noto Sans CJK JP Bold，例如
 `https://cdn.jsdelivr.net/gh/notofonts/noto-cjk@main/Sans/OTF/Japanese/NotoSansCJKjp-Bold.otf`。
 
 ```powershell
+py scripts/data/make_bold_font.py --lang zh --source out/NotoSansSC-Bold.otf
 py scripts/data/make_bold_font.py --lang ja --source out/NotoSansCJKjp-Bold.otf
 ```
 
-收录范围：假名 + JIS X 0208 + `data/i18n/*.tsv` + 源码字符 + 夹具 / 本机完整库字符；
-输出到 `android/app/src/main/assets/fonts/llt-bold-jp.otf`，并做 `直骨今広駅車漢` 等 cmap 自检。
-数据译表新增大量新字符后重跑一次即可（中文字体 `llt-bold.otf` 沿用旧子集）。
+收录范围：假名/符号范围 + `data/i18n/*.tsv` + 源码字符 + 夹具 / 本机完整库字符；**不再收录整张
+GB2312 / JIS X 0208**（APK 约省 3.7 MB）。输出到 `android/app/src/main/assets/fonts/`，并做
+`直骨今広駅車漢` 等 cmap 自检。数据译表新增字符后必须重跑一次，再跑 `i18n_check.py --fonts`。
 
 
 ## `i18n_gen_data.py`

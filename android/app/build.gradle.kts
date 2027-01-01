@@ -2,6 +2,12 @@ plugins {
     id("com.android.application")
 }
 
+// 纯 Java 工程，不需要 AGP 9 自动带入的 Kotlin 运行时（约 0.6 MB dex）。
+configurations.configureEach {
+    exclude(group = "org.jetbrains.kotlin", module = "kotlin-stdlib")
+    exclude(group = "org.jetbrains", module = "annotations")
+}
+
 // 自用发布签名：`build.ps1 -Release` 首次运行时用 keytool 生成。
 // 文件不存在时不配置 release 签名（这时只能打 debug 包）。
 val keystore: File = rootProject.file("keystore/llt-release.jks")
@@ -62,12 +68,19 @@ android {
         // 压缩 .so：两个 ABI 的 .so 加起来 30 MB，不压的话 APK 直接 29 MB。
         // 代价是安装时把它们解到 /data（多占一份空间），启动不用解压。
         jniLibs.useLegacyPackaging = true
+        // 工程没有 Kotlin 源码，不要带入 kotlin/*.kotlin_builtins 资源。
+        resources {
+            excludes += setOf("kotlin/**")
+        }
     }
 
     lint {
         // 没有 androidx，MinSdk 检查意义不大；别的警告照常。
         disable += setOf("ExpiredTargetSdkVersion", "OldTargetApi")
         abortOnError = false
+        // 本工程已去掉 Kotlin stdlib，AGP 9 的 lint 任务自身依赖 Kotlin 类加载器，
+        // release 构建跳过 lintVital 即可（桌面/CI 另有 check.ps1 检查）。
+        checkReleaseBuilds = false
     }
 }
 

@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
-"""生成 Android 随包粗体子集（目前用于日文 `llt-bold-jp.otf`）。
+"""生成 Android 随包粗体子集（`llt-bold.otf` / `llt-bold-jp.otf`）。
 
-源字体：Noto Sans CJK JP Bold（OFL-1.1）。
-收录范围：
-- 日文假名（平假名 / 片假名 / 半角片假名）与 JIS X 0208 全部字符；
+源字体：Noto Sans SC Bold / Noto Sans CJK JP Bold（OFL-1.1）。
+收录范围（只收实际会显示的字，不整包收录 GB2312 / JIS X 0208，避免 APK 多出数 MB）：
+- 日文假名（平假名 / 片假名 / 半角片假名），由符号范围覆盖；
 - `data/i18n/*.tsv` 里的全部字符（三语界面文案 + 当前内容译表）；
 - 仓库源码里出现的字符（UI 符号、代码内固定文案）；
 - 夹具库与（存在时的）本机完整库里的站名 / 线路 / 车种 / 担当 / 编组 / 餐车字符，
   这样日文数据语言缺译回退中文原名时也有同字重字形；
 - ASCII、CJK 标点、全角字符与常用箭头 / 符号。
 
+数据或译表新增字符后需要重跑本脚本，否则粗体缺字（`i18n_check.py --fonts` 会检查）。
 只做子集化，不引入运行时依赖。重新生成：
-    py scripts/data/make_bold_font.py --lang ja --source out/NotoSansCJKjp-Bold.otf
+    py scripts/data/make_bold_font.py --lang zh --source <NotoSansSC-Bold.otf>
+    py scripts/data/make_bold_font.py --lang ja --source <NotoSansCJKjp-Bold.otf>
 """
 
 from __future__ import annotations
@@ -71,20 +73,6 @@ def collect_db_chars(chars: set[str], db_path: Path) -> None:
         conn.close()
 
 
-def jis_x_0208_chars() -> set[str]:
-    chars: set[str] = set()
-    # Shift_JIS 双字节区：前导 0x81..0x9F / 0xE0..0xEF，尾字节 0x40..0xFC。
-    for lead in [*range(0x81, 0xA0), *range(0xE0, 0xF0)]:
-        for trail in range(0x40, 0xFD):
-            try:
-                text = bytes([lead, trail]).decode("shift_jis")
-            except UnicodeDecodeError:
-                continue
-            if len(text) == 1:
-                chars.add(text)
-    return chars
-
-
 def charset(lang: str) -> set[str]:
     chars: set[str] = {chr(code) for code in range(0x20, 0x7F)}
     # CJK 标点、全角、平片假名、半角片假名、箭头、常用符号。
@@ -98,18 +86,6 @@ def charset(lang: str) -> set[str]:
         (0xFF00, 0xFFEF),
     ]:
         chars.update(chr(code) for code in range(start, end + 1))
-    if lang == "ja":
-        chars.update(jis_x_0208_chars())
-    elif lang == "zh":
-        # GB2312 可解码的两字节字符集（一级 + 二级）。
-        for lead in range(0xA1, 0xF8):
-            for trail in range(0xA1, 0xFF):
-                try:
-                    text = bytes([lead, trail]).decode("gb2312")
-                except UnicodeDecodeError:
-                    continue
-                if len(text) == 1:
-                    chars.add(text)
     collect_tsv_chars(chars)
     collect_source_chars(chars)
     collect_db_chars(chars, REPO_ROOT / "fixtures" / "llt-timetable.sqlite")

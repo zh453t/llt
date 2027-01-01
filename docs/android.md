@@ -139,15 +139,15 @@ Android 没有 fontconfig，系统字体都在 `/system/fonts`（中文是 `Noto
 否则汉字就是豆腐块。
 
 **粗体随 APK 带两份（中文 + 日文）**：系统里只有 Regular，标题、表头、车次号这些本该
-加粗的地方会退化。而且中文粗体子集只有 GB2312 / 中文文案字符，没有假名、`駅`/`語`/`間`
+加粗的地方会退化。中文粗体子集只收实际用到的字符，没有假名、`駅`/`語`/`間`
 这类日文字形，不能拿来顶日文粗体。
 
-- `llt-bold.otf`：Noto Sans SC Bold 子集（**约 2.1 MB**，8477 字符），中文界面 /
-  英文数据的同族粗体；由 `scripts/data/make_bold_font.py --lang zh` 按 GB2312 + 三语 TSV +
-  源码 + 库内字符生成；
-- `llt-bold-jp.otf`：Noto Sans CJK JP Bold 子集（**约 4.3 MB**，8184 字符，
-  `scripts/data/make_bold_font.py --lang ja` 生成），收录 JIS X 0208 + 假名 + 三语 TSV /
-  源码 / 库内站名等字符，汉字与假名用日文字形，做日文界面 / 日文数据的同族粗体；
+- `llt-bold.otf`：Noto Sans SC Bold 子集（**约 0.84 MB**，3503 字符），中文界面 /
+  英文数据的同族粗体；由 `scripts/data/make_bold_font.py --lang zh` 按三语 TSV +
+  源码 + 库内字符 + 假名/符号范围生成；
+- `llt-bold-jp.otf`：Noto Sans CJK JP Bold 子集（**约 1.45 MB**，3503 字符，
+  `scripts/data/make_bold_font.py --lang ja` 生成），同样按三语 TSV / 源码 / 库内站名等字符 +
+  假名/符号范围生成，汉字与假名用日文字形，做日文界面 / 日文数据的同族粗体；
   源字库缺的少量不可见控制/格式字符忽略。两份粗体都过 `i18n_check.py --fonts` cmap 检查。
 
 两份都放在 `android/app/src/main/assets/fonts/`，启动时 `android/src/lib.rs` 的
@@ -581,7 +581,7 @@ adb shell screencap -p /sdcard/s.png   # 无窗口也能截屏
    表头成了内容的一部分，竖向拖动时一起滑走。想要钉住表头，就只能在「横向可拖」和
    「纵向自带滚动区（带固定表头）」之间二选一；后者横向只能拖滚动条，手机上基本不可用。
 7. **字体覆盖有限**：随包的 `llt-bold.otf` / `llt-bold-jp.otf` 是按库内字符 + 源码文案 +
-   三语译表 + GB2312 / JIS X 0208 做的子集（见 §2.4）。桌面端缺字还有 eframe 的
+   三语译表 + 假名/符号范围做的子集（见 §2.4，不整包收录 GB2312 / JIS X 0208）。桌面端缺字还有 eframe 的
    `system_fonts` 兜底，Android 没有：系统 CJK 里没有、子集里也没有的字（生僻字、罕见符号）
    会退化成系统字体（常规字重）或豆腐块；数据 / 译表新增大量新字符后用
    `py scripts/data/make_bold_font.py` 重新生成并用 `py scripts/data/i18n_check.py --fonts`
