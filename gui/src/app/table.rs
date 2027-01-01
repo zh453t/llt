@@ -476,6 +476,13 @@ pub(super) fn result_table<C: Copy>(
     mut cell: impl FnMut(&mut Ui, C, usize),
 ) -> Option<i64> {
     let layout = table_layout_width(ui);
+    let locale = i18n::locale(ui.ctx());
+    // 列表头与常见单元格在英文 / 日文下更长：按当前界面语言放宽自然宽度（中文不变）。
+    let localized: Vec<columns::Spec<C>> = specs
+        .iter()
+        .map(|spec| columns::localized_spec(*spec, locale))
+        .collect();
+    let specs = localized.as_slice();
     let spacing = theme::CELL_GAP_X;
     let dim_color = theme::meta_color(ui);
     let pitch = theme::list_row_height() + theme::table_row_gap();
@@ -512,7 +519,14 @@ pub(super) fn result_table<C: Copy>(
     let mut clicked_index = None;
     scrollable_table(ui, salt, height, theme::list_header_total(), |ui| {
         let (computed, _) = column_widths(specs, layout, spacing);
-        let mut widths = table_widths(ui, salt, specs, computed, key, column_viewport_of(layout));
+        let mut widths = table_widths(
+            ui,
+            salt,
+            specs,
+            computed,
+            key,
+            column_viewport_of_localized(layout, locale),
+        );
         apply_resize_drag(ui, salt, specs, &mut widths, resizable);
         let active = table_active_column(ui, salt);
         // 表格自己不再套滚动区（外面 `scrollable_table` 已经是一层），

@@ -101,21 +101,20 @@ use theme::WIDE_MIN_WIDTH;
 
 /// 详情栏打开时左栏是否能继续保留：窗口要同时放下左栏、详情与结果区，
 /// 否则两块侧栏会把结果表挤到不可用。
-fn rail_with_detail_fits(width: f32) -> bool {
-    width >= theme::RAIL_WITH_DETAIL_MIN_WIDTH
+fn rail_with_detail_fits(width: f32, locale: Locale) -> bool {
+    width
+        >= theme::rail_min_width(locale) + theme::DETAIL_MIN_WIDTH + theme::SPLIT_MIN_CONTENT_WIDTH
 }
 
 /// 桌面左栏开场的宽度：拖过就用配置里存的宽度（夹回可拖范围），没拖过按窗口宽度的比例算；
-/// 两者都要让出 `max_width` 的上限。
-fn resolved_rail_width(available: f32, saved: Option<u16>, max_width: f32) -> f32 {
+/// 两者都要让出 `max_width` 的上限。非中文界面的最小宽度见 `theme::RAIL_MIN_WIDTH_INTL`。
+fn resolved_rail_width(available: f32, saved: Option<u16>, max_width: f32, locale: Locale) -> f32 {
+    let min = theme::rail_min_width(locale);
     let width = match saved {
-        Some(width) => f32::from(width).clamp(theme::RAIL_MIN_WIDTH, theme::RAIL_RESIZE_MAX_WIDTH),
-        None => (available * theme::RAIL_WIDTH_RATIO)
-            .clamp(theme::RAIL_MIN_WIDTH, theme::RAIL_MAX_WIDTH),
+        Some(width) => f32::from(width).clamp(min, theme::RAIL_RESIZE_MAX_WIDTH),
+        None => (available * theme::RAIL_WIDTH_RATIO).clamp(min, theme::rail_max_width(locale)),
     };
-    width
-        .min(max_width.max(theme::RAIL_MIN_WIDTH))
-        .max(theme::RAIL_MIN_WIDTH)
+    width.min(max_width.max(min)).max(min)
 }
 /// 读系统栏缩进的最小间隔：软键盘、导航栏、旋转屏幕都会改它，但不必逐帧过 JNI。
 const INSET_PROBE_INTERVAL: Duration = Duration::from_millis(150);
@@ -2498,23 +2497,54 @@ impl LltApp {
         } else {
             theme::FONT_TITLE
         };
+        let theme_key = if ui.visuals().dark_mode {
+            TrKey::Light
+        } else {
+            TrKey::Dark
+        };
+        // 顶栏右侧按钮 / 标签的自然宽度：版本号放不下时整段省掉，不要把
+        // `Data 2027-01-03` 从中间截开或压在按钮底下（`Sides::extend` 会溢出）。
+        let button_w = |text: &str| {
+            text_width(ui, text, egui::FontId::proportional(theme::FONT_META))
+                + 2.0 * ui.spacing().button_padding.x
+                + 2.0
+        };
+        let gap = ui.spacing().item_spacing.x;
         // 触摸屏：标签页在底栏（见 `body`），顶栏变成这一页的抬头——
         // 「← 上一处 + 页名 + 正在看什么」，应用名与数据版本只对桌面有意义
         // （版本在设置页「当前数据」里），主题开关也在设置页，都从手机上撤掉。
         if touch {
-            // 页名与数据版本是一段富文本（同一条基线），不是两个 Label。
+            let title = self.tab_title();
             let version = self
                 .data_version
                 .map(|version| llt_i18n::data_version(self.locale, &date_ymd(version)));
-            let job = header_text(
-                ui,
-                self.tab_title(),
-                title_size,
-                version.as_deref().map(|text| (text, theme::mono_font())),
-            );
             let back_label = (self.tab == Tab::Station)
                 .then(|| self.return_point.as_ref().map(|point| point.label.clone()))
                 .flatten();
+            let mut right = 0.0;
+            if self.tab != Tab::Data {
+                right += button_w(i18n::tr(ui.ctx(), TrKey::PickerButton));
+            }
+            if self.tab == Tab::Od {
+                if right > 0.0 {
+                    right += gap;
+                }
+                right += button_w(self.od_view.next_label(self.locale));
+            }
+            let back_width = back_label
+                .as_deref()
+                .map(|label| button_w(&format!("← {label}")) + theme::GAP_XS)
+                .unwrap_or(0.0);
+            let label_available = (width - right - gap - back_width).max(0.0);
+            let (job, _) = fitted_header_job(
+                ui,
+                title,
+                title_size,
+                version
+                    .as_deref()
+                    .map(|version| (version, theme::mono_font())),
+                label_available,
+            );
             let screen = self.safe_screen(ui.ctx());
             ui.scope(|ui| {
                 // 36 点足够手指点中，也省下 8 点给表格。
@@ -2555,26 +2585,55 @@ impl LltApp {
         }
 
         // 一行：品牌 + 数据版本（一段富文本，同一条中心线）+ 右侧主题 / 库名。
+        let rail_toggle_label = (width >= WIDE_MIN_WIDTH
+            && self.tab != Tab::Data
+            && (!self.detail_open() || rail_with_detail_fits(width, self.locale)))
+        .then(|| {
+            if self.rail_collapsed {
+                i18n::tr(ui.ctx(), TrKey::AppRailCollapsed)
+            } else {
+                i18n::tr(ui.ctx(), TrKey::AppRailExpanded)
+            }
+        });
+        let file_name = (width > 980.0).then(|| {
+            self.db_path
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| self.db_path.display().to_string())
+        });
+        let mut right = button_w(ui_text(theme_key, self.locale));
+        if !self.rail_on && self.tab == Tab::Od {
+            right += gap + button_w(self.od_view.next_label(self.locale));
+        }
+        if let Some(label) = rail_toggle_label {
+            right += gap + button_w(label);
+        }
+        if let Some(file_name) = &file_name {
+            right += gap + text_width(ui, file_name, theme::meta_font());
+        }
+        let left_available = (width - right - gap).max(0.0);
         let version = (width > 300.0).then_some(self.data_version).flatten();
-        let meta_text = version.map(|version| {
+        let title = ui_text(TrKey::AppTitle, self.locale);
+        let version_text = version.map(|version| {
             (
                 llt_i18n::data_version(self.locale, &date_ymd(version)),
                 theme::mono_font(),
             )
         });
-        let job = header_text(
+        let (job, version_shown) = fitted_header_job(
             ui,
-            ui_text(TrKey::AppTitle, self.locale),
+            title,
             title_size,
-            meta_text
+            version_text
                 .as_ref()
                 .map(|(text, font)| (text.as_str(), font.clone())),
+            left_available,
         );
-        egui::Sides::new().extend().show(
+        egui::Sides::new().shrink_left().truncate().show(
             ui,
             |ui| {
-                let response = ui.label(job);
-                if let Some(version) = version {
+                let response = ui.add(egui::Label::new(job).truncate());
+                if let Some(version) = version.filter(|_| version_shown) {
                     response.on_hover_text(
                         i18n::tr(ui.ctx(), TrKey::AppDataVersionTip)
                             .replace("{version}", &date_ymd(version)),
@@ -2590,16 +2649,8 @@ impl LltApp {
                 }
                 // 桌面竖屏左栏的开关。只有窗口窄到容不下「左栏 + 详情 + 结果区」
                 // 时才在详情打开后暂时收起左栏，那种情况下不画这颗按钮，免得点了没反应。
-                if width >= WIDE_MIN_WIDTH
-                    && self.tab != Tab::Data
-                    && (!self.detail_open() || rail_with_detail_fits(width))
-                {
-                    let label = if self.rail_collapsed {
-                        i18n::tr(ui.ctx(), TrKey::AppRailCollapsed)
-                    } else {
-                        i18n::tr(ui.ctx(), TrKey::AppRailExpanded)
-                    };
-                    if ui
+                if let Some(label) = rail_toggle_label
+                    && ui
                         .add(egui::Button::new(meta(label)))
                         .on_hover_text(if self.rail_collapsed {
                             i18n::tr(ui.ctx(), TrKey::AppRailClickExpand)
@@ -2607,16 +2658,10 @@ impl LltApp {
                             i18n::tr(ui.ctx(), TrKey::AppRailClickCollapse)
                         })
                         .clicked()
-                    {
-                        self.rail_collapsed = !self.rail_collapsed;
-                    }
+                {
+                    self.rail_collapsed = !self.rail_collapsed;
                 }
-                if width > 980.0 {
-                    let file_name = self
-                        .db_path
-                        .file_name()
-                        .map(|s| s.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| self.db_path.display().to_string());
+                if let Some(file_name) = file_name {
                     ui.label(meta(file_name).weak())
                         .on_hover_text(self.db_path.display().to_string());
                 }
@@ -2758,19 +2803,25 @@ impl LltApp {
         ];
         let entered = self.tab;
         let height = theme::bar_height();
-        ui.columns(tabs.len(), |columns| {
-            for (index, (tab, label)) in tabs.iter().enumerate() {
-                let column = &mut columns[index];
-                let selected = self.tab == *tab;
-                let button = egui::Button::selectable(
-                    selected,
-                    RichText::new(*label).size(theme::FONT_BODY),
-                );
-                let width = column.available_width();
-                if column.add_sized([width, height], button).clicked() {
-                    self.switch_tab(*tab, true);
+        ui.scope(|ui| {
+            // 底部四个标签等分整屏宽度；英文 `Journey` / `Settings` 在 347 点窄屏上
+            // 再叠默认左右各 11 点的按钮内边距就会被折成两行。按钮宽度由等分格子决定，
+            // 这里只收左右内边距，让整词放进同一行（中文两个汉字观感不变）。
+            ui.spacing_mut().button_padding.x = theme::GAP_XS;
+            ui.columns(tabs.len(), |columns| {
+                for (index, (tab, label)) in tabs.iter().enumerate() {
+                    let column = &mut columns[index];
+                    let selected = self.tab == *tab;
+                    let button = egui::Button::selectable(
+                        selected,
+                        RichText::new(*label).size(theme::FONT_BODY),
+                    );
+                    let width = column.available_width();
+                    if column.add_sized([width, height], button).clicked() {
+                        self.switch_tab(*tab, true);
+                    }
                 }
-            }
+            });
         });
         if self.tab != entered && self.tab == Tab::Data {
             // 进数据页时重读一次：库可能刚被命令行或别的进程换掉。
@@ -6229,7 +6280,7 @@ impl LltApp {
             && !touch_page
             && self.tab != Tab::Data
             && ui.available_width() >= WIDE_MIN_WIDTH
-            && (!self.detail_open() || rail_with_detail_fits(ui.available_width()))
+            && (!self.detail_open() || rail_with_detail_fits(ui.available_width(), self.locale))
             && !self.rail_collapsed;
         self.rail_on = rail;
         if !landscape && !touch_page {
@@ -6245,8 +6296,10 @@ impl LltApp {
             // 左栏保留时，右侧面板要给左栏留出默认宽度，保证结果区仍不少于
             // `SPLIT_MIN_CONTENT_WIDTH`；窄到放不下时上面的 `rail` 已经是 false。
             let rail_reserve = if rail {
-                (available * theme::RAIL_WIDTH_RATIO)
-                    .clamp(theme::RAIL_MIN_WIDTH, theme::RAIL_MAX_WIDTH)
+                (available * theme::RAIL_WIDTH_RATIO).clamp(
+                    theme::rail_min_width(self.locale),
+                    theme::rail_max_width(self.locale),
+                )
             } else {
                 0.0
             };
@@ -6320,14 +6373,22 @@ impl LltApp {
             // 所以这里跟折叠后一样竖排：入口常驻，折叠只收起右边的控件列。
             egui::Panel::left("query_rail")
                 .resizable(false)
-                .exact_size(theme::LANDSCAPE_RAIL_WIDTH)
+                .exact_size(theme::landscape_rail_width(self.locale))
                 .frame(theme::panel_frame(ui))
                 .show(ui, |ui| self.landscape_rail(ui));
             // 设置页没有查询控件，不占那一列（页内自己就写着数据版本与深浅色）。
             if !self.landscape_collapsed && self.tab != Tab::Data {
                 // 0.44 是量出来的：站站那行要「模糊 + 两个 96 点的框 + ⇌ + 间距」≈ 312 点，
-                // 侧栏内容宽（扣掉左右各 12 点留白）得比它再宽一点才不会换行。
-                let side_width = (ui.available_width() * 0.44).clamp(312.0, 400.0);
+                // 侧栏内容宽（扣掉左右各 12 点留白）得比它再宽一点才不会换行；英文 / 日文的
+                // 排序 chips 和底栏按钮更长，最小宽度由 `theme::landscape_side_min_width` 抬高，
+                // 但给结果区至少留 `LANDSCAPE_RESULT_MIN_WIDTH`。
+                let available = ui.available_width();
+                let side_width = (available * 0.44)
+                    .clamp(
+                        theme::landscape_side_min_width(self.locale),
+                        theme::LANDSCAPE_SIDE_MAX_WIDTH,
+                    )
+                    .min((available - theme::LANDSCAPE_RESULT_MIN_WIDTH).max(0.0));
                 egui::Panel::left("query_side")
                     .resizable(false)
                     .exact_size(side_width)
@@ -6337,6 +6398,10 @@ impl LltApp {
                         egui::Panel::bottom("side_actions")
                             .frame(egui::Frame::NONE)
                             .show(ui, |ui| {
+                                // 横屏控件列很窄：版本号 + 主题 + 折叠要在同一行；
+                                // 收掉按钮左右内边距（高度仍是触摸热区），日文「折りたたむ」
+                                // 和英文 `Side panel` 这一类标签才不会压到版本号上。
+                                ui.spacing_mut().button_padding.x = theme::GAP_XS;
                                 ui.add_space(theme::GAP_XS);
                                 ui.separator();
                                 ui.horizontal(|ui| {
@@ -6391,9 +6456,10 @@ impl LltApp {
         // 桌面竖屏：左栏放查询条件 + 视图切换 + 筛选 + 在线开关，右栏是结果。
         if rail {
             let available = ui.available_width();
+            let rail_min = theme::rail_min_width(self.locale);
             let max_width = (available - theme::SPLIT_MIN_CONTENT_WIDTH)
-                .clamp(theme::RAIL_MIN_WIDTH, theme::RAIL_RESIZE_MAX_WIDTH);
-            let width = resolved_rail_width(available, self.rail_width, max_width);
+                .clamp(rail_min, theme::RAIL_RESIZE_MAX_WIDTH);
+            let width = resolved_rail_width(available, self.rail_width, max_width, self.locale);
             // 只认用户在左栏边界上的拖动：读 egui 的 resize-handle 响应（id 与
             // `Panel::left(...).resizable(true)` 内部一致），窗口被动收窄时的 clamp
             // 不会覆盖配置里存的宽度。
@@ -6401,7 +6467,7 @@ impl LltApp {
             let shown = egui::Panel::left("query_rail")
                 .resizable(true)
                 .default_size(width)
-                .min_size(theme::RAIL_MIN_WIDTH)
+                .min_size(rail_min)
                 .max_size(max_width)
                 .frame(theme::panel_frame(ui))
                 .show(ui, |ui| {
@@ -6571,7 +6637,12 @@ impl LltApp {
             self.table_cursor.reveal = true;
         }
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = theme::GAP_S;
+            // 横屏没有顶栏，列设置 / 视图切换都挤进这一行，间距收紧一点给计数留位置。
+            ui.spacing_mut().item_spacing.x = if !self.header_visible && self.bottom_bar() {
+                theme::GAP_XS
+            } else {
+                theme::GAP_S
+            };
             match self.tab {
                 Tab::Od => self.od_bar(ui),
                 Tab::Train => self.train_bar(ui),
@@ -7746,15 +7817,19 @@ impl LltApp {
     fn history_settings_ui(&mut self, ui: &mut Ui) {
         setting_heading(ui, ui_text(TrKey::SettingsHistory, self.locale));
         let label_width = theme::setting_label_width(self.locale);
-        ui.horizontal(|ui| {
-            setting_label_cell(ui, ui_text(TrKey::AppRecorded, self.locale), label_width);
-            ui.label(setting_label(
-                ui_text(TrKey::AppHistorySummary, self.locale)
-                    .replace("{trains}", &self.history.train.len().to_string())
-                    .replace("{stations}", &self.history.station.len().to_string())
-                    .replace("{od}", &self.history.od.len().to_string()),
-            ));
-        });
+        setting_wrapped_row(
+            ui,
+            ui_text(TrKey::AppRecorded, self.locale),
+            label_width,
+            |ui| {
+                ui.label(setting_label(
+                    ui_text(TrKey::AppHistorySummary, self.locale)
+                        .replace("{trains}", &self.history.train.len().to_string())
+                        .replace("{stations}", &self.history.station.len().to_string())
+                        .replace("{od}", &self.history.od.len().to_string()),
+                ));
+            },
+        );
         if self.history.is_empty() {
             return;
         }
@@ -8542,6 +8617,37 @@ pub(crate) fn meta(text: impl Into<String>) -> RichText {
     RichText::new(text).size(theme::FONT_META)
 }
 
+/// 一段 `LayoutJob` 的排版宽度（用于判断顶栏标题 + 数据版本放不放得下）。
+fn layout_job_width(ui: &Ui, job: &egui::text::LayoutJob) -> f32 {
+    ui.ctx()
+        .fonts_mut(|fonts| fonts.layout_job(job.clone()))
+        .size()
+        .x
+}
+
+/// 顶栏抬头排版：标题 + 数据版本整段放得下才带上版本，否则只留标题（返回的 bool
+/// 表示版本是否真的画进了 `job`）。宁可整段省掉版本，也不要把日期从中间截掉。
+fn fitted_header_job(
+    ui: &Ui,
+    title: &str,
+    title_size: f32,
+    version: Option<(&str, egui::FontId)>,
+    available: f32,
+) -> (egui::text::LayoutJob, bool) {
+    let title_job = header_text(ui, title, title_size, None);
+    match version {
+        Some((text, font)) => {
+            let full = header_text(ui, title, title_size, Some((text, font)));
+            if layout_job_width(ui, &full) <= available {
+                (full, true)
+            } else {
+                (title_job, false)
+            }
+        }
+        None => (title_job, false),
+    }
+}
+
 /// 顶栏抬头：「大标题 + 弱化小字」拼成**一段**富文本。
 ///
 /// 两段字号不同，各画一个 `Label` 时 egui 只按盒子居中对齐，基线对不上——小字
@@ -8650,14 +8756,17 @@ fn settings_config_path_ui(ui: &mut Ui, path: &std::path::Path, label_width: f32
         }
     };
     if compact {
-        ui.horizontal(|ui| {
-            setting_meta_label_cell(ui, ui_text(TrKey::AppConfigFile, locale), label_width);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                copy(ui);
-                ui.add(egui::Label::new(theme::mono(compact_path_text(path))).truncate())
-                    .on_hover_text(path_text.clone());
-            });
-        });
+        // 窄屏下按钮并到「配置文件」标签行右侧，路径独占下一行：英文 / 日文的
+        // `Copy path` / `パスをコピー` 比中文按钮宽，挤在同一行会把按钮推出面板。
+        egui::Sides::new().shrink_left().show(
+            ui,
+            |ui| {
+                setting_meta_label_cell(ui, ui_text(TrKey::AppConfigFile, locale), label_width);
+            },
+            |ui| copy(ui),
+        );
+        ui.add(egui::Label::new(theme::mono(compact_path_text(path))).truncate())
+            .on_hover_text(path_text.clone());
     } else {
         ui.horizontal_top(|ui| {
             setting_meta_label_cell(ui, ui_text(TrKey::AppConfigFile, locale), label_width);
@@ -8780,8 +8889,11 @@ fn percent_setting_row(
 ) -> Option<u16> {
     const STEP: u16 = 5;
     let mut changed = None;
-    ui.horizontal(|ui| {
-        setting_label_cell(ui, label, label_width);
+    // 沿用设置页的固定标签列 + 右侧可换行控件区：英文 / 日文的 `Reset` / `リセット`
+    // 比中文「重置」宽，347 点窄屏上原来把整行直接推出面板外；放不下时 Reset 换到
+    // 下一行、与第一行控件左对齐，而不是裁剪按钮。
+    setting_wrapped_row(ui, label, label_width, |ui| {
+        ui.spacing_mut().item_spacing.x = theme::GAP_XS;
         if ui
             .add_enabled(value > min, egui::Button::new("−"))
             .clicked()
@@ -8789,7 +8901,7 @@ fn percent_setting_row(
             changed = Some(value.saturating_sub(STEP).max(min));
         }
         ui.add_sized(
-            [52.0, theme::control_height()],
+            [44.0, theme::control_height()],
             egui::Label::new(RichText::new(format!("{value}%")).strong()),
         );
         if ui
@@ -8908,7 +9020,14 @@ pub(crate) fn candidates_popup(
     if input.clicked() || input.changed() {
         open_command = Some(egui::SetOpenCommand::Bool(true));
     }
-    let width = input.rect.width().max(200.0);
+    let locale = i18n::locale(ui.ctx());
+    let max_width =
+        (ui.ctx().content_rect().width() - theme::PANEL_MARGIN_X as f32 * 2.0).max(180.0);
+    let width = input
+        .rect
+        .width()
+        .max(theme::candidate_popup_width(locale))
+        .min(max_width);
     let row_height = theme::list_row_height();
     // 高度上限按窗口高度给：手机上键盘还占着下半屏，列表再高就顶到键盘上沿了。
     // 一头一尾各留 4 行打底（候选少时不要缩成一条），最多 8 行左右。
@@ -9042,7 +9161,7 @@ fn history_button_ui(
     });
     let max_width =
         (ui.ctx().content_rect().width() - theme::PANEL_MARGIN_X as f32 * 2.0).max(180.0);
-    let width = 260.0_f32.min(max_width);
+    let width = theme::history_popup_width(locale).min(max_width);
     let row_height = theme::list_row_height();
     let max_height =
         (ui.ctx().content_rect().height() * 0.35).clamp(row_height * 4.0, row_height * 8.0);
@@ -9267,17 +9386,23 @@ mod tests {
     #[test]
     fn detail_keeps_left_rail_when_window_is_wide_enough() {
         assert!(
-            rail_with_detail_fits(1280.0),
+            rail_with_detail_fits(1280.0, Locale::ZhCn),
             "1280 宽应能同时放下左栏、详情与结果区"
         );
         assert!(
-            rail_with_detail_fits(theme::RAIL_WITH_DETAIL_MIN_WIDTH),
+            rail_with_detail_fits(theme::RAIL_WITH_DETAIL_MIN_WIDTH, Locale::ZhCn),
             "临界宽度应保留左栏"
         );
         assert!(
-            !rail_with_detail_fits(theme::RAIL_WITH_DETAIL_MIN_WIDTH - 1.0),
+            !rail_with_detail_fits(theme::RAIL_WITH_DETAIL_MIN_WIDTH - 1.0, Locale::ZhCn),
             "低一档才该暂时让位"
         );
+        // 英文 / 日文左栏更宽，临界宽度也随之抬高。
+        let intl_min = theme::rail_min_width(Locale::En)
+            + theme::DETAIL_MIN_WIDTH
+            + theme::SPLIT_MIN_CONTENT_WIDTH;
+        assert!(rail_with_detail_fits(intl_min, Locale::En));
+        assert!(!rail_with_detail_fits(intl_min - 1.0, Locale::En));
     }
 
     /// 左栏宽度：没拖过按窗口宽度比例，拖过优先用配置值并夹回可拖范围；
@@ -9286,22 +9411,33 @@ mod tests {
     fn rail_width_follows_saved_value_and_viewport_cap() {
         let ratio =
             (1280.0 * theme::RAIL_WIDTH_RATIO).clamp(theme::RAIL_MIN_WIDTH, theme::RAIL_MAX_WIDTH);
-        assert_eq!(resolved_rail_width(1280.0, None, 920.0), ratio);
-        assert_eq!(resolved_rail_width(1280.0, Some(420), 920.0), 420.0);
         assert_eq!(
-            resolved_rail_width(1280.0, Some(100), 920.0),
+            resolved_rail_width(1280.0, None, 920.0, Locale::ZhCn),
+            ratio
+        );
+        assert_eq!(
+            resolved_rail_width(1280.0, Some(420), 920.0, Locale::ZhCn),
+            420.0
+        );
+        assert_eq!(
+            resolved_rail_width(1280.0, Some(100), 920.0, Locale::ZhCn),
             theme::RAIL_MIN_WIDTH,
             "太小的配置值夹回最小宽度"
         );
         assert_eq!(
-            resolved_rail_width(1280.0, Some(900), 920.0),
+            resolved_rail_width(1280.0, Some(900), 920.0, Locale::ZhCn),
             theme::RAIL_RESIZE_MAX_WIDTH,
             "太大的配置值夹回可拖上限"
         );
         assert_eq!(
-            resolved_rail_width(900.0, Some(560), 540.0),
+            resolved_rail_width(900.0, Some(560), 540.0, Locale::ZhCn),
             540.0,
             "窗口变窄时让出结果区的最小宽度"
+        );
+        // 英文 / 日文至少留出路线排序一行放得下的宽度。
+        assert_eq!(
+            resolved_rail_width(820.0, None, 460.0, Locale::En),
+            theme::RAIL_MIN_WIDTH_INTL
         );
     }
 
@@ -9866,5 +10002,45 @@ mod tests {
             "按钮条不应超出侧栏宽度：右沿 {}",
             clear.max.x
         );
+    }
+    /// 顶栏标题 + 数据版本放不下时整段省掉版本，不截成半截日期，也不压住右侧按钮。
+    #[test]
+    fn header_drops_version_when_it_does_not_fit() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx, theme::Pointer::Mouse);
+        let mut measured = None;
+        let mut output = ctx.run_ui(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let meta = ("Data 2027-01-03", theme::mono_font());
+                let (full, shown) = fitted_header_job(
+                    ui,
+                    "LLT Timetable",
+                    theme::FONT_TITLE,
+                    Some((meta.0, meta.1.clone())),
+                    1000.0,
+                );
+                let full_width = layout_job_width(ui, &full);
+                let (_, fits) = fitted_header_job(
+                    ui,
+                    "LLT Timetable",
+                    theme::FONT_TITLE,
+                    Some((meta.0, meta.1.clone())),
+                    full_width + 0.5,
+                );
+                let (_, too_narrow) = fitted_header_job(
+                    ui,
+                    "LLT Timetable",
+                    theme::FONT_TITLE,
+                    Some((meta.0, meta.1)),
+                    full_width - 0.5,
+                );
+                measured = Some((shown, fits, too_narrow));
+            });
+        });
+        output.textures_delta.clear();
+        let (shown, fits, too_narrow) = measured.expect("没画出界面");
+        assert!(shown, "宽屏应带上数据版本");
+        assert!(fits, "刚好放得下时保留版本");
+        assert!(!too_narrow, "差半像素也要整段省掉版本，而不是裁掉日期");
     }
 }

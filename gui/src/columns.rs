@@ -33,9 +33,9 @@
 //! `widths_fit_typical_content` 用真实字体量一遍守住：改字号、换字体、加长文案，测试先叫。
 
 use crate::theme::{CELL_PAD_X, FONT_BODY, FONT_META, FONT_MONO};
-use llt_i18n::Key as TrKey;
 #[cfg(test)]
-use llt_i18n::{Locale, text as ui_text};
+use llt_i18n::text as ui_text;
+use llt_i18n::{Key as TrKey, Locale};
 
 /// 站站结果表。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -158,6 +158,69 @@ pub const MIN_COLUMN_WIDTH: f32 = em(FONT_BODY, 3.2);
 /// `size` 传这一格真正用的字号，宽度就会跟着字号缩放；`k` 按最长内容取。
 const fn em(size: f32, k: f32) -> f32 {
     k * size + 2.0 * CELL_PAD_X
+}
+
+/// 按界面语言放宽列的自然宽度。
+///
+/// 中文（源语言）保持 `spec()` 里原有的宽度不变；英文 / 日文的表头或常见单元格更长时，
+/// 只把这一列的自然宽度抬高到够用，不改列集合、不按列设最小宽度（拖动下限仍是
+/// [`MIN_COLUMN_WIDTH`]），也不影响其它语言的默认观感。
+///
+/// 这里按 `Spec::head` 区分列，避免把语言参数塞进 `spec()` 的 `fn` 指针签名（列设置、
+/// 停站表等调用点都直接传 `Column::spec`）。宽度系数由 `widths_fit_localized_content`
+/// 按真实字体量过守住。
+pub fn localized_width<C>(spec: &Spec<C>, locale: Locale) -> f32 {
+    if locale == Locale::ZhCn {
+        return spec.width;
+    }
+    let widened = match (locale, spec.head) {
+        // 表头（`FONT_META`，英文 / 日文最多四个汉字或一个短词）。
+        (_, TrKey::ColumnsStatus) => em(FONT_META, 4.4),
+        // 站名：英文 `Shanghai Hongqiao` 约 129 点；日文站名多为 2–6 个全角字。
+        (Locale::En, TrKey::ColumnsFrom | TrKey::ColumnsTo | TrKey::ColumnsStation) => {
+            em(FONT_BODY, 8.8)
+        }
+        (Locale::Ja, TrKey::ColumnsFrom | TrKey::ColumnsTo | TrKey::ColumnsStation) => {
+            em(FONT_BODY, 6.0)
+        }
+        // 历时：日文 `1日10時間05分`、英文 `1d 10h 05m`。
+        (_, TrKey::ColumnsDuration) => em(FONT_BODY, 7.15),
+        // 票价摘要：英文在线 `Hard sleeper ￥1234.5(old)`，日文 `高級軟臥 ￥1234.5(旧)`；
+        // 离线估算的 `￥1234.5(est.)` 也一并装下。
+        (Locale::En, TrKey::ColumnsFare) => em(FONT_BODY, 13.2),
+        (Locale::Ja, TrKey::ColumnsFare) => em(FONT_BODY, 10.2),
+        // 余票摘要：英文 `Hard sleeper 12`、日文 `高級軟臥 12`。
+        (Locale::En, TrKey::ColumnsTickets) => em(FONT_BODY, 8.1),
+        (Locale::Ja, TrKey::ColumnsTickets) => em(FONT_BODY, 5.8),
+        // 余票明细列的表头（`Hard sleeper` / `硬臥の空席`）。
+        (
+            _,
+            TrKey::ColumnsTicketHard
+            | TrKey::ColumnsTicketSoft
+            | TrKey::ColumnsTicketHardSleeper
+            | TrKey::ColumnsTicketSoftSleeper,
+        ) => em(FONT_META, 6.2),
+        // 车站表「本站里程」的日文表头 `当駅の営業キロ` 约 91 点。
+        (Locale::Ja, TrKey::ColumnsKmStation) => em(FONT_META, 7.6),
+        // 车种内容按数据语言翻译：英文 `High-speed EMU`、日文 `都市間高速列車`。
+        (Locale::En, TrKey::ColumnsKind) => em(FONT_BODY, 7.8),
+        (Locale::Ja, TrKey::ColumnsKind) => em(FONT_BODY, 7.3),
+        // 区段 / 始发终到：英文 `Beijing South → Shanghai Hongqiao` 约 239 点。
+        (Locale::En, TrKey::ColumnsSegment | TrKey::ColumnsRoute) => em(FONT_BODY, 16.2),
+        (Locale::Ja, TrKey::ColumnsSegment | TrKey::ColumnsRoute) => em(FONT_BODY, 9.5),
+        // 第几天：`Day 12` / `第 12 日`。
+        (_, TrKey::ColumnsDay) => em(FONT_BODY, 4.0),
+        _ => spec.width,
+    };
+    spec.width.max(widened)
+}
+
+/// 把一份 `Spec` 按当前界面语言换成调整后的宽度。
+pub fn localized_spec<C>(spec: Spec<C>, locale: Locale) -> Spec<C> {
+    Spec {
+        width: localized_width(&spec, locale),
+        ..spec
+    }
 }
 
 impl OdColumn {
@@ -529,20 +592,19 @@ impl StopColumn {
                 em(FONT_MONO, 4.15),
                 0,
             ),
-            // 「12 分」= 2.4 em（35.8 点）。
-            Self::Dwell => spec(self, TrKey::ColumnsDwell, true, em(FONT_BODY, 3.34), 0),
+            // 「12 分」= 2.4 em（35.8 点）；日文表头 `停車時間` 约 52 点 + 内边距。
+            Self::Dwell => spec(self, TrKey::ColumnsDwell, true, em(FONT_BODY, 3.6), 0),
             // 「1142 km」= 4.0 em（54 点）。
             Self::Km => spec(self, TrKey::ColumnsKm, true, em(FONT_BODY, 4.0), 0),
             // 「第 12 天」= 4.13 em（62 点）；右对齐、不省略。
             Self::Day => spec(self, TrKey::ColumnsDayShort, true, em(FONT_BODY, 3.6), 0),
-            // 「298 km/h」= 4.41 em（58.9 点），加内边距 66.9；表头四个汉字
-            // 在 FONT_META 下约 52 点，也不超过这个宽度。
-            Self::Speed => spec(self, TrKey::ColumnsSpeed, true, em(FONT_BODY, 4.41), 0),
+            // 「298 km/h」≈ 58.9 点；英文表头 `Section speed` 约 81 点 + 内边距。
+            Self::Speed => spec(self, TrKey::ColumnsSpeed, true, em(FONT_BODY, 5.8), 0),
             Self::IntervalSpeed => spec(
                 self,
                 TrKey::ColumnsIntervalSpeed,
                 true,
-                em(FONT_BODY, 4.41),
+                em(FONT_BODY, 5.8),
                 0,
             ),
         }
@@ -908,5 +970,203 @@ mod tests {
             MIN_COLUMN_WIDTH + 0.5 >= need,
             "统一最小列宽 {MIN_COLUMN_WIDTH:.1} 点应至少放得下 {need:.1} 点（3 个表头汉字 / 5 字符时刻 + 内边距）"
         );
+    }
+    /// 中文保持 `spec()` 的原宽度；非中文只按需放宽，不改变列集合与中文默认布局。
+    #[test]
+    fn localized_widths_preserve_zh() {
+        for column in OdColumn::ALL {
+            let spec = column.spec();
+            assert_eq!(localized_width(&spec, Locale::ZhCn), spec.width);
+        }
+        for column in TrainColumn::ALL {
+            let spec = column.spec();
+            assert_eq!(localized_width(&spec, Locale::ZhCn), spec.width);
+        }
+        for column in StationColumn::ALL {
+            let spec = column.spec();
+            assert_eq!(localized_width(&spec, Locale::ZhCn), spec.width);
+        }
+        for column in StopColumn::ALL {
+            let spec = column.spec();
+            assert_eq!(localized_width(&spec, Locale::ZhCn), spec.width);
+        }
+    }
+
+    /// 英 / 日界面下，所有结果表的本地化列表头都要装得下；改文案或系数时先叫。
+    #[test]
+    fn localized_headers_fit_their_columns() {
+        let ctx = measure_ctx();
+        let body = egui::FontFamily::Proportional;
+        let mut cases: Vec<(String, f32, f32)> = Vec::new();
+        let mut add = |label: String, width: f32, head: &str| {
+            cases.push((
+                label,
+                width,
+                text_width(&ctx, head, FONT_META, body.clone()),
+            ));
+        };
+        for locale in [Locale::En, Locale::Ja] {
+            for column in OdColumn::ALL {
+                let spec = column.spec();
+                add(
+                    format!("站站/{locale:?}/{}", column.key()),
+                    localized_width(&spec, locale),
+                    ui_text(spec.head, locale),
+                );
+            }
+            for column in TrainColumn::ALL {
+                let spec = column.spec();
+                add(
+                    format!("车次/{locale:?}/{}", column.key()),
+                    localized_width(&spec, locale),
+                    ui_text(spec.head, locale),
+                );
+            }
+            for column in StationColumn::ALL {
+                let spec = column.spec();
+                add(
+                    format!("车站/{locale:?}/{}", column.key()),
+                    localized_width(&spec, locale),
+                    ui_text(spec.head, locale),
+                );
+            }
+            for column in StopColumn::ALL {
+                let spec = column.spec();
+                // 停站表在 `stops.rs` 里直接用 `spec().width`，不走结果表的本地化包装。
+                add(
+                    format!("停站/{locale:?}/{}", column.key()),
+                    spec.width,
+                    ui_text(spec.head, locale),
+                );
+            }
+        }
+        for (label, width, need) in cases {
+            let total = need + 2.0 * CELL_PAD_X;
+            assert!(
+                width + 0.5 >= total,
+                "{label}: 列宽 {width:.1} 点，表头要 {total:.1} 点"
+            );
+        }
+    }
+
+    /// 英 / 日界面下，常见单元格（站名、历时、票价 / 余票摘要、车种、区段、天数）不能靠省略号收尾。
+    #[test]
+    fn localized_widths_fit_typical_content() {
+        let ctx = measure_ctx();
+        let body = egui::FontFamily::Proportional;
+        let bodyw = |text: &str| text_width(&ctx, text, FONT_BODY, body.clone());
+        let check = |label: &str, width: f32, need: f32| {
+            let total = need + 2.0 * CELL_PAD_X;
+            assert!(
+                width + 0.5 >= total,
+                "{label}: 列宽 {width:.1} 点，内容要 {total:.1} 点"
+            );
+        };
+
+        // 站名 / 区段 / 站站终点。
+        for locale in [Locale::En, Locale::Ja] {
+            let sample = if locale == Locale::En {
+                "Shanghai Hongqiao"
+            } else {
+                "ウルムチ南"
+            };
+            check(
+                &format!("{locale:?}/od-from"),
+                localized_width(&OdColumn::From.spec(), locale),
+                bodyw(sample),
+            );
+            check(
+                &format!("{locale:?}/od-to"),
+                localized_width(&OdColumn::To.spec(), locale),
+                bodyw(sample),
+            );
+            check(
+                &format!("{locale:?}/station"),
+                localized_width(&StationColumn::Station.spec(), locale),
+                bodyw(sample),
+            );
+            check(
+                &format!("{locale:?}/station-route"),
+                localized_width(&StationColumn::Route.spec(), locale),
+                bodyw(if locale == Locale::En {
+                    "Beijing South → Shanghai Hongqiao"
+                } else {
+                    "北京南 → 上海虹橋"
+                }),
+            );
+            check(
+                &format!("{locale:?}/duration"),
+                localized_width(&OdColumn::Duration.spec(), locale),
+                bodyw(if locale == Locale::En {
+                    "1d 10h 05m"
+                } else {
+                    "1日10時間05分"
+                }),
+            );
+            check(
+                &format!("{locale:?}/segment"),
+                localized_width(&OdColumn::Segment.spec(), locale),
+                bodyw(if locale == Locale::En {
+                    "Beijing South → Shanghai Hongqiao"
+                } else {
+                    "北京南 → 上海虹橋"
+                }),
+            );
+            check(
+                &format!("{locale:?}/kind"),
+                localized_width(&OdColumn::Kind.spec(), locale),
+                bodyw(if locale == Locale::En {
+                    "High-speed EMU"
+                } else {
+                    "都市間高速列車"
+                }),
+            );
+            check(
+                &format!("{locale:?}/day"),
+                localized_width(&StationColumn::Day.spec(), locale),
+                bodyw(if locale == Locale::En {
+                    "Day 12"
+                } else {
+                    "第 12 日"
+                }),
+            );
+            // 离线估算与在线摘要里的席别名 / 旧价后缀都走同一列，按实际文案逐个量。
+            let fare_suffix = ui_text(TrKey::FareStaleSuffix, locale);
+            let estimate = ui_text(TrKey::FareEstimateSuffix, locale);
+            let fare_width = localized_width(&OdColumn::Fare.spec(), locale);
+            check(
+                &format!("{locale:?}/fare-estimate"),
+                fare_width,
+                bodyw(&format!("￥1234.5{estimate}")),
+            );
+            let tickets_width = localized_width(&OdColumn::Tickets.spec(), locale);
+            for key in [
+                TrKey::LibSeatShortYz,
+                TrKey::LibSeatShortRz,
+                TrKey::LibSeatShortYw,
+                TrKey::LibSeatShortRw,
+                TrKey::LibSeatShortGr,
+                TrKey::LibSeatShortZy,
+                TrKey::LibSeatShortZe,
+                TrKey::LibSeatShortTz,
+                TrKey::LibSeatShortGg,
+                TrKey::LibSeatShortYb,
+                TrKey::LibSeatShortSwz,
+                TrKey::LibSeatShortSrrb,
+                TrKey::LibSeatShortWz,
+            ] {
+                let label = ui_text(key, locale);
+                check(
+                    &format!("{locale:?}/fare/{label}"),
+                    fare_width,
+                    bodyw(&format!("{label} ￥1234.5{fare_suffix}")),
+                );
+                check(
+                    &format!("{locale:?}/tickets/{label}"),
+                    tickets_width,
+                    bodyw(&format!("{label} 12")),
+                );
+            }
+        }
     }
 }

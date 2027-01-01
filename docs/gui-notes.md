@@ -58,6 +58,22 @@
   `theme::table_row_gap()`**——少算这一份就会把最后一行切掉半截。
   想要非零列缝要同时改 `CELL_GAP_X` 与 `cell_margin` 的左右份，否则列宽分配、整页内容
   宽度、拖动分隔线的位置三处会各算各的。
+- **结果表的多语言列宽与滚动条预留**：列表头和常见单元格在英文 / 日文下更长，
+  `columns::localized_width` 按界面语言把自然宽度抬高（中文保持 `spec()` 原值不动），
+  `result_table` 画表前套用 `localized_spec`；列宽记忆的 `viewport` 带语言标记，
+  换语言或旧配置升级后会重排。`table_layout_width` 要先扣掉 `scroll.floating_allocated_width`，
+  否则按可用宽铺满时最后一列会被浮动滚动条盖掉（英文票价 `￥123.5(est.)` 的右括号）。
+- **多语言窄屏的顶栏 / 底栏 / 侧栏**：顶栏标题 + 数据版本放不下时用 `fitted_header_job`
+  整段省掉版本（不把日期从中间截断，也不让文字溢到右侧按钮下面），`Sides` 的左右两侧都走
+  `shrink_left().truncate()`；触摸底栏四个等分标签把 `button_padding.x` 收到 `GAP_XS`，
+  英文 `Journey` / `Settings` 才不会折成两行；横屏竖排新栏英文用 96 点（`landscape_rail_width`），
+  控件列最小宽度英文 / 日文抬到 360 点（中文仍 312，见 `landscape_side_min_width`），
+  控件列底行的版本 / 主题 / 折叠按钮也收紧左右内边距；桌面英文 / 日文左栏最小 380 点，
+  路线视图的标签列 + 排序 chips 才能保持一行。
+- **设置 / 数据页的长标签**：`setting_label_width` / `setting_meta_label_width` /
+  `info_label_width` 的非中文值按 en / ja 最长标签取值；`percent_setting_row`、历史记录摘要
+  走 `setting_wrapped_row` 对齐折行，窄屏「配置文件」的路径放到标签行下面独占一行
+  （按钮在标签行右端），数据页 `info_row` 的标签格固定宽度、格内截断，值始终对齐。
 - 避免硬编码重复的样式参数。
 - 避免不必要的内存分配和数据复制。
 - 不在 UI 绘制过程中执行耗时数据库操作。

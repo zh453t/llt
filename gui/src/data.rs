@@ -1156,16 +1156,17 @@ fn file_size(path: &Path) -> u64 {
 fn info_row(ui: &mut Ui, label: &str, value: String, row_height: f32) {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = theme::GAP_S;
-        ui.allocate_ui_with_layout(
-            egui::vec2(
-                theme::info_label_width(crate::i18n::locale(ui.ctx())),
-                row_height,
-            ),
-            Layout::left_to_right(Align::Center),
-            |ui| {
-                ui.label(meta(label).weak());
-            },
+        // 标签格先按固定宽度占位、再在格内截断：长标签（`Schema version` /
+        // `構造バージョン`）不会把格子撑宽，右侧的值才能对齐到同一条竖线。
+        let label_width = theme::info_label_width(crate::i18n::locale(ui.ctx()));
+        let (rect, _) =
+            ui.allocate_exact_size(egui::vec2(label_width, row_height), egui::Sense::hover());
+        let mut label_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect)
+                .layout(Layout::left_to_right(Align::Center)),
         );
+        label_ui.add(egui::Label::new(meta(label).weak()).truncate());
         let width = ui.available_width();
         ui.allocate_ui_with_layout(
             egui::vec2(width, row_height),

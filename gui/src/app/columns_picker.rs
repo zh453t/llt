@@ -110,7 +110,13 @@ fn column_picker_inner<C: Copy + PartialEq + Send + Sync + 'static + ColumnGroup
     if let Some(size) = min_size {
         button = button.min_size(size);
     }
-    let response = ui.add(button).on_hover_text(tip);
+    let response = ui.add(button).on_hover_ui(|ui| {
+        // 提示文案在英文里接近一百个字符；窄屏 / 触摸端不约束宽度会整行伸出屏幕。
+        let max_width = (ui.ctx().content_rect().width() - theme::PANEL_MARGIN_X as f32 * 2.0)
+            .clamp(180.0, 420.0);
+        ui.set_max_width(max_width);
+        ui.label(tip);
+    });
     // 表头右键写下的「请打开」：表头比按钮后画，所以要到下一帧才被读到。
     let requested = ui
         .data_mut(|data| data.remove_temp::<bool>(egui::Id::unique((salt, "open_request"))))
@@ -215,12 +221,17 @@ pub(super) fn column_page<C: Copy + PartialEq + Send + Sync + 'static + ColumnGr
         .show(ctx, |ui| {
             ui.set_width(inner.x);
             ui.set_min_height(inner.y);
-            ui.horizontal(|ui| {
-                ui.label(
-                    bold(i18n::tr(ui.ctx(), TrKey::PickerTitle).replace("{title}", title))
-                        .size(theme::FONT_SECTION),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let heading = i18n::tr(ui.ctx(), TrKey::PickerTitle).replace("{title}", title);
+            egui::Sides::new().shrink_left().truncate().show(
+                ui,
+                |ui| {
+                    ui.add(
+                        egui::Label::new(bold(heading.clone()).size(theme::FONT_SECTION))
+                            .truncate(),
+                    )
+                    .on_hover_text(heading);
+                },
+                |ui| {
                     if ui
                         .add(egui::Button::new(setting_label(i18n::tr(
                             ui.ctx(),
@@ -230,8 +241,8 @@ pub(super) fn column_page<C: Copy + PartialEq + Send + Sync + 'static + ColumnGr
                     {
                         close = true;
                     }
-                });
-            });
+                },
+            );
             ui.add_space(theme::GAP_XS);
             let list_height = (inner.y - theme::control_height() - theme::GAP_XS - 8.0).max(120.0);
             egui::ScrollArea::vertical()

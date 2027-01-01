@@ -399,7 +399,31 @@ pub const LANDSCAPE_MIN_WIDTH: f32 = 640.0;
 pub const RAIL_WIDTH_RATIO: f32 = 0.24;
 pub const RAIL_MIN_WIDTH: f32 = 300.0;
 pub const RAIL_MAX_WIDTH: f32 = 360.0;
+/// 英文 / 日文界面下桌面左栏的默认宽度：路线视图的「排序」一行
+/// （`Sort Depart Arrive Duration Fare` / `並び替え 出発 到着 所要時間 営業キロ`）
+/// 加上 `ROUTE_LABEL_WIDTH_INTL` 的标签列在 300 点里放不下，会在标签下另起一行；
+/// 380 点让整行保持在同一行，中文界面仍用 300–360。
+pub const RAIL_MIN_WIDTH_INTL: f32 = 380.0;
+pub const RAIL_MAX_WIDTH_INTL: f32 = 380.0;
 pub const RAIL_RESIZE_MAX_WIDTH: f32 = 560.0;
+
+/// 当前界面语言下桌面左栏的最小 / 默认宽度。
+pub fn rail_min_width(locale: Locale) -> f32 {
+    if locale == Locale::ZhCn {
+        RAIL_MIN_WIDTH
+    } else {
+        RAIL_MIN_WIDTH_INTL
+    }
+}
+
+/// 当前界面语言下桌面左栏的默认最大宽度。
+pub fn rail_max_width(locale: Locale) -> f32 {
+    if locale == Locale::ZhCn {
+        RAIL_MAX_WIDTH
+    } else {
+        RAIL_MAX_WIDTH_INTL
+    }
+}
 /// 左右分栏（左栏 / 右详情）拖动边界时给另一侧至少留的宽度。
 pub const SPLIT_MIN_CONTENT_WIDTH: f32 = 360.0;
 
@@ -515,13 +539,47 @@ pub const CLOCK_DRAG_WIDTH: f32 = 36.0;
 /// 这时仍应保持多栏，避免控件忽然竖着叠起来把表格推下去。
 pub const CONTROLS_COLUMNS_MIN_WIDTH: f32 = 680.0;
 
+/// 横屏（触摸）左侧控件列的宽度：默认占剩余宽度的 44%，夹在最小 / 最大之间，
+/// 同时给右侧结果区至少留 [`LANDSCAPE_RESULT_MIN_WIDTH`]。
+///
+/// 中文界面沿用 312–400；英文 / 日文的排序 chips 与底栏按钮更长（日文
+/// `並び替え 出発 到着 所要時間 営業キロ` + `列の設定 / 路線表示 / リアルタイム照会`），
+/// 最小宽度抬到 360，让控件留在同一行而不是折成两行把结果区挤没。
+pub const LANDSCAPE_SIDE_MIN_WIDTH: f32 = 312.0;
+pub const LANDSCAPE_SIDE_MIN_WIDTH_INTL: f32 = 360.0;
+pub const LANDSCAPE_SIDE_MAX_WIDTH: f32 = 400.0;
+pub const LANDSCAPE_RESULT_MIN_WIDTH: f32 = 240.0;
+
+/// 当前界面语言下横屏左侧控件列的最小宽度。
+pub fn landscape_side_min_width(locale: Locale) -> f32 {
+    if locale == Locale::ZhCn {
+        LANDSCAPE_SIDE_MIN_WIDTH
+    } else {
+        LANDSCAPE_SIDE_MIN_WIDTH_INTL
+    }
+}
+
 /// 横屏最左边那条竖排入口窄栏的宽度（展开 / 折叠都在）。
 ///
 /// 里面只有两个汉字的按钮（站站 / 车次 / 车站 / 设置 / 展开）：[`FONT_BODY`] 的汉字
 /// 约 15×2 = 30 点宽，加上左右各 [`GAP_XS`] 的按钮内边距（窄栏里把 `button_padding.x`
 /// 收到这个值）与两侧 [`PANEL_MARGIN_X`] 的面板内边距，72 点刚好把按钮撑到 48 点宽：
 /// 手指仍然点得中，又只占 851×393 横屏的 8%。
+///
+/// 英文标签（`Journey` / `Settings` 等）比两个汉字宽，72 点会把词中间折行；
+/// 英文界面用 [`LANDSCAPE_RAIL_WIDTH_INTL`] 留出整词宽度，中文 / 日文仍用 72 点。
 pub const LANDSCAPE_RAIL_WIDTH: f32 = 72.0;
+/// 英文界面下横屏竖排入口窄栏的宽度：`Journey` / `Settings` 在 `FONT_BODY` 下约 54 点，
+/// 加左右 `GAP_XS` 内边距与两侧 `PANEL_MARGIN_X` 面板边距需要约 86 点，取 96 留余量。
+pub const LANDSCAPE_RAIL_WIDTH_INTL: f32 = 96.0;
+
+/// 当前界面语言下横屏竖排入口窄栏的宽度。
+pub fn landscape_rail_width(locale: Locale) -> f32 {
+    match locale {
+        Locale::En => LANDSCAPE_RAIL_WIDTH_INTL,
+        Locale::ZhCn | Locale::Ja => LANDSCAPE_RAIL_WIDTH,
+    }
+}
 
 /// 路线树一级节点里单行摘要的高度。
 pub fn route_tree_line_height() -> f32 {
@@ -560,10 +618,12 @@ pub const SETTING_LABEL_WIDTH: f32 = 88.0;
 
 /// 英文 / 日文界面下设置页标签列的宽度：拉丁标签比两个汉字宽（如 `Data language`），
 /// 沿用 88 点会把标签截成省略号；只在非中文界面使用，中文布局保持不变。
-pub const SETTING_LABEL_WIDTH_INTL: f32 = 120.0;
+/// 日文 `描画バックエンド` 8 个汉字在 `FONT_BODY` 下约 120 点，取 124 留一点余量。
+pub const SETTING_LABEL_WIDTH_INTL: f32 = 124.0;
 
 /// 窄屏两栏排布（设置页「表格」）里的短标签列宽度：两栏各占一半，标签只放两个汉字。
-pub const SETTING_COMPACT_LABEL_WIDTH: f32 = 56.0;
+/// 英文 `Journey` 在 `FONT_BODY` 下约 54 点，56 点贴边；取 60 留一点余量。
+pub const SETTING_COMPACT_LABEL_WIDTH: f32 = 60.0;
 
 /// 设置页信息行（应用版本 / 当前渲染 / 配置文件）的灰色小字标签列宽。
 pub const SETTING_META_LABEL_WIDTH: f32 = 64.0;
@@ -576,8 +636,39 @@ pub fn setting_label_width(locale: Locale) -> f32 {
     }
 }
 
-/// 英文 / 日文界面下设置页信息行的标签列宽：`App version` / `Config file` 比中文标签宽。
-pub const SETTING_META_LABEL_WIDTH_INTL: f32 = 104.0;
+/// 英文 / 日文界面下设置页信息行的标签列宽：`App version` / `Config file` 比中文标签宽，
+/// 日文 `アプリのバージョン`（9 个全角字）在 `FONT_META` 下约 117 点，取 124 留一点余量。
+pub const SETTING_META_LABEL_WIDTH_INTL: f32 = 124.0;
+
+/// 搜索历史下拉的宽度。中文条目短，260 够用；英文 `Beijing South → Shanghai Hongqiao`
+/// 这类站对在 260 点里会折成两行，非中文界面加宽到 [`HISTORY_POPUP_WIDTH_INTL`]。
+pub const HISTORY_POPUP_WIDTH: f32 = 260.0;
+/// 英文 / 日文界面下搜索历史下拉的宽度：英文站对约 239 点，加按钮内边距与边距需要约 280 点。
+pub const HISTORY_POPUP_WIDTH_INTL: f32 = 320.0;
+
+/// 当前界面语言下搜索历史下拉的宽度。
+pub fn history_popup_width(locale: Locale) -> f32 {
+    if locale == Locale::ZhCn {
+        HISTORY_POPUP_WIDTH
+    } else {
+        HISTORY_POPUP_WIDTH_INTL
+    }
+}
+
+/// 候选站下拉的最小宽度。中文站名两个汉字很短，200 点够用；非中文界面主名 +
+/// 灰色中文原名（`Shanghai Hongqiao  上海虹桥`）约 197 点，加按钮内边距需要更宽。
+pub const CANDIDATE_POPUP_WIDTH: f32 = 200.0;
+/// 英文 / 日文界面下候选站下拉的最小宽度。
+pub const CANDIDATE_POPUP_WIDTH_INTL: f32 = 280.0;
+
+/// 当前界面语言下候选站下拉的最小宽度。
+pub fn candidate_popup_width(locale: Locale) -> f32 {
+    if locale == Locale::ZhCn {
+        CANDIDATE_POPUP_WIDTH
+    } else {
+        CANDIDATE_POPUP_WIDTH_INTL
+    }
+}
 
 /// 宽屏设置页左侧栏目导航的宽度。
 pub const SETTINGS_NAV_WIDTH: f32 = 160.0;
@@ -590,7 +681,9 @@ pub const SETTINGS_CONTENT_MAX_WIDTH: f32 = 720.0;
 /// 按最长的「构建于」三个汉字（辅助字 14 点）量：宽了浪费，窄了标签会换行。
 pub const INFO_LABEL_WIDTH: f32 = 56.0;
 /// 英文 / 日文界面下数据页「标签 + 值」行的标签宽度。
-pub const INFO_LABEL_WIDTH_INTL: f32 = 80.0;
+/// 英文 `Schema version` / 日文 `構造バージョン` 约 97–98 点，取 108 才能让标签不撑宽标签格、
+/// 把右侧的值对齐到同一条竖线上。
+pub const INFO_LABEL_WIDTH_INTL: f32 = 108.0;
 
 /// 面板内边距（左/右, 上/下）。触摸时上下收一点，把高度让给内容。
 pub const PANEL_MARGIN_X: i8 = 12;

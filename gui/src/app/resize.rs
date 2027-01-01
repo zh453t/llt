@@ -469,12 +469,35 @@ pub(super) fn table_resize_handles<C: Copy>(
 
 /// 表格的可视宽度。只在窗口 / 面板尺寸变化时变，滚动条、列宽拖动的变化不算。
 pub(super) fn column_viewport(ui: &Ui) -> i32 {
-    column_viewport_of(ui.clip_rect().width())
+    column_viewport_of_localized(ui.clip_rect().width(), i18n::locale(ui.ctx()))
 }
 
 /// 把一份宽度换成列宽记忆里用的整数口径（逻辑点 ×2，避免亚像素抖动）。
 pub(super) fn column_viewport_of(width: f32) -> i32 {
     (width * 2.0).round() as i32
+}
+
+/// 列宽记忆里再带一个「布局 + 界面语言」的标记。
+///
+/// `viewport` 存进配置后下次启动会照旧套用旧列宽；本地化列宽（说明见
+/// `columns::localized_width`）按界面语言不同，换语言或从没有标记的旧配置升级上来时
+/// 旧宽度可能装不下新文案。标记的步长大于 [`VIEWPORT_SLACK`]，这样换语言会被当成
+/// 「布局变了」重新自适应；同语言、同窗口下仍按原口径判断窗口是否真的变了。
+const VIEWPORT_TAG_BASE: i32 = 128;
+const VIEWPORT_LOCALE_STEP: i32 = 64;
+
+fn viewport_tag(locale: Locale) -> i32 {
+    VIEWPORT_TAG_BASE
+        + match locale {
+            Locale::ZhCn => 0,
+            Locale::En => VIEWPORT_LOCALE_STEP,
+            Locale::Ja => VIEWPORT_LOCALE_STEP * 2,
+        }
+}
+
+/// 把布局宽度与界面语言一起换成列宽记忆用的整数口径。
+pub(super) fn column_viewport_of_localized(width: f32, locale: Locale) -> i32 {
+    column_viewport_of(width) + viewport_tag(locale)
 }
 
 /// 结果表的「布局宽度」：当前可用宽度加上右侧临时面板（详情栏 / 经由分栏）占掉的那段。
@@ -486,7 +509,11 @@ pub(super) fn table_layout_width(ui: &Ui) -> f32 {
     let side: f32 = ui
         .data(|data| data.get_temp(egui::Id::unique("side_panels_width")))
         .unwrap_or(0.0);
-    ui.available_width() + side
+    // `scrollable_table` 的浮动滚动条会预留 `floating_allocated_width`（鼠标 7 / 触摸 8 点）；
+    // 表格内容按可用宽度铺满时，最后这一条会被滚动条盖掉，英文 `￥123.5(est.)` 的右括号
+    // 就是这样被裁掉的。这里先把预留宽度扣掉，列宽算出来的总宽才等于真正的可视内容宽。
+    let scroll_reserved = ui.spacing().scroll.floating_allocated_width;
+    (ui.available_width() - scroll_reserved).max(0.0) + side
 }
 
 pub(super) fn set_side_panels_width(ui: &Ui, width: f32) {
@@ -670,5 +697,62 @@ mod tests {
             );
         }
         assert_eq!(dragged_width(100.0, 20.0), 120.0, "拉宽不受下限影响");
+    }
+    /// 结果表的布局宽度要先扣掉浮动滚动条预留的那一条，否则内容按可用宽铺满时
+    /// 最后一列会被滚动条盖掉（英文票价 `(est.)` 的右括号就是这么丢的）。
+    #[test]
+    fn table_layout_width_reserves_floating_scroll_bar() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx, theme::Pointer::Mouse);
+        let mut measured = None;
+        let mut output = ctx.run_ui(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.allocate_ui(egui::vec2(400.0, 200.0), |ui| {
+                    let available = ui.available_width();
+                    let layout = table_layout_width(ui);
+                    let reserved = ui.spacing().scroll.floating_allocated_width;
+                    set_side_panels_width(ui, 120.0);
+                    let with_side = table_layout_width(ui);
+                    set_side_panels_width(ui, 0.0);
+                    measured = Some((available, layout, reserved, with_side));
+                });
+            });
+        });
+        output.textures_delta.clear();
+        let (available, layout, reserved, with_side) = measured.expect("没画出界面");
+        assert!(reserved > 0.0);
+        assert!(
+            (available - layout - reserved).abs() < 0.01,
+            "布局宽度应扣掉滚动条预留 {reserved}：可用 {available}，算得 {layout}"
+        );
+        assert!(
+            (with_side - layout - 120.0).abs() < 0.01,
+            "右侧临时面板占宽要加回结果表的布局宽度"
+        );
+    }
+
+    /// 列宽记忆的视口编码必须带语言标记：换语言 / 旧配置升级后旧列宽自动重排，
+    /// 同语言同窗口下保持稳定。
+    #[test]
+    fn column_viewport_encoding_tracks_locale() {
+        let zh = column_viewport_of_localized(800.0, Locale::ZhCn);
+        let en = column_viewport_of_localized(800.0, Locale::En);
+        let ja = column_viewport_of_localized(800.0, Locale::Ja);
+        assert_eq!(zh, column_viewport_of_localized(800.0, Locale::ZhCn));
+        assert_ne!(zh, en);
+        assert_ne!(en, ja);
+        for pair in [(zh, en), (en, ja), (zh, ja)] {
+            assert!(
+                (pair.0 - pair.1).abs() > VIEWPORT_SLACK,
+                "语言切换应超过布局重排阈值：{} vs {}",
+                pair.0,
+                pair.1
+            );
+        }
+        // 旧配置里的 viewport 没有标记，升级后要触发一次重排。
+        assert!(
+            (column_viewport_of_localized(800.0, Locale::En) - column_viewport_of(800.0)).abs()
+                > VIEWPORT_SLACK
+        );
     }
 }
