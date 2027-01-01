@@ -10,12 +10,11 @@ pub(super) fn line_set(line: &str) -> std::collections::HashSet<&str> {
         .collect()
 }
 
-/// 经由表显示里程列的最小可用宽。
+/// 显示里程列时，线路列至少要留出的可用宽度。
 ///
-/// 以前 300 点就留 76 点里程列，347 点触摸屏上站名与英文线路名只剩一百点出头，
-/// 站名被截成 `Dujakan Blo…`、长线路名横向溢出。低于这个宽度先收起里程列，
-/// 把宽度让给站名与线路名；再宽一点（420 / 桌面分栏）里程列照常显示。
-const VIA_KM_MIN_WIDTH: f32 = 360.0;
+/// 不再用固定屏宽阈值（360 会把 347 点手机直接挡掉里程列）：按当前语言的站名列宽
+/// 实算，扣掉站名与里程列后线路列仍有 `96` 点就显示里程列；窄到放不下才收起它。
+const VIA_LINE_MIN_WIDTH: f32 = 96.0;
 
 /// 经由表里一行线路名的显示文本：跨线站（`A/B`）按 `/` 拆成多行，
 /// 每条原子线路名按数据语言翻译。单条长线路名再由 [`egui::Label::wrap`] 在列宽内换行。
@@ -62,7 +61,6 @@ pub(super) fn via_table_ui(
         .collect();
 
     let width = ui.available_width();
-    let show_km = width >= VIA_KM_MIN_WIDTH;
     let pad2 = theme::CELL_PAD_X * 2.0;
     // 英文站名比中日文长：多分一点给站名列，不够的长站名在格内折行而不是省略号截断。
     let station_width = match data_locale {
@@ -70,7 +68,9 @@ pub(super) fn via_table_ui(
         _ => (width * 0.32).clamp(96.0, 132.0),
     } + pad2;
     let km_width = 76.0 + pad2;
-    let line_width = (width - station_width - if show_km { km_width } else { 0.0 }).max(96.0);
+    let show_km = width - station_width - km_width >= VIA_LINE_MIN_WIDTH;
+    let line_width =
+        (width - station_width - if show_km { km_width } else { 0.0 }).max(VIA_LINE_MIN_WIDTH);
     let station_wrap = (station_width - pad2).max(1.0);
     let line_wrap = (line_width - pad2).max(1.0);
     let line_texts: Vec<String> = shown
@@ -819,6 +819,58 @@ pub(super) mod via_table_tests {
     ///
     /// 宽弹窗把图例并进抬头那一行，带宽就是按这个函数分配的：量窄了最后一项
     /// 「非办客」会挤出定宽、压到旁边的「只看车站」上，量宽了只是白留几个点。
+    /// 手机竖屏（约 347 点）三语都保留里程列，线路列不越出可用宽度。
+    ///
+    /// 回归：曾经用固定 360 点阈值直接收起里程列，347 点真机整列消失。
+    #[test]
+    fn phone_width_keeps_km_column_in_all_locales() {
+        for locale in [Locale::ZhCn, Locale::En, Locale::Ja] {
+            let via = vec![
+                point(1, "北京西", "京西联络线", 0),
+                point(2, "杜家坎所", "京西联络线/京广高铁", 17),
+            ];
+            let ctx = egui::Context::default();
+            theme::install(&ctx, theme::Pointer::Touch);
+            i18n::install(&ctx, locale, locale);
+            let mut left = 0.0;
+            let mut output = ctx.run_ui(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(347.0, 260.0),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            left = ui.cursor().left();
+                            via_table_ui(ui, &via, false, &[], 1, 260.0, "test");
+                        },
+                    );
+                });
+            });
+            output.textures_delta.clear();
+            let mut texts = Vec::new();
+            for clipped in &output.shapes {
+                collect_text(&clipped.shape, &mut texts);
+            }
+            let km_header = i18n::tr(&ctx, TrKey::ViaHeaderKm);
+            assert!(
+                texts.iter().any(|text| text.galley.text() == km_header),
+                "{locale:?}: 347 点下应显示里程列标题 {km_header:?}"
+            );
+            assert!(
+                texts.iter().any(|text| text.galley.text() == "0 km"),
+                "{locale:?}: 347 点下应显示里程数值"
+            );
+            for text in &texts {
+                let rect = text.visual_bounding_rect();
+                assert!(
+                    rect.right() <= left + 347.0 + 0.5,
+                    "{locale:?}: 文字「{}」右缘 {:.1} 超出 347 点可用宽",
+                    text.galley.text(),
+                    rect.right()
+                );
+            }
+        }
+    }
+
     #[test]
     fn legend_width_matches_rendered_legend() {
         for pointer in [theme::Pointer::Mouse, theme::Pointer::Touch] {
