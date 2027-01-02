@@ -59,10 +59,11 @@ use lltdb::transfer::{ClockWindow, DEFAULT_MIN_WAIT, LegFilter, TransferLeg, Tra
 use lltdb::{Db, OdResult, Stop};
 
 use crate::app::{
-    SeatDetail, SortKey, SortState, bold, candidates_popup, empty_state, form_row_with_width,
-    leg_ticket_summary, link_cell, local_seat_details, meta, now_minute, od_display_code,
-    online_lowest_price, online_seat_details, query_field, sort_chips, sort_chips_labeled,
-    suggestion_keys, table_keys, ticket_badge,
+    SeatDetail, SortKey, SortState, bold, candidates_popup, centered_text_atoms, chip_button_ui,
+    empty_state, form_label_cell, form_row_with_width, leg_ticket_summary, link_cell,
+    local_seat_details, meta, now_minute, od_display_code, online_lowest_price,
+    online_seat_details, query_field, sort_chips, sort_chips_labeled, suggestion_keys, table_keys,
+    ticket_badge,
 };
 use crate::fares;
 use crate::i18n;
@@ -1751,23 +1752,7 @@ pub(crate) fn controls_ui(ui: &mut Ui, state: &mut RouteState, sort_here: bool, 
             },
         );
     } else if fold {
-        window_ui(ui, state, false);
-        ui.horizontal_wrapped(|ui| {
-            ui.label(meta(i18n::tr(ui.ctx(), TrKey::RouteTransferWaitLabel)).weak());
-            wait_fields_ui(ui, state);
-            ui.add_space(theme::GAP_S);
-            if ui
-                .add(egui::Button::new(meta(i18n::tr(
-                    ui.ctx(),
-                    TrKey::RouteCollapse,
-                ))))
-                .clicked()
-            {
-                state.params_open = false;
-            }
-            ui.add_space(theme::GAP_XS);
-            custom_entry_buttons(ui, state);
-        });
+        mobile_params_ui(ui, state);
     } else {
         window_ui(ui, state, false);
         ui.horizontal_wrapped(|ui| {
@@ -1795,19 +1780,209 @@ fn summary_ui(ui: &mut Ui, state: &mut RouteState) {
     ui.scope(|ui| {
         ui.spacing_mut().interact_size.y = theme::chip_height();
         ui.spacing_mut().button_padding = theme::chip_padding();
-        ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+        ui.spacing_mut().item_spacing.x = theme::GAP_S;
+        ui.spacing_mut().item_spacing.y = theme::GAP_XS;
         ui.horizontal_wrapped(|ui| {
             for text in [
                 window_summary(state.after, locale),
                 wait_summary(state.max_wait_hours, locale),
             ] {
-                if ui.add(egui::Button::new(meta(text))).clicked() {
+                if action_chip_ui(ui, &text, false).clicked() {
                     state.params_open = true;
                 }
             }
             custom_entry_buttons(ui, state);
         });
     });
+}
+
+/// 摘要 / 操作类 chip：整宽热区至少到 `theme::chip_min_width()`，文字水平垂直居中，
+/// 未选中时也保留可见边框（和筛选摘要同一手感）。
+fn action_chip_ui(ui: &mut Ui, text: &str, selected: bool) -> egui::Response {
+    let button = egui::Button::new(centered_text_atoms(meta(text)))
+        .frame_when_inactive(true)
+        .min_size(egui::vec2(theme::chip_min_width(), 0.0))
+        .gap(0.0);
+    let button = if selected {
+        button.selected(true)
+    } else {
+        button
+    };
+    ui.add(button)
+}
+
+/// 一段小字在当前字体下的排版宽度（按实际字宽决定控件是否收紧 / 对齐单位）。
+fn meta_text_width(ui: &Ui, text: &str) -> f32 {
+    ui.ctx().fonts_mut(|fonts| {
+        fonts
+            .layout_no_wrap(
+                text.to_owned(),
+                theme::meta_font(),
+                egui::Color32::PLACEHOLDER,
+            )
+            .size()
+            .x
+    })
+}
+
+/// 触摸端展开后的参数区：两行参数（出发晚于 / 换乘等待）+ 一行定制入口。
+///
+/// 中文窄屏沿用标签列（与桌面左栏同一条竖线），英 / 日文窄屏和桌面定制表单一样
+/// 把标签挪到控件上方，避免长标签把时间窗和按钮挤到折行。每行右侧的「现在」「收起」
+/// 用 `Sides` 贴右对齐；定制入口单独一行，不再和第二行的等待上限、收起按钮挤在一起。
+fn mobile_params_ui(ui: &mut Ui, state: &mut RouteState) {
+    let locale = i18n::locale(ui.ctx());
+    let width = ui.available_width();
+    let stacked = custom_form_stacked(width, locale);
+    let label_width = theme::route_label_width(locale);
+    let height = theme::control_height();
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = height;
+        ui.spacing_mut().button_padding = theme::chip_padding();
+        ui.spacing_mut().item_spacing.y = theme::GAP_S;
+        ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+        let depart_label = i18n::tr(ui.ctx(), TrKey::RouteDepartAfterLabel);
+        let wait_label = i18n::tr(ui.ctx(), TrKey::RouteTransferWaitLabel);
+        let now_label = i18n::tr(ui.ctx(), TrKey::RouteNow);
+        let collapse_label = i18n::tr(ui.ctx(), TrKey::RouteCollapse);
+        let now = mobile_param_row(
+            ui,
+            depart_label,
+            label_width,
+            stacked,
+            |ui| mobile_time_fields(ui, state),
+            |ui| {
+                action_chip_ui(ui, now_label, false)
+                    .on_hover_text(i18n::tr(ui.ctx(), TrKey::RouteNowTip))
+            },
+        );
+        if now.clicked() {
+            state.after = next_minute(now_minute());
+        }
+        let collapse = mobile_param_row(
+            ui,
+            wait_label,
+            label_width,
+            stacked,
+            |ui| mobile_wait_fields_ui(ui, state),
+            |ui| action_chip_ui(ui, collapse_label, false),
+        );
+        if collapse.clicked() {
+            state.params_open = false;
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = theme::GAP_S;
+            custom_entry_buttons(ui, state);
+        });
+    });
+}
+
+/// 触摸端的一行路线参数：左栏标签（或堆叠标签）+ 控件，右侧操作按钮对齐右缘。
+fn mobile_param_row(
+    ui: &mut Ui,
+    label: &str,
+    label_width: f32,
+    stacked: bool,
+    fields: impl FnOnce(&mut Ui),
+    action: impl FnOnce(&mut Ui) -> egui::Response,
+) -> egui::Response {
+    let height = theme::control_height();
+    if stacked {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.add(egui::Label::new(meta(label).weak()).wrap());
+            egui::Sides::new()
+                .height(height)
+                .spacing(theme::GAP_S)
+                .shrink_left()
+                .show(ui, fields, action)
+                .1
+        })
+        .inner
+    } else {
+        egui::Sides::new()
+            .height(height)
+            .spacing(theme::GAP_S)
+            .shrink_left()
+            .show(
+                ui,
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = theme::GAP_S;
+                    form_label_cell(ui, label, label_width);
+                    fields(ui);
+                },
+                action,
+            )
+            .1
+    }
+}
+
+/// 触摸端「出发晚于」的时 / 分两格（保留单位和悬停提示，按可用宽选标准 / 紧凑宽度）。
+fn mobile_time_fields(ui: &mut Ui, state: &mut RouteState) {
+    let hour_unit = i18n::tr(ui.ctx(), TrKey::RouteHourUnit);
+    let minute_unit = i18n::tr(ui.ctx(), TrKey::RouteMinuteUnit);
+    let height = ui.spacing().interact_size.y;
+    let wide = ui.spacing().interact_size.x;
+    let unit_width = meta_text_width(ui, hour_unit) + meta_text_width(ui, minute_unit);
+    let needed = wide * 2.0 + unit_width + theme::GAP_XS * 3.0 + 2.0;
+    let drag_width = if ui.available_width() >= needed {
+        wide
+    } else {
+        theme::CLOCK_DRAG_WIDTH
+    };
+    let (mut hour, mut minute) = (state.after / 60, state.after % 60);
+    let mut changed = false;
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+        changed |= ui
+            .add(
+                egui::DragValue::new(&mut hour)
+                    .range(0..=23)
+                    .speed(0.25)
+                    .min_size(egui::vec2(drag_width, height))
+                    .custom_formatter(|value, _| format!("{:02}", value as i64)),
+            )
+            .on_hover_text(i18n::tr(ui.ctx(), TrKey::RouteHourTip))
+            .changed();
+        ui.label(meta(hour_unit).weak());
+        changed |= ui
+            .add(
+                egui::DragValue::new(&mut minute)
+                    .range(0..=59)
+                    .speed(0.5)
+                    .min_size(egui::vec2(drag_width, height))
+                    .custom_formatter(|value, _| format!("{:02}", value as i64)),
+            )
+            .on_hover_text(i18n::tr(ui.ctx(), TrKey::RouteMinuteTip))
+            .changed();
+        ui.label(meta(minute_unit).weak());
+    });
+    if changed {
+        state.after = (hour * 60 + minute).clamp(0, 24 * 60 - 1);
+    }
+}
+
+/// 触摸端「换乘等待」上限：固定宽度，改值仍通知调用方重查中转。
+fn mobile_wait_fields_ui(ui: &mut Ui, state: &mut RouteState) {
+    let locale = i18n::locale(ui.ctx());
+    let suffix = format!(" {}", ui_text(TrKey::RouteHoursSuffix, locale));
+    let height = ui.spacing().interact_size.y;
+    let mut hours = state.max_wait_hours;
+    if ui
+        .add(
+            egui::DragValue::new(&mut hours)
+                .range(1..=24)
+                .speed(0.25)
+                .min_size(egui::vec2(CUSTOM_WAIT_DRAG_WIDTH, height))
+                .suffix(suffix),
+        )
+        .on_hover_text(ui_text(TrKey::RouteWaitHoursTip, locale))
+        .changed()
+    {
+        state.max_wait_hours = hours.clamp(1, 24);
+        // 这是查询参数：调用方要重跑一次中转搜索，不能只当显示筛选。
+        state.params_dirty = true;
+    }
 }
 
 /// 定制中转的唯一入口：桌面是「定制中转 / 返回路线」开关（条件内嵌在结果上方），
@@ -1840,12 +2015,7 @@ pub(crate) fn custom_entry_buttons(ui: &mut Ui, state: &mut RouteState) {
     } else {
         ui_text(TrKey::RouteCustomHint, locale)
     };
-    if ui
-        .add(
-            egui::Button::new(meta(label))
-                .selected(open && touch)
-                .frame_when_inactive(true),
-        )
+    if action_chip_ui(ui, &label, open && touch)
         .on_hover_text(tip)
         .clicked()
     {
@@ -1861,12 +2031,7 @@ pub(crate) fn custom_entry_buttons(ui: &mut Ui, state: &mut RouteState) {
     }
     if touch
         && open
-        && ui
-            .add(egui::Button::new(meta(ui_text(
-                TrKey::RouteReturnToRoutes,
-                locale,
-            ))))
-            .clicked()
+        && action_chip_ui(ui, ui_text(TrKey::RouteReturnToRoutes, locale), false).clicked()
     {
         state.custom.open = false;
         state.custom.sheet_open = false;
@@ -2040,8 +2205,8 @@ pub(crate) fn custom_form_stacked(width: f32, locale: Locale) -> bool {
     locale != Locale::ZhCn && width < CUSTOM_FORM_STACK_MIN_WIDTH
 }
 
-/// 接续发车这格剩余宽小于它时，小时 / 分钟格收到 [`theme::CLOCK_DRAG_WIDTH`]。
-const CUSTOM_CLOCK_COMPACT_WIDTH: f32 = 300.0;
+/// 定制表单「最低时限」的输入宽度：留够 `240 分` / `240 m` / `240 分` 加后缀和拖动热区。
+const CUSTOM_WAIT_DRAG_WIDTH: f32 = 72.0;
 
 /// 定制中转的条件区：桌面折叠时是一行摘要 chip，展开后是 5 行表单；
 /// 触摸弹窗里（`in_sheet`）不画自己的抬头与折叠按钮，直接铺表单。
@@ -2110,7 +2275,12 @@ pub(crate) fn custom_form_ui(
         }
     }
 
-    ui.spacing_mut().item_spacing.y = theme::GAP_XS;
+    // 弹窗里行距放宽一点，五行控件之间不会贴在一起；桌面内嵌仍保持紧凑。
+    ui.spacing_mut().item_spacing.y = if in_sheet {
+        theme::GAP_S
+    } else {
+        theme::GAP_XS
+    };
     let width = ui.available_width();
     let lbl_station = ui_text(TrKey::RouteTransferStationLabel, locale);
     let lbl_class = ui_text(TrKey::RouteConnectingClassLabel, locale);
@@ -2125,7 +2295,7 @@ pub(crate) fn custom_form_ui(
         // 右列发车窗 + 最低时限。
         ui.columns(3, |columns| {
             form_row_with_width(&mut columns[0], lbl_station, label_width, |ui| {
-                custom_station_fields_ui(ui, custom, db, &mut change, true);
+                custom_station_fields_ui(ui, custom, db, &mut change);
             });
             form_row_with_width(&mut columns[1], lbl_class, label_width, |ui| {
                 custom_class_fields_ui(ui, custom, &mut change);
@@ -2144,7 +2314,7 @@ pub(crate) fn custom_form_ui(
         // 中等宽：左列换乘站 + 等级，右列发车窗 + 车次 + 最低时限。
         ui.columns(2, |columns| {
             form_row_with_width(&mut columns[0], lbl_station, label_width, |ui| {
-                custom_station_fields_ui(ui, custom, db, &mut change, true);
+                custom_station_fields_ui(ui, custom, db, &mut change);
             });
             form_row_with_width(&mut columns[0], lbl_class, label_width, |ui| {
                 custom_class_fields_ui(ui, custom, &mut change);
@@ -2163,7 +2333,7 @@ pub(crate) fn custom_form_ui(
         // 窄屏 / 触摸竖屏：中文按标签列对齐；英 / 日标签太宽时改成标签在控件上方，
         // 把整行宽度留给时间窗与多选。
         custom_form_row(ui, lbl_station, label_width, stacked, |ui| {
-            custom_station_fields_ui(ui, custom, db, &mut change, false);
+            custom_station_fields_ui(ui, custom, db, &mut change);
         });
         custom_form_row(ui, lbl_class, label_width, stacked, |ui| {
             custom_class_fields_ui(ui, custom, &mut change);
@@ -2185,7 +2355,7 @@ pub(crate) fn custom_form_ui(
 fn custom_form_row(ui: &mut Ui, label: &str, width: f32, stacked: bool, add: impl FnOnce(&mut Ui)) {
     if stacked {
         ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.spacing_mut().item_spacing.y = theme::GAP_XS;
             ui.add(egui::Label::new(meta(label).weak()).wrap());
             add(ui);
         });
@@ -2194,175 +2364,199 @@ fn custom_form_row(ui: &mut Ui, label: &str, width: f32, stacked: bool, add: imp
     }
 }
 
-/// 换乘站输入 + 候选弹层；解析文案由外层按列宽度决定同行还是放下一行。
-fn custom_station_input_ui(
-    ui: &mut Ui,
-    custom: &mut CustomState,
-    db: Option<&Db>,
-    change: &mut CustomChange,
-) {
-    let picked = suggestion_keys(ui, "custom_station_candidates", &custom.suggestions);
-    if let Some(station) = picked {
-        custom.station = station;
-        custom.resolved = None;
-        custom.resolved_multi = false;
-        custom.message = None;
-        change.changed = true;
-        change.station_changed = true;
-    }
-    let response = query_field(
-        ui,
-        "custom-station",
-        Some("custom_station_candidates"),
-        &mut custom.station,
-        i18n::tr(ui.ctx(), TrKey::RouteTransferStationHint),
-        140.0,
-    );
-    if ui
-        .checkbox(
-            &mut custom.same_city,
-            meta(i18n::tr(ui.ctx(), TrKey::RouteSameCity)),
-        )
-        .on_hover_text(i18n::tr(ui.ctx(), TrKey::RouteSameCityTip))
-        .changed()
-    {
-        change.changed = true;
-    }
-    if response.changed() {
-        custom.resolved = None;
-        custom.resolved_multi = false;
-        custom.message = None;
-        custom.suggestions = custom_suggestions(db, &custom.station, i18n::data_locale(ui.ctx()));
-        custom.suggestions_for = custom.station.clone();
-        change.changed = true;
-        change.station_changed = true;
-    }
-    if let Some(station) = candidates_popup(
-        ui,
-        &response,
-        "custom_station_candidates",
-        &custom.suggestions,
-        None,
-    ) {
-        custom.station = station;
-        custom.resolved = None;
-        custom.resolved_multi = false;
-        custom.message = None;
-        change.changed = true;
-        change.station_changed = true;
-    }
-}
-
+/// 换乘站输入 + 同城勾选 + 候选弹层；解析结果单独放下一行（窄屏也不会把输入挤掉）。
+///
+/// 输入框用 `Sides::shrink_left` 铺满「同城」勾选剩下的整行；触摸下勾选热区跟控件同高。
 fn custom_station_fields_ui(
     ui: &mut Ui,
     custom: &mut CustomState,
     db: Option<&Db>,
     change: &mut CustomChange,
-    resolved_below: bool,
 ) {
-    if resolved_below {
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            ui.horizontal_wrapped(|ui| {
-                custom_station_input_ui(ui, custom, db, change);
-            });
-            if let Some(resolved) = &custom.resolved {
-                ui.add(egui::Label::new(meta(resolved).weak()).truncate());
-            }
-        });
-    } else {
-        ui.horizontal_wrapped(|ui| {
-            custom_station_input_ui(ui, custom, db, change);
-            if let Some(resolved) = &custom.resolved {
-                ui.add(egui::Label::new(meta(resolved).weak()).truncate());
-            }
-        });
-    }
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let picked = suggestion_keys(ui, "custom_station_candidates", &custom.suggestions);
+        if let Some(station) = picked {
+            custom.station = station;
+            custom.resolved = None;
+            custom.resolved_multi = false;
+            custom.message = None;
+            change.changed = true;
+            change.station_changed = true;
+        }
+        let hint = i18n::tr(ui.ctx(), TrKey::RouteTransferStationHint);
+        let same_city_label = i18n::tr(ui.ctx(), TrKey::RouteSameCity);
+        let same_city_tip = i18n::tr(ui.ctx(), TrKey::RouteSameCityTip);
+        let mut response = None;
+        {
+            let station_text = &mut custom.station;
+            let same_city = &mut custom.same_city;
+            egui::Sides::new()
+                .height(ui.spacing().interact_size.y)
+                .spacing(theme::GAP_S)
+                .shrink_left()
+                .show(
+                    ui,
+                    |ui| {
+                        let width = ui.available_width().max(80.0);
+                        response = Some(query_field(
+                            ui,
+                            "custom-station",
+                            Some("custom_station_candidates"),
+                            station_text,
+                            hint,
+                            width,
+                        ));
+                    },
+                    |ui| {
+                        if ui
+                            .checkbox(same_city, meta(same_city_label))
+                            .on_hover_text(same_city_tip)
+                            .changed()
+                        {
+                            change.changed = true;
+                        }
+                    },
+                );
+        }
+        let response = response.expect("station input always drawn");
+        if response.changed() {
+            custom.resolved = None;
+            custom.resolved_multi = false;
+            custom.message = None;
+            custom.suggestions =
+                custom_suggestions(db, &custom.station, i18n::data_locale(ui.ctx()));
+            custom.suggestions_for = custom.station.clone();
+            change.changed = true;
+            change.station_changed = true;
+        }
+        if let Some(station) = candidates_popup(
+            ui,
+            &response,
+            "custom_station_candidates",
+            &custom.suggestions,
+            None,
+        ) {
+            custom.station = station;
+            custom.resolved = None;
+            custom.resolved_multi = false;
+            custom.message = None;
+            change.changed = true;
+            change.station_changed = true;
+        }
+        if let Some(resolved) = &custom.resolved {
+            ui.add(egui::Label::new(meta(resolved).weak()).truncate());
+        }
+    });
 }
 
 fn custom_class_fields_ui(ui: &mut Ui, custom: &mut CustomState, change: &mut CustomChange) {
-    ui.horizontal_wrapped(|ui| {
-        for class in TrainClass::ALL {
-            let selected = custom.classes.contains(&class);
-            if ui
-                .selectable_label(
-                    selected,
-                    RichText::new(class.label(crate::i18n::locale(ui.ctx())))
-                        .size(theme::FONT_META),
-                )
-                .on_hover_text(match class {
+    let locale = crate::i18n::locale(ui.ctx());
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+        ui.spacing_mut().item_spacing.y = theme::GAP_XS;
+        ui.horizontal_wrapped(|ui| {
+            for class in TrainClass::ALL {
+                let selected = custom.classes.contains(&class);
+                let label = class.label(locale);
+                let tip = match class {
                     TrainClass::HighSpeed => i18n::tr(ui.ctx(), TrKey::RouteClassHighSpeedTip),
                     TrainClass::Regular => i18n::tr(ui.ctx(), TrKey::RouteClassRegularTip),
                     TrainClass::Suburban => i18n::tr(ui.ctx(), TrKey::RouteClassSuburbanTip),
-                })
-                .clicked()
-            {
-                if selected {
-                    custom.classes.retain(|item| *item != class);
-                } else {
-                    custom.classes.push(class);
+                };
+                if chip_button_ui(ui, selected, meta(label), theme::chip_min_width())
+                    .on_hover_text(tip)
+                    .clicked()
+                {
+                    if selected {
+                        custom.classes.retain(|item| *item != class);
+                    } else {
+                        custom.classes.push(class);
+                    }
+                    change.changed = true;
                 }
-                change.changed = true;
             }
-        }
-        // 「不限」也做成可点 chip：选中过等级后点它清空，且那一行不会忽然少一项。
-        if ui
-            .selectable_label(
+            // 「不限」也做成可点 chip：选中过等级后点它清空，且那一行不会忽然少一项。
+            let any_label = i18n::tr(ui.ctx(), TrKey::RouteAnyClass);
+            if chip_button_ui(
+                ui,
                 custom.classes.is_empty(),
-                RichText::new(i18n::tr(ui.ctx(), TrKey::RouteAnyClass)).size(theme::FONT_META),
+                meta(any_label),
+                theme::chip_min_width(),
             )
             .on_hover_text(i18n::tr(ui.ctx(), TrKey::RouteAnyClassTip))
             .clicked()
-            && !custom.classes.is_empty()
-        {
-            custom.classes.clear();
-            change.changed = true;
-        }
+                && !custom.classes.is_empty()
+            {
+                custom.classes.clear();
+                change.changed = true;
+            }
+        });
     });
+}
+
+/// 两个钟点并排时每个小时 / 分钟格用标准宽还是 [`theme::CLOCK_DRAG_WIDTH`]。
+fn clock_pair_drag_width(ui: &Ui, locale: Locale, available: f32) -> f32 {
+    let wide = ui.spacing().interact_size.x;
+    let colon = meta_text_width(ui, ":");
+    let to_width = meta_text_width(ui, ui_text(TrKey::RouteTo, locale));
+    let needed = 2.0 * (wide * 2.0 + colon + theme::GAP_XS) + to_width + theme::GAP_XS * 2.0 + 2.0;
+    if available >= needed {
+        wide
+    } else {
+        theme::CLOCK_DRAG_WIDTH
+    }
 }
 
 fn custom_depart_fields_ui(ui: &mut Ui, custom: &mut CustomState, change: &mut CustomChange) {
-    // 多列表单里这一格的剩余宽不到 300 点时收紧时间控件，避免分钟格被挤到下一行。
-    let compact = ui.available_width() < CUSTOM_CLOCK_COMPACT_WIDTH;
+    let locale = i18n::locale(ui.ctx());
+    let drag_width = clock_pair_drag_width(ui, locale, ui.available_width());
     ui.horizontal_wrapped(|ui| {
-        if compact {
-            ui.spacing_mut().item_spacing.x = theme::GAP_XS;
-        }
-        change.changed |= clock_drag_ui(ui, &mut custom.depart_from, compact);
-        ui.label(meta(i18n::tr(ui.ctx(), TrKey::RouteTo)).weak())
-            .on_hover_text(i18n::tr(ui.ctx(), TrKey::RouteToTip));
-        change.changed |= clock_drag_ui(ui, &mut custom.depart_to, compact);
+        ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+        change.changed |= clock_drag_ui(ui, &mut custom.depart_from, drag_width);
+        ui.label(meta(ui_text(TrKey::RouteTo, locale)).weak())
+            .on_hover_text(ui_text(TrKey::RouteToTip, locale));
+        change.changed |= clock_drag_ui(ui, &mut custom.depart_to, drag_width);
         if custom.depart_from > custom.depart_to {
-            ui.label(meta(i18n::tr(ui.ctx(), TrKey::RouteCrossMidnight)).weak());
+            ui.label(meta(ui_text(TrKey::RouteCrossMidnight, locale)).weak());
         }
     });
 }
 
+/// 指定车次输入 + 清除按钮：输入框铺满剩余宽度，清除按钮贴右。
 fn custom_train_fields_ui(ui: &mut Ui, custom: &mut CustomState, change: &mut CustomChange) {
-    ui.horizontal_wrapped(|ui| {
-        let response = query_field(
-            ui,
-            "custom-train",
-            None,
-            &mut custom.train,
-            i18n::tr(ui.ctx(), TrKey::RouteTrainHint),
-            140.0,
-        );
-        if response.changed() {
-            change.changed = true;
-        }
-        if !custom.train.trim().is_empty()
-            && ui
-                .add(egui::Button::new(meta(i18n::tr(
-                    ui.ctx(),
-                    TrKey::RouteClear,
-                ))))
-                .clicked()
-        {
-            custom.train.clear();
-            change.changed = true;
-        }
-    });
+    let hint = i18n::tr(ui.ctx(), TrKey::RouteTrainHint);
+    let clear_label = i18n::tr(ui.ctx(), TrKey::RouteClear);
+    let show_clear = !custom.train.trim().is_empty();
+    let mut response = None;
+    let mut clear_clicked = false;
+    {
+        let train = &mut custom.train;
+        egui::Sides::new()
+            .height(ui.spacing().interact_size.y)
+            .spacing(theme::GAP_S)
+            .shrink_left()
+            .show(
+                ui,
+                |ui| {
+                    let width = ui.available_width().max(80.0);
+                    response = Some(query_field(ui, "custom-train", None, train, hint, width));
+                },
+                |ui| {
+                    if show_clear {
+                        clear_clicked = action_chip_ui(ui, clear_label, false).clicked();
+                    }
+                },
+            );
+    }
+    let response = response.expect("train input always drawn");
+    if response.changed() {
+        change.changed = true;
+    }
+    if clear_clicked {
+        custom.train.clear();
+        change.changed = true;
+    }
 }
 
 fn custom_min_wait_fields_ui(
@@ -2373,12 +2567,15 @@ fn custom_min_wait_fields_ui(
 ) {
     let locale = i18n::locale(ui.ctx());
     let suffix = format!(" {}", ui_text(TrKey::RouteMinutesSuffix, locale));
+    let height = ui.spacing().interact_size.y;
     ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = theme::GAP_XS;
         if ui
             .add(
                 egui::DragValue::new(&mut custom.min_wait_min)
                     .range(0..=240)
                     .speed(1.0)
+                    .min_size(egui::vec2(CUSTOM_WAIT_DRAG_WIDTH, height))
                     .suffix(suffix),
             )
             .on_hover_text(ui_text(TrKey::RouteAllTransfersTip, locale))
@@ -2452,36 +2649,51 @@ fn custom_summary_chips(custom: &CustomState, locale: Locale, data_locale: Local
     chips
 }
 
-/// 一节钟点（小时 / 分钟两个 `DragValue`）：返回有没有改动。
+/// 一节钟点（小时 / 分钟两个 `DragValue` + 居中的冒号）：返回有没有改动。
 ///
-/// `compact` 给横向多列表单用：控件压窄，保证四个时间格不换行。
-fn clock_drag_ui(ui: &mut Ui, minutes: &mut i64, compact: bool) -> bool {
+/// 时 / 分格固定宽度，整节作为一个不拆开的块交给外层 `horizontal_wrapped`，
+/// 窄屏放不下时整节换行，不会把冒号和分钟格拆散。
+fn clock_drag_ui(ui: &mut Ui, minutes: &mut i64, drag_width: f32) -> bool {
+    let height = ui.spacing().interact_size.y;
+    let colon_width = meta_text_width(ui, ":").max(4.0);
+    let group_width = drag_width * 2.0 + colon_width + theme::GAP_XS;
     let (mut hour, mut minute) = (*minutes / 60, *minutes % 60);
-    let size = if compact {
-        egui::vec2(theme::CLOCK_DRAG_WIDTH, ui.spacing().interact_size.y)
-    } else {
-        ui.spacing().interact_size
-    };
-    let mut changed = false;
-    let hour_value = egui::DragValue::new(&mut hour)
-        .range(0..=23)
-        .speed(0.25)
-        .min_size(size)
-        .custom_formatter(|value, _| format!("{:02}", value as i64));
-    changed |= ui
-        .add(hour_value)
-        .on_hover_text(i18n::tr(ui.ctx(), TrKey::RouteConnectingHourTip))
-        .changed();
-    ui.label(meta(":").weak());
-    let minute_value = egui::DragValue::new(&mut minute)
-        .range(0..=59)
-        .speed(0.5)
-        .min_size(size)
-        .custom_formatter(|value, _| format!("{:02}", value as i64));
-    changed |= ui
-        .add(minute_value)
-        .on_hover_text(i18n::tr(ui.ctx(), TrKey::RouteConnectingMinuteTip))
-        .changed();
+    let changed = ui
+        .allocate_ui_with_layout(
+            egui::vec2(group_width, height),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = theme::GAP_XS * 0.5;
+                let mut changed = false;
+                let hour_value = egui::DragValue::new(&mut hour)
+                    .range(0..=23)
+                    .speed(0.25)
+                    .min_size(egui::vec2(drag_width, height))
+                    .custom_formatter(|value, _| format!("{:02}", value as i64));
+                changed |= ui
+                    .add(hour_value)
+                    .on_hover_text(i18n::tr(ui.ctx(), TrKey::RouteConnectingHourTip))
+                    .changed();
+                ui.allocate_ui_with_layout(
+                    egui::vec2(colon_width, height),
+                    Layout::centered_and_justified(egui::Direction::LeftToRight),
+                    |ui| {
+                        ui.label(meta(":").weak());
+                    },
+                );
+                let minute_value = egui::DragValue::new(&mut minute)
+                    .range(0..=59)
+                    .speed(0.5)
+                    .min_size(egui::vec2(drag_width, height))
+                    .custom_formatter(|value, _| format!("{:02}", value as i64));
+                changed |= ui
+                    .add(minute_value)
+                    .on_hover_text(i18n::tr(ui.ctx(), TrKey::RouteConnectingMinuteTip))
+                    .changed();
+                changed
+            },
+        )
+        .inner;
     if changed {
         *minutes = (hour.clamp(0, 23) * 60 + minute.clamp(0, 59)).clamp(0, 24 * 60 - 1);
     }
@@ -4960,5 +5172,295 @@ mod tests {
             depart.center().y > class.center().y + 10.0,
             "窄屏仍逐行排，不压成多列"
         );
+    }
+
+    fn collect_test_text(shape: &egui::Shape, out: &mut Vec<egui::epaint::TextShape>) {
+        match shape {
+            egui::Shape::Text(text) => out.push(text.clone()),
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    collect_test_text(shape, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn test_texts(output: &egui::FullOutput) -> Vec<egui::epaint::TextShape> {
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            collect_test_text(&clipped.shape, &mut texts);
+        }
+        texts
+    }
+
+    fn assert_texts_fit(texts: &[egui::epaint::TextShape], left: f32, width: f32, context: &str) {
+        for text in texts {
+            if text.galley.text().is_empty() {
+                continue;
+            }
+            let rect = text.visual_bounding_rect();
+            assert!(
+                rect.left().is_finite()
+                    && rect.right().is_finite()
+                    && rect.left() >= left - 0.5
+                    && rect.right() <= left + width + 0.5,
+                "{context}：文字「{}」[{:.1}, {:.1}] 超出可用宽 [{:.1}, {:.1}]",
+                text.galley.text(),
+                rect.left(),
+                rect.right(),
+                left,
+                left + width
+            );
+        }
+    }
+
+    /// 手机弹窗内容宽（347 屏约 291、420 屏约 364）下，中文表单与英 / 日堆叠表单都不溢出；
+    /// 换乘站 / 指定车次铺满行内剩余宽，时间窗与最低时限仍在同一行。
+    #[test]
+    fn narrow_custom_form_fits_without_overflow_in_all_locales() {
+        for (locale, width) in [
+            (Locale::ZhCn, 291.0),
+            (Locale::ZhCn, 364.0),
+            (Locale::En, 291.0),
+            (Locale::En, 364.0),
+            (Locale::Ja, 291.0),
+            (Locale::Ja, 364.0),
+        ] {
+            let ctx = egui::Context::default();
+            crate::fonts::install(&ctx, &[], locale);
+            i18n::install(&ctx, locale, locale);
+            theme::install(&ctx, theme::Pointer::Mouse);
+            let mut custom = CustomState {
+                station: "北京".to_owned(),
+                train: "G1".to_owned(),
+                depart_from: 22 * 60,
+                depart_to: 2 * 60,
+                ..Default::default()
+            };
+            let mut left = 0.0;
+            let mut output = ctx.run_ui(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(width, 900.0),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            left = ui.cursor().left();
+                            let _ = custom_form_ui(ui, &mut custom, None, 14, true);
+                        },
+                    );
+                });
+            });
+            output.textures_delta.clear();
+            let texts = test_texts(&output);
+            assert_texts_fit(
+                &texts,
+                left,
+                width,
+                &format!("定制表单 {locale:?} {width} 宽"),
+            );
+            assert!(
+                texts.iter().any(|text| text.galley.text() == "G1"),
+                "{locale:?} 窄屏应画出指定车次输入"
+            );
+        }
+    }
+
+    /// 等级 chip 按最小触摸宽度撑开并居中（单字 / 双字都不再缩成 36 点的小块）。
+    #[test]
+    fn custom_class_chips_meet_min_width_and_center_text() {
+        let mut harness = ui_harness(
+            egui::Vec2::new(291.0, 700.0),
+            CustomState::default(),
+            |ui, custom| {
+                let _ = custom_form_ui(ui, custom, None, 14, true);
+            },
+        );
+        harness.run();
+        let texts = test_texts(harness.output());
+        for label in ["高速", "普速", "市郊", "不限"] {
+            let rect = harness.get_by_label(label).rect();
+            assert!(
+                rect.width() >= theme::chip_min_width() - 0.5,
+                "等级 chip「{label}」宽度 {:.1} 应不小于最小热区 {:.1}",
+                rect.width(),
+                theme::chip_min_width()
+            );
+            assert!(
+                rect.height() >= theme::chip_height() - 0.5,
+                "等级 chip「{label}」高度 {:.1} 应不小于 chip 高度 {:.1}",
+                rect.height(),
+                theme::chip_height()
+            );
+            let text = texts
+                .iter()
+                .find(|text| text.galley.text() == label)
+                .unwrap_or_else(|| panic!("应画出等级 chip「{label}」文字"));
+            let center = text.visual_bounding_rect().center();
+            assert!(
+                (center.x - rect.center().x).abs() < 2.0
+                    && (center.y - rect.center().y).abs() < 2.0,
+                "等级 chip「{label}」文字应居中：文字中心 {center:?}，chip 中心 {:?}",
+                rect.center()
+            );
+        }
+    }
+
+    /// 展开态手机参数：两行控件同高、同中心线，右侧「现在」「收起」对齐右缘且热区够大；
+    /// 347 / 420 宽与英 / 日长标签都不溢出。
+    #[test]
+    fn touch_route_params_align_and_fit_in_narrow_widths() {
+        let state = RouteState {
+            after: 12 * 60 + 1,
+            today: true,
+            params_open: true,
+            ..RouteState::default()
+        };
+        let mut harness = ui_harness(egui::Vec2::new(347.0, 260.0), state, |ui, state| {
+            controls_ui(ui, state, false, true)
+        });
+        harness.run();
+        let texts = test_texts(harness.output());
+        assert_texts_fit(&texts, 0.0, 347.0, "展开态参数 347 宽");
+        let now = harness.get_by_label("现在").rect();
+        let collapse = harness.get_by_label("收起").rect();
+        let custom = harness.get_by_label("定制中转").rect();
+        for (label, rect) in [("现在", now), ("收起", collapse), ("定制中转", custom)] {
+            assert!(
+                rect.height() >= theme::control_height() - 0.5,
+                "「{label}」高度 {:.1} 应达到控件高度 {:.1}",
+                rect.height(),
+                theme::control_height()
+            );
+            assert!(
+                rect.width() >= theme::chip_min_width() - 0.5,
+                "「{label}」宽度 {:.1} 应不小于最小热区 {:.1}",
+                rect.width(),
+                theme::chip_min_width()
+            );
+        }
+        assert!(
+            (now.right() - collapse.right()).abs() < 1.0,
+            "「现在」与「收起」应贴同一右缘对齐：{now:?} / {collapse:?}"
+        );
+        let find_center_y = |predicate: &dyn Fn(&str) -> bool| {
+            texts
+                .iter()
+                .find(|text| predicate(text.galley.text()))
+                .map(|text| text.visual_bounding_rect().center().y)
+                .expect("应找到对应文字")
+        };
+        let depart_y = find_center_y(&|text| text == "出发晚于");
+        let hour_y = find_center_y(&|text| text == "12");
+        let minute_y = find_center_y(&|text| text == "01");
+        let now_y = find_center_y(&|text| text == "现在");
+        assert!(
+            (depart_y - hour_y).abs() < 3.0
+                && (depart_y - minute_y).abs() < 3.0
+                && (depart_y - now_y).abs() < 3.0,
+            "出发晚于一行控件中心应对齐：标签 {depart_y:.1}、时 {hour_y:.1}、分 {minute_y:.1}、现在 {now_y:.1}"
+        );
+        let wait_y = find_center_y(&|text| text == "换乘等待");
+        let hours_y = find_center_y(&|text| text.starts_with("14"));
+        let collapse_y = find_center_y(&|text| text == "收起");
+        assert!(
+            (wait_y - hours_y).abs() < 3.0 && (wait_y - collapse_y).abs() < 3.0,
+            "换乘等待一行控件中心应对齐：标签 {wait_y:.1}、上限 {hours_y:.1}、收起 {collapse_y:.1}"
+        );
+        assert!(
+            wait_y > depart_y + theme::control_height() * 0.5,
+            "两行参数应上下排开"
+        );
+
+        for (locale, width) in [
+            (Locale::ZhCn, 347.0),
+            (Locale::En, 323.0),
+            (Locale::Ja, 323.0),
+        ] {
+            let ctx = egui::Context::default();
+            crate::fonts::install(&ctx, &[], locale);
+            i18n::install(&ctx, locale, locale);
+            theme::install(&ctx, theme::Pointer::Mouse);
+            let mut state = RouteState {
+                after: 12 * 60 + 1,
+                today: true,
+                params_open: true,
+                ..RouteState::default()
+            };
+            let mut left = 0.0;
+            let mut output = ctx.run_ui(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(width, 400.0),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            left = ui.cursor().left();
+                            controls_ui(ui, &mut state, false, true);
+                        },
+                    );
+                });
+            });
+            output.textures_delta.clear();
+            let texts = test_texts(&output);
+            assert_texts_fit(
+                &texts,
+                left,
+                width,
+                &format!("展开态参数 {locale:?} {width} 宽"),
+            );
+        }
+    }
+
+    /// 折叠摘要三颗 chip 达到 chip 高度 / 最小宽度，点摘要展开、点「收起」折回。
+    #[test]
+    fn touch_route_summary_chips_are_tappable_and_toggle() {
+        let state = RouteState {
+            after: 12 * 60 + 1,
+            today: false,
+            params_open: false,
+            ..RouteState::default()
+        };
+        let mut harness = ui_harness(egui::Vec2::new(347.0, 200.0), state, |ui, state| {
+            controls_ui(ui, state, false, true)
+        });
+        harness.run();
+        let window = harness.get_by_label("出发晚于 12:01").rect();
+        let wait = harness.get_by_label("换乘等待 ≤ 14 时").rect();
+        let custom = harness.get_by_label("定制中转").rect();
+        for (label, rect) in [
+            ("出发晚于 12:01", window),
+            ("换乘等待 ≤ 14 时", wait),
+            ("定制中转", custom),
+        ] {
+            assert!(
+                rect.height() >= theme::chip_height() - 0.5,
+                "摘要 chip「{label}」高度 {:.1} 应达到 chip 高度 {:.1}",
+                rect.height(),
+                theme::chip_height()
+            );
+            assert!(
+                rect.width() >= theme::chip_min_width() - 0.5,
+                "摘要 chip「{label}」宽度 {:.1} 应不小于最小热区 {:.1}",
+                rect.width(),
+                theme::chip_min_width()
+            );
+        }
+        let texts = test_texts(harness.output());
+        assert_texts_fit(&texts, 0.0, 347.0, "摘要态 347 宽");
+        assert!(
+            harness.query_by_label("出发晚于").is_none(),
+            "摘要态默认不铺开参数行"
+        );
+        harness.get_by_label("出发晚于 12:01").click();
+        harness.run();
+        assert!(harness.state().params_open, "点摘要 chip 应展开参数");
+        assert!(
+            harness.query_by_label("换乘等待").is_some(),
+            "展开后应画出换乘等待行"
+        );
+        harness.get_by_label("收起").click();
+        harness.run();
+        assert!(!harness.state().params_open, "点收起应折回摘要");
+        assert!(harness.query_by_label("出发晚于 12:01").is_some());
     }
 }

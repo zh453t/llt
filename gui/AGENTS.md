@@ -41,6 +41,12 @@
   路线参数与排序用四字标签列 `theme::ROUTE_LABEL_WIDTH`（56），都走 `form_row` /
   `form_label_cell` 对齐，不要退回平铺换行，也不要为一个长标签把所有短标签列拉宽；
   窄窗 / 触摸屏仍走 `query_row_tail` 紧凑横排。
+- **整宽按钮与筛选 chip 的居中 / 热区**：弹窗底部整宽操作按钮走 `app::action_button_ui`
+  （egui 0.38 的 `Button` 由 `Atoms` 排版，`min_size` 撑开后对齐沿用父 Ui 的 `Align::Min`，
+  直接写会把文字贴到左上；`add_sized` + 居中布局才能水平垂直都居中，主按钮用
+  `theme::primary_fill` / `primary_text`）；可多选的筛选 / 类型 chip 走 `app::chip_button_ui`
+  （两侧 `Atom::grow()` 居中 + `theme::chip_min_width()` 保证触摸热区），不要退回直接
+  `Button::min_size` / `selectable_label` 写固定宽。
 - **缩进用 `MarginF32`**：`egui::Margin` 是 `i8`，软键盘高度会被截断到 127。
 - **表格口径**（egui 0.38 起表格不看 `item_spacing`）：行距由 `theme::apply_table_style` 写进
   `TableStyle::cell_margin`，左右列缝是 `theme::CELL_GAP_X`（当前 0，内边距由 `CELL_PAD_X`）；

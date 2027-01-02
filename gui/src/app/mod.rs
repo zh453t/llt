@@ -49,7 +49,9 @@ use self::stops::*;
 use self::table::*;
 use self::via::*;
 
-pub(crate) use self::cells::{empty_state, link_cell};
+pub(crate) use self::cells::{
+    action_button_ui, centered_text_atoms, chip_button_ui, empty_state, link_cell,
+};
 pub(crate) use self::fare::{
     SeatDetail, leg_ticket_summary, local_seat_details, online_lowest_price, online_seat_details,
     ticket_badge,
@@ -380,12 +382,13 @@ fn filter_header_ui(ui: &mut Ui, active: bool) -> bool {
         ui.label(meta(i18n::tr(ui.ctx(), TrKey::AppFilter)).weak());
         if active {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .add(egui::Button::new(meta(i18n::tr(
-                        ui.ctx(),
-                        TrKey::AppClearFilter,
-                    ))))
-                    .clicked()
+                if chip_button_ui(
+                    ui,
+                    false,
+                    meta(i18n::tr(ui.ctx(), TrKey::AppClearFilter)),
+                    theme::chip_min_width(),
+                )
+                .clicked()
                 {
                     clear = true;
                 }
@@ -426,6 +429,47 @@ fn letters_text(letters: &[char]) -> String {
         .join(" / ")
 }
 
+/// 量出一段文字在给定字体下的排版宽度（用来给自适应宽度的按钮留够热区）。
+fn measured_text_width(ui: &Ui, text: &str, font: egui::FontId) -> f32 {
+    ui.ctx().fonts_mut(|fonts| {
+        fonts
+            .layout_no_wrap(text.to_owned(), font, egui::Color32::PLACEHOLDER)
+            .size()
+            .x
+    })
+}
+
+/// 类型筛选按钮的宽度：标签列至少满足 chip 最小热区，也放得下英文 / 日文的
+/// 本地化类型名，避免按钮文字撑出分配区、压到后面的字头 chip。
+fn class_toggle_width(ui: &Ui, label: &str, locale: Locale) -> f32 {
+    let padding = ui.spacing().button_padding.x * 2.0;
+    let text_width = measured_text_width(ui, label, theme::meta_font());
+    filter_base_label_width(locale).max(text_width + padding)
+}
+
+/// 筛选面板标签列的兜底宽度：短标签列与 chip 最小热区取宽者。
+///
+/// 触摸下类型按钮本身也要 40 点宽，标签格跟着放宽，后面的 chip 才能对齐。
+fn filter_base_label_width(locale: Locale) -> f32 {
+    theme::rail_label_width(locale).max(theme::chip_min_width())
+}
+
+/// 车次类型标签列宽度：按结果里出现的类型名（含按钮内边距）取最宽者；
+/// 同一面板里的「出发 / 到达 / 车站」标签格共用它，保证所有 chip 从同一条竖线开始。
+fn filter_label_width(ui: &Ui, choices: &FilterChoices, locale: Locale) -> f32 {
+    choices
+        .classes
+        .iter()
+        .filter(|class| {
+            class
+                .prefixes()
+                .iter()
+                .any(|letter| choices.letters.contains(letter))
+        })
+        .map(|class| class_toggle_width(ui, train_class_label(*class, locale), locale))
+        .fold(filter_base_label_width(locale), f32::max)
+}
+
 /// 单个字头 chip（可多选）：默认选中；点一下取消 / 补选这个字头。
 fn letter_filter_chip_ui(ui: &mut Ui, filter: &mut TrainCodeFilter, letter: char) -> bool {
     let active = filter.contains_letter(letter);
@@ -434,13 +478,14 @@ fn letter_filter_chip_ui(ui: &mut Ui, filter: &mut TrainCodeFilter, letter: char
     } else {
         i18n::tr(ui.ctx(), TrKey::AppToggleLetterOn).replace("{letter}", &letter.to_string())
     };
-    if ui
-        .selectable_label(
-            active,
-            RichText::new(letter.to_string()).size(theme::FONT_META),
-        )
-        .on_hover_text(tip)
-        .clicked()
+    if chip_button_ui(
+        ui,
+        active,
+        RichText::new(letter.to_string()).size(theme::FONT_META),
+        theme::chip_min_width(),
+    )
+    .on_hover_text(tip)
+    .clicked()
     {
         filter.toggle_letter(letter);
         true
@@ -462,46 +507,50 @@ fn letter_filter_chip_ui(ui: &mut Ui, filter: &mut TrainCodeFilter, letter: char
 /// 只有结果里实际出现过的类型与字头才会列出来；不属于三大类的其它首字母收进「其他」行。
 fn code_filter_rows_ui(ui: &mut Ui, filter: &mut TrainCodeFilter, choices: &FilterChoices) -> bool {
     let mut changed = false;
-    for class in &choices.classes {
-        // 只列结果里出现过的字头，按该类型的前缀顺序（高速：X/G/T/K/C）排。
-        let letters: Vec<char> = class
+    let locale = i18n::locale(ui.ctx());
+    let row_letters = |class: &TrainClass| -> Vec<char> {
+        class
             .prefixes()
             .iter()
             .copied()
             .filter(|prefix| choices.letters.contains(prefix))
-            .collect();
+            .collect()
+    };
+    // 类型标签列和「其他」行共用一列宽：至少能放下本地化类型名，并满足 chip 最小热区。
+    let label_width = filter_label_width(ui, choices, locale);
+    for class in &choices.classes {
+        // 只列结果里出现过的字头，按该类型的前缀顺序（高速：X/G/T/K/C）排。
+        let letters = row_letters(class);
         if letters.is_empty() {
             continue;
         }
         let row_changed = ui
             .scope(|ui| {
-                ui.spacing_mut().item_spacing.x = theme::GAP_XS;
-                ui.spacing_mut().item_spacing.y = 3.0;
+                // x 间距沿用调用方：桌面紧凑面板用 GAP_XS，触摸弹窗用更松的间距。
+                ui.spacing_mut().item_spacing.y = theme::GAP_XS;
                 ui.horizontal_wrapped(|ui| {
                     let all_selected = letters.iter().all(|letter| filter.contains_letter(*letter));
-                    let locale = i18n::locale(ui.ctx());
+                    let class_label = train_class_label(*class, locale);
                     let tip = if all_selected {
                         i18n::tr(ui.ctx(), TrKey::AppClassToggleOff)
-                            .replace("{class}", train_class_label(*class, locale))
+                            .replace("{class}", class_label)
                             .replace("{letters}", &letters_text(&letters))
                     } else {
                         i18n::tr(ui.ctx(), TrKey::AppClassToggleOn)
-                            .replace("{class}", train_class_label(*class, locale))
+                            .replace("{class}", class_label)
                             .replace("{letters}", &letters_text(&letters))
                     };
                     // 类型按钮占住标签列，后面的字头 chip 才能和「出发 / 到达」等行对齐。
                     let toggle = ui
                         .allocate_ui_with_layout(
-                            egui::vec2(
-                                theme::rail_label_width(locale),
-                                ui.spacing().interact_size.y,
-                            ),
+                            egui::vec2(label_width, ui.spacing().interact_size.y),
                             Layout::left_to_right(Align::Center),
                             |ui| {
-                                ui.selectable_label(
+                                chip_button_ui(
+                                    ui,
                                     all_selected,
-                                    RichText::new(train_class_label(*class, locale))
-                                        .size(theme::FONT_META),
+                                    RichText::new(class_label).size(theme::FONT_META),
+                                    label_width,
                                 )
                                 .on_hover_text(tip)
                             },
@@ -531,14 +580,9 @@ fn code_filter_rows_ui(ui: &mut Ui, filter: &mut TrainCodeFilter, choices: &Filt
     if !others.is_empty() {
         let row_changed = ui
             .scope(|ui| {
-                ui.spacing_mut().item_spacing.x = theme::GAP_XS;
-                ui.spacing_mut().item_spacing.y = 3.0;
+                ui.spacing_mut().item_spacing.y = theme::GAP_XS;
                 ui.horizontal_wrapped(|ui| {
-                    form_label_cell(
-                        ui,
-                        i18n::tr(ui.ctx(), TrKey::AppFilterOther),
-                        theme::rail_label_width(i18n::locale(ui.ctx())),
-                    );
+                    form_label_cell(ui, i18n::tr(ui.ctx(), TrKey::AppFilterOther), label_width);
                     let mut changed = false;
                     for letter in others {
                         changed |= letter_filter_chip_ui(ui, filter, letter);
@@ -3475,7 +3519,7 @@ impl LltApp {
     }
 
     /// 同城站多选行（车站页筛选与快捷入口共用）；返回是否改动。
-    fn station_options_row_ui(&mut self, ui: &mut Ui) -> bool {
+    fn station_options_row_ui(&mut self, ui: &mut Ui, label_width: f32) -> bool {
         if self.station_options.len() <= 1 {
             return false;
         }
@@ -3483,40 +3527,40 @@ impl LltApp {
         let mut select_all = false;
         let mut select_none = false;
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = theme::GAP_XS;
-            ui.spacing_mut().item_spacing.y = 3.0;
-            form_label_cell(
-                ui,
-                i18n::tr(ui.ctx(), TrKey::ColumnsStation),
-                theme::rail_label_width(i18n::locale(ui.ctx())),
-            );
+            form_label_cell(ui, i18n::tr(ui.ctx(), TrKey::ColumnsStation), label_width);
             let data_locale = i18n::data_locale(ui.ctx());
             for option in &self.station_options {
                 let selected = self.station_selected.contains(&option.index);
                 let name = llt_i18n::data::place(data_locale, &option.name);
-                if ui
-                    .selectable_label(selected, RichText::new(name).size(theme::FONT_META))
-                    .clicked()
+                if chip_button_ui(
+                    ui,
+                    selected,
+                    RichText::new(name).size(theme::FONT_META),
+                    theme::chip_min_width(),
+                )
+                .clicked()
                 {
                     toggle = Some(option.index);
                 }
             }
             ui.add_space(theme::GAP_S);
-            if ui
-                .add(egui::Button::new(meta(i18n::tr(
-                    ui.ctx(),
-                    TrKey::AppSelectAll,
-                ))))
-                .clicked()
+            if chip_button_ui(
+                ui,
+                false,
+                meta(i18n::tr(ui.ctx(), TrKey::AppSelectAll)),
+                theme::chip_min_width(),
+            )
+            .clicked()
             {
                 select_all = true;
             }
-            if ui
-                .add(egui::Button::new(meta(i18n::tr(
-                    ui.ctx(),
-                    TrKey::AppSelectNone,
-                ))))
-                .clicked()
+            if chip_button_ui(
+                ui,
+                false,
+                meta(i18n::tr(ui.ctx(), TrKey::AppSelectNone)),
+                theme::chip_min_width(),
+            )
+            .clicked()
             {
                 select_none = true;
             }
@@ -3550,20 +3594,30 @@ impl LltApp {
             return false;
         }
         ui.add_space(theme::GAP_XS);
+        let label_width = filter_base_label_width(i18n::locale(ui.ctx()));
         ui.scope(|ui| {
             ui.spacing_mut().interact_size.y = theme::chip_height();
             ui.spacing_mut().button_padding = theme::chip_padding();
-            self.station_options_row_ui(ui)
+            ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+            ui.spacing_mut().item_spacing.y = 3.0;
+            self.station_options_row_ui(ui, label_width)
         })
         .inner
     }
 
     /// 车站页筛选内容：同城站多选 + 车次等级 / 单字头；返回是否有改动。
     fn station_filter_body_ui(&mut self, ui: &mut Ui) -> bool {
-        let mut changed = self.station_options_row_ui(ui);
+        let locale = i18n::locale(ui.ctx());
+        let label_width = if self.station_filter_choices.has_choices() {
+            filter_label_width(ui, &self.station_filter_choices, locale)
+        } else {
+            filter_base_label_width(locale)
+        };
+        let mut changed = self.station_options_row_ui(ui, label_width);
         if self.station_filter_choices.has_choices() {
             if self.station_options.len() > 1 {
-                ui.add_space(theme::GAP_XS);
+                // 跟随所在面板的纵向间距：桌面左栏紧凑，触摸弹窗分组更松。
+                ui.add_space(ui.spacing().item_spacing.y.max(theme::GAP_XS));
             }
             changed |= code_filter_rows_ui(
                 ui,
@@ -4097,22 +4151,25 @@ impl LltApp {
                                 "{picked}",
                                 picked.unwrap_or(i18n::tr(ui.ctx(), TrKey::AppAll)),
                             );
-                        if ui
-                            .add(egui::Button::new(
-                                RichText::new(text).size(theme::FONT_META),
-                            ))
-                            .clicked()
+                        if chip_button_ui(
+                            ui,
+                            false,
+                            RichText::new(text).size(theme::FONT_META),
+                            theme::chip_min_width(),
+                        )
+                        .clicked()
                         {
                             self.od_filter_open = true;
                         }
                     }
                     if active
-                        && ui
-                            .add(egui::Button::new(meta(i18n::tr(
-                                ui.ctx(),
-                                TrKey::AppClearFilter,
-                            ))))
-                            .clicked()
+                        && chip_button_ui(
+                            ui,
+                            false,
+                            meta(i18n::tr(ui.ctx(), TrKey::AppClearFilter)),
+                            theme::chip_min_width(),
+                        )
+                        .clicked()
                     {
                         self.od_filter_from = None;
                         self.od_filter_to = None;
@@ -4123,10 +4180,12 @@ impl LltApp {
                 });
             } else {
                 let mut drew = false;
+                let label_width = filter_base_label_width(i18n::locale(ui.ctx()));
                 if self.od_from_options.len() > 1 {
                     ui.horizontal_wrapped(|ui| {
                         changed |= Self::filter_chips(
                             ui,
+                            label_width,
                             i18n::tr(ui.ctx(), TrKey::AppOrigin),
                             &self.od_from_options,
                             &availability.from,
@@ -4142,6 +4201,7 @@ impl LltApp {
                     ui.horizontal_wrapped(|ui| {
                         changed |= Self::filter_chips(
                             ui,
+                            label_width,
                             i18n::tr(ui.ctx(), TrKey::AppDestination),
                             &self.od_to_options,
                             &availability.to,
@@ -4156,12 +4216,13 @@ impl LltApp {
                     }
                     ui.horizontal_wrapped(|ui| {
                         if active
-                            && ui
-                                .add(egui::Button::new(meta(i18n::tr(
-                                    ui.ctx(),
-                                    TrKey::AppClearFilter,
-                                ))))
-                                .clicked()
+                            && chip_button_ui(
+                                ui,
+                                false,
+                                meta(i18n::tr(ui.ctx(), TrKey::AppClearFilter)),
+                                theme::chip_min_width(),
+                            )
+                            .clicked()
                         {
                             self.od_filter_from = None;
                             self.od_filter_to = None;
@@ -4169,12 +4230,13 @@ impl LltApp {
                             self.od_filter_open = false;
                             changed = true;
                         }
-                        if ui
-                            .add(egui::Button::new(meta(i18n::tr(
-                                ui.ctx(),
-                                TrKey::AppCollapse,
-                            ))))
-                            .clicked()
+                        if chip_button_ui(
+                            ui,
+                            false,
+                            meta(i18n::tr(ui.ctx(), TrKey::AppCollapse)),
+                            theme::chip_min_width(),
+                        )
+                        .clicked()
                         {
                             self.od_filter_open = false;
                         }
@@ -4190,19 +4252,25 @@ impl LltApp {
         let availability = self.od_filter_availability();
         let mut changed = availability.changed;
         let mut drew_any = false;
+        let group_gap = ui.spacing().item_spacing.y.max(theme::GAP_XS);
+        let locale = i18n::locale(ui.ctx());
+        let label_width = if self.od_filter_choices.has_choices() {
+            filter_label_width(ui, &self.od_filter_choices, locale)
+        } else {
+            filter_base_label_width(locale)
+        };
         if self.od_filter_choices.has_choices() {
             changed |= code_filter_rows_ui(ui, &mut self.od_filter_code, &self.od_filter_choices);
             drew_any = true;
         }
         if self.od_from_options.len() > 1 {
             if drew_any {
-                ui.add_space(theme::GAP_XS);
+                ui.add_space(group_gap);
             }
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = theme::GAP_XS;
-                ui.spacing_mut().item_spacing.y = 3.0;
                 changed |= Self::filter_chips(
                     ui,
+                    label_width,
                     i18n::tr(ui.ctx(), TrKey::AppOrigin),
                     &self.od_from_options,
                     &availability.from,
@@ -4213,13 +4281,12 @@ impl LltApp {
         }
         if self.od_to_options.len() > 1 {
             if drew_any {
-                ui.add_space(theme::GAP_XS);
+                ui.add_space(group_gap);
             }
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = theme::GAP_XS;
-                ui.spacing_mut().item_spacing.y = 3.0;
                 changed |= Self::filter_chips(
                     ui,
+                    label_width,
                     i18n::tr(ui.ctx(), TrKey::AppDestination),
                     &self.od_to_options,
                     &availability.to,
@@ -4585,6 +4652,7 @@ impl LltApp {
         let mut changed = availability.changed;
         let had_filter = self.od_filter_active();
         let mut sort_changed = false;
+        let label_width = filter_base_label_width(i18n::locale(ui.ctx()));
         ui.columns(3, |columns| {
             for column in columns.iter_mut().take(2) {
                 column.spacing_mut().interact_size.y = theme::chip_height();
@@ -4603,6 +4671,7 @@ impl LltApp {
                 columns[1].horizontal_wrapped(|ui| {
                     changed |= Self::filter_chips(
                         ui,
+                        label_width,
                         i18n::tr(ui.ctx(), TrKey::AppOrigin),
                         &self.od_from_options,
                         &availability.from,
@@ -4617,6 +4686,7 @@ impl LltApp {
                 columns[1].horizontal_wrapped(|ui| {
                     changed |= Self::filter_chips(
                         ui,
+                        label_width,
                         i18n::tr(ui.ctx(), TrKey::AppDestination),
                         &self.od_to_options,
                         &availability.to,
@@ -5306,6 +5376,7 @@ impl LltApp {
     /// 不在 `available` 里的车站会禁用并说明原因。
     fn filter_chips(
         ui: &mut Ui,
+        label_width: f32,
         label: &str,
         options: &BTreeSet<String>,
         available: &BTreeSet<String>,
@@ -5313,13 +5384,14 @@ impl LltApp {
     ) -> bool {
         let mut changed = false;
         let data_locale = i18n::data_locale(ui.ctx());
-        form_label_cell(ui, label, theme::rail_label_width(i18n::locale(ui.ctx())));
-        if ui
-            .selectable_label(
-                selected.is_none(),
-                RichText::new(i18n::tr(ui.ctx(), TrKey::AppAll)).size(theme::FONT_META),
-            )
-            .clicked()
+        form_label_cell(ui, label, label_width);
+        if chip_button_ui(
+            ui,
+            selected.is_none(),
+            RichText::new(i18n::tr(ui.ctx(), TrKey::AppAll)).size(theme::FONT_META),
+            theme::chip_min_width(),
+        )
+        .clicked()
         {
             *selected = None;
             changed = true;
@@ -5330,7 +5402,13 @@ impl LltApp {
             let shown = llt_i18n::data::place(data_locale, option);
             let response = ui.add_enabled(
                 enabled,
-                egui::Button::selectable(active, RichText::new(shown).size(theme::FONT_META)),
+                egui::Button::selectable(
+                    active,
+                    centered_text_atoms(RichText::new(shown).size(theme::FONT_META)),
+                )
+                .min_size(egui::vec2(theme::chip_min_width(), 0.0))
+                .gap(0.0)
+                .frame_when_inactive(true),
             );
             if response.clicked() {
                 *selected = Some(option.clone());
@@ -6819,37 +6897,38 @@ impl LltApp {
         .show(ctx, |ui| {
             ui.set_width(width);
             ui.set_min_height(actual_height - inner_margin * 2.0);
-            egui::Sides::new()
-                .height(theme::control_height())
-                .extend()
-                .show(
-                    ui,
-                    |ui| {
-                        ui.label(
-                            bold(
-                                ui_text(TrKey::AppFilterSheetTitle, locale)
-                                    .replace("{tab}", tab.label(locale)),
-                            )
-                            .size(theme::FONT_SECTION),
-                        );
-                    },
-                    |ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(setting_label(ui_text(TrKey::AppDone, locale)))
-                                    .min_size(egui::vec2(0.0, theme::control_height())),
-                            )
-                            .clicked()
-                        {
-                            close = true;
-                        }
-                    },
-                );
-            ui.add_space(theme::GAP_XS);
+            egui::Sides::new().height(header_height).extend().show(
+                ui,
+                |ui| {
+                    ui.label(
+                        bold(
+                            ui_text(TrKey::AppFilterSheetTitle, locale)
+                                .replace("{tab}", tab.label(locale)),
+                        )
+                        .size(theme::FONT_SECTION),
+                    );
+                },
+                |ui| {
+                    let done = ui_text(TrKey::AppDone, locale);
+                    let done_width = (measured_text_width(
+                        ui,
+                        done,
+                        egui::FontId::proportional(theme::FONT_BODY),
+                    ) + ui.spacing().button_padding.x * 2.0)
+                        .max(theme::chip_min_width());
+                    if action_button_ui(ui, done, egui::vec2(done_width, header_height), true, true)
+                        .clicked()
+                    {
+                        close = true;
+                    }
+                },
+            );
+            ui.add_space(theme::GAP_S);
             ui.scope(|ui| {
                 ui.spacing_mut().interact_size.y = theme::control_height();
                 ui.spacing_mut().button_padding = theme::chip_padding();
-                ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+                // 弹窗比桌面左栏宽松一档：chip 之间留 8 点，分组也在纵向拉开。
+                ui.spacing_mut().item_spacing.x = theme::GAP_S;
                 ui.spacing_mut().item_spacing.y = theme::GAP_S;
                 egui::ScrollArea::vertical()
                     .id_salt("filter_sheet_scroll")
@@ -6857,6 +6936,7 @@ impl LltApp {
                     .max_height(body_height)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        ui.add_space(theme::GAP_XS);
                         let changed = match tab {
                             Tab::Od => self.od_filter_body_ui(ui),
                             Tab::Train => code_filter_rows_ui(
@@ -6870,20 +6950,22 @@ impl LltApp {
                         if changed {
                             self.table_cursor.reveal = true;
                         }
+                        ui.add_space(theme::GAP_S);
                     });
             });
             ui.add_space(theme::GAP_S);
             ui.separator();
             ui.add_space(theme::GAP_XS);
-            let height = theme::bar_height() - 8.0;
+            let clear_height = (footer_height - 8.0).max(theme::control_height());
             let active = self.filter_active_count(tab) > 0;
-            if ui
-                .add_enabled(
-                    active,
-                    egui::Button::new(setting_label(i18n::tr(ui.ctx(), TrKey::AppClearFilter)))
-                        .min_size(egui::vec2(ui.available_width(), height)),
-                )
-                .clicked()
+            if action_button_ui(
+                ui,
+                i18n::tr(ui.ctx(), TrKey::AppClearFilter),
+                egui::vec2(ui.available_width(), clear_height),
+                active,
+                false,
+            )
+            .clicked()
             {
                 clear = true;
             }
@@ -6907,25 +6989,20 @@ impl LltApp {
         let outer_margin = 12.0;
         let inner_margin = 16.0;
         let width = (screen.x - outer_margin * 2.0 - inner_margin * 2.0).clamp(240.0, 480.0);
-        // 五项条件一屏放得下就别把弹窗拉得太高，让后面的行程卡片还看得见；
-        // 横屏高度不够时 body 走滚动，底部按钮始终留在可见区。
-        // 英 / 日文窄屏下表单标签改到控件上方（逐行堆叠），多给一点高度让五项仍能看全。
-        let stacked = route::custom_form_stacked(width, i18n::locale(ctx));
-        let sheet_height = if stacked {
-            (screen.y * 0.60).clamp(280.0, 460.0)
-        } else {
-            (screen.y * 0.46).clamp(280.0, 400.0)
-        };
+        // 弹窗按内容自适应高度（五项条件不再固定成大框、把后面的卡片压住），
+        // 只给 body 一个上限：内容超出才在内部滚动，头尾（关闭 / 完成）始终固定可见。
         let header_height = theme::control_height();
-        let footer_height = theme::bar_height();
-        let body_height = (sheet_height
-            - header_height
-            - footer_height
-            - theme::GAP_S * 2.0
-            - inner_margin * 2.0)
-            .max(140.0);
-        let actual_height =
-            body_height + header_height + footer_height + theme::GAP_S * 2.0 + inner_margin * 2.0;
+        let footer_height = (theme::bar_height() - 8.0).max(theme::control_height());
+        // 除表单外的固定开销：边距 + 抬头 + 底部按钮 + 两段间隙与分隔线。
+        // 只用来封顶弹窗总高（不超过屏高 70%）；滚动区本身按内容自动收缩。
+        let chrome = inner_margin * 2.0
+            + header_height
+            + footer_height
+            + theme::GAP_S * 2.0
+            + theme::GAP_XS * 2.0
+            + 8.0;
+        let max_sheet_height = (screen.y * 0.70).min((screen.y - outer_margin * 2.0).max(160.0));
+        let body_max = (max_sheet_height - chrome).max(48.0);
         let frame = egui::Frame::new()
             .fill(ctx.style_of(ctx.theme()).visuals.panel_fill)
             .stroke(
@@ -6937,7 +7014,7 @@ impl LltApp {
             )
             .corner_radius(egui::CornerRadius::same(14))
             .inner_margin(inner_margin as i8);
-        let size_key = (width.round() as i32, actual_height.round() as i32);
+        let size_key = (width.round() as i32, body_max.round() as i32);
         let mut close = false;
         let mut clear = false;
         let response = egui::Modal::new(egui::Id::unique(("llt-custom-sheet", size_key)))
@@ -6945,44 +7022,39 @@ impl LltApp {
             .backdrop_color(egui::Color32::from_black_alpha(140))
             .show(ctx, |ui| {
                 ui.set_width(width);
-                ui.set_min_height(actual_height - inner_margin * 2.0);
-                egui::Sides::new()
-                    .height(theme::control_height())
-                    .extend()
-                    .show(
-                        ui,
-                        |ui| {
-                            ui.label(
-                                bold(i18n::tr(ui.ctx(), TrKey::AppCustomTransfer))
-                                    .size(theme::FONT_SECTION),
-                            );
-                        },
-                        |ui| {
-                            if ui
-                                .add(
-                                    egui::Button::new(setting_label(i18n::tr(
-                                        ui.ctx(),
-                                        TrKey::AppClose,
-                                    )))
-                                    .min_size(egui::vec2(0.0, theme::control_height())),
-                                )
-                                .clicked()
-                            {
-                                close = true;
-                            }
-                        },
-                    );
+                egui::Sides::new().height(header_height).extend().show(
+                    ui,
+                    |ui| {
+                        ui.label(
+                            bold(i18n::tr(ui.ctx(), TrKey::AppCustomTransfer))
+                                .size(theme::FONT_SECTION),
+                        );
+                    },
+                    |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(setting_label(i18n::tr(
+                                    ui.ctx(),
+                                    TrKey::AppClose,
+                                )))
+                                .min_size(egui::vec2(0.0, header_height)),
+                            )
+                            .clicked()
+                        {
+                            close = true;
+                        }
+                    },
+                );
                 ui.add_space(theme::GAP_XS);
                 ui.scope(|ui| {
-                    ui.spacing_mut().interact_size.y = theme::control_height();
+                    ui.spacing_mut().interact_size.y = header_height;
                     ui.spacing_mut().button_padding = theme::chip_padding();
                     ui.spacing_mut().item_spacing.x = theme::GAP_XS;
                     ui.spacing_mut().item_spacing.y = theme::GAP_S;
                     egui::ScrollArea::vertical()
                         .id_salt("custom_sheet_scroll")
-                        .min_scrolled_height(body_height)
-                        .max_height(body_height)
-                        .auto_shrink([false, false])
+                        .max_height(body_max)
+                        .auto_shrink([false, true])
                         .show(ui, |ui| {
                             self.sync_custom_suggestions();
                             let max_wait_hours = self.route_state.max_wait_hours();
@@ -7004,35 +7076,31 @@ impl LltApp {
                 ui.add_space(theme::GAP_S);
                 ui.separator();
                 ui.add_space(theme::GAP_XS);
-                let height = theme::bar_height() - 8.0;
                 let has_conditions = self.route_state.custom.has_conditions();
                 ui.scope(|ui| {
-                    ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+                    ui.spacing_mut().item_spacing.x = theme::GAP_S;
                     ui.columns_const::<2, _>(|columns| {
                         let [first, second] = columns;
-                        let size = egui::vec2(first.available_width(), height);
-                        if first
-                            .add_enabled(
-                                has_conditions,
-                                egui::Button::new(setting_label(ui_text(
-                                    TrKey::AppClearConditions,
-                                    self.locale,
-                                )))
-                                .min_size(size),
-                            )
-                            .clicked()
+                        let size = egui::vec2(first.available_width(), footer_height);
+                        if action_button_ui(
+                            first,
+                            ui_text(TrKey::AppClearConditions, self.locale),
+                            size,
+                            has_conditions,
+                            false,
+                        )
+                        .clicked()
                         {
                             clear = true;
                         }
-                        if second
-                            .add(
-                                egui::Button::new(setting_label(ui_text(
-                                    TrKey::AppDone,
-                                    self.locale,
-                                )))
-                                .min_size(size),
-                            )
-                            .clicked()
+                        if action_button_ui(
+                            second,
+                            ui_text(TrKey::AppDone, self.locale),
+                            size,
+                            true,
+                            true,
+                        )
+                        .clicked()
                         {
                             close = true;
                         }
@@ -9685,15 +9753,41 @@ mod tests {
         let g = harness.get_by_label("G").rect();
         let c = harness.get_by_label("C").rect();
         let d = harness.get_by_label("D").rect();
+        let z = harness.get_by_label("Z").rect();
+        let s = harness.get_by_label("S").rect();
+        let chip_min = theme::chip_min_width();
+        for (name, rect) in [
+            ("高速", fast),
+            ("G", g),
+            ("C", c),
+            ("普速", regular),
+            ("D", d),
+            ("Z", z),
+            ("市郊", suburban),
+            ("S", s),
+        ] {
+            assert!(
+                rect.width() >= chip_min - 0.5,
+                "{name} chip 热区应不小于最小宽度 {chip_min}：{rect:?}"
+            );
+        }
         assert!(
             (g.center().y - fast.center().y).abs() <= 3.0
                 && (c.center().y - fast.center().y).abs() <= 3.0,
             "G / C 应与「高速」同一行：{fast:?} / {g:?} / {c:?}"
         );
-        assert!(g.left() > fast.right() && c.left() > g.right());
         assert!(
-            (d.center().y - regular.center().y).abs() <= 3.0,
-            "D 应跟在「普速」同一行：{regular:?} / {d:?}"
+            fast.right() <= g.left() && g.right() <= c.left(),
+            "类型按钮与字头 chip 不能重叠：{fast:?} / {g:?} / {c:?}"
+        );
+        assert!(
+            (d.center().y - regular.center().y).abs() <= 3.0
+                && (z.center().y - regular.center().y).abs() <= 3.0,
+            "D / Z 应跟在「普速」同一行：{regular:?} / {d:?} / {z:?}"
+        );
+        assert!(
+            regular.right() <= d.left() && d.right() <= z.left(),
+            "类型按钮与字头 chip 不能重叠：{regular:?} / {d:?} / {z:?}"
         );
 
         // 没有「全部」按钮；默认所有类型与字头全部选中（不筛选）。
@@ -9753,6 +9847,141 @@ mod tests {
         let filter = harness.state().filter;
         assert!(filter.contains_letter('G') && filter.contains_letter('C'));
         assert!(!filter.contains_letter('D'));
+    }
+
+    /// 字头 chip：窄字（G / D / S）按最小热区撑开，文字水平垂直居中；
+    /// 类型按钮也跟着撑宽，且与同行字头 chip 之间不重叠。
+    #[test]
+    fn filter_letter_chips_center_text_at_min_width() {
+        struct State {
+            filter: TrainCodeFilter,
+            choices: FilterChoices,
+        }
+        let rows = [
+            od_row("G1", "08:00", 480, "09:00", 540),
+            od_row("C2", "08:10", 490, "09:10", 550),
+            od_row("D3", "08:20", 500, "09:20", 560),
+            od_row("Z4", "08:30", 510, "09:30", 570),
+            od_row("S5", "08:40", 520, "09:40", 580),
+        ];
+        let choices = filter_choices(rows.iter());
+        let mut harness = crate::test_ui::ui_harness(
+            egui::Vec2::new(420.0, 220.0),
+            State {
+                filter: TrainCodeFilter::new(),
+                choices,
+            },
+            |ui, state| {
+                ui.add_space(8.0);
+                ui.scope(|ui| {
+                    ui.spacing_mut().interact_size.y = theme::control_height();
+                    ui.spacing_mut().button_padding = theme::chip_padding();
+                    ui.spacing_mut().item_spacing.x = theme::GAP_S;
+                    ui.spacing_mut().item_spacing.y = theme::GAP_S;
+                    code_filter_rows_ui(ui, &mut state.filter, &state.choices);
+                });
+            },
+        );
+        harness.run();
+        fn collect_text(shape: &egui::Shape, out: &mut Vec<egui::epaint::TextShape>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.clone()),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect_text(shape, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut texts = Vec::new();
+        for clipped in &harness.output().shapes {
+            collect_text(&clipped.shape, &mut texts);
+        }
+        let chip_min = theme::chip_min_width();
+        for label in ["高速", "G", "C", "普速", "D", "Z", "市郊", "S"] {
+            let rect = harness.get_by_label(label).rect();
+            assert!(
+                rect.width() >= chip_min - 0.5,
+                "「{label}」chip 热区应不小于最小宽度 {chip_min}：{rect:?}"
+            );
+            let text = texts
+                .iter()
+                .find(|text| text.galley.text() == label)
+                .unwrap_or_else(|| panic!("应画出「{label}」chip 文字"));
+            let center = text.visual_bounding_rect().center();
+            assert!(
+                (center.x - rect.center().x).abs() < 2.0,
+                "「{label}」文字应水平居中：文字中心 {center:?}，chip 中心 {:?}",
+                rect.center()
+            );
+            assert!(
+                (center.y - rect.center().y).abs() < 2.0,
+                "「{label}」文字应垂直居中：文字中心 {center:?}，chip 中心 {:?}",
+                rect.center()
+            );
+        }
+        let fast = harness.get_by_label("高速").rect();
+        let g = harness.get_by_label("G").rect();
+        let c = harness.get_by_label("C").rect();
+        assert!(
+            fast.right() <= g.left() + 0.5 && g.right() <= c.left() + 0.5,
+            "类型按钮与字头 chip 不能重叠：高速 {fast:?} / G {g:?} / C {c:?}"
+        );
+    }
+
+    /// 站站「全部 / 车站」chip 共用同一套最小热区与居中；不可达车站保持禁用，
+    /// 点了不改变筛选，「全部」仍能清掉筛选。
+    #[test]
+    fn station_filter_chips_share_min_width_and_keep_disabled_state() {
+        let options: BTreeSet<String> = ["北京站", "北京西站"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let available: BTreeSet<String> = ["北京站"].into_iter().map(str::to_owned).collect();
+        let mut harness = crate::test_ui::ui_harness(
+            egui::Vec2::new(420.0, 120.0),
+            Some("北京站".to_owned()),
+            |ui, selected| {
+                ui.add_space(8.0);
+                ui.scope(|ui| {
+                    ui.spacing_mut().interact_size.y = theme::chip_height();
+                    ui.spacing_mut().button_padding = theme::chip_padding();
+                    ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    let label_width = filter_base_label_width(Locale::ZhCn);
+                    ui.horizontal_wrapped(|ui| {
+                        LltApp::filter_chips(
+                            ui,
+                            label_width,
+                            "出发",
+                            &options,
+                            &available,
+                            selected,
+                        );
+                    });
+                });
+            },
+        );
+        harness.run();
+        let chip_min = theme::chip_min_width();
+        for label in ["全部", "北京站", "北京西站"] {
+            let rect = harness.get_by_label(label).rect();
+            assert!(
+                rect.width() >= chip_min - 0.5,
+                "「{label}」chip 热区应不小于最小宽度 {chip_min}：{rect:?}"
+            );
+        }
+        harness.get_by_label("北京西站").click();
+        harness.run();
+        assert_eq!(
+            harness.state().as_deref(),
+            Some("北京站"),
+            "不可达车站应保持禁用，点击不能改变筛选"
+        );
+        harness.get_by_label("全部").click();
+        harness.run();
+        assert!(harness.state().is_none(), "点「全部」应清除车站筛选");
     }
 
     /// 日期后的星期「周五」必须整块不折行。

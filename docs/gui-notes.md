@@ -422,11 +422,18 @@
   触摸屏在底栏（`action_bar` 里 `route::sort_ui`，`sort_here` 传 `false`）——
   底栏那排是拇指够得到的位置，卡片上方只留参数摘要。
   **参数在触摸屏上折叠**（`controls_ui(..., fold)`，`RouteState::params_open`）：折叠时是
-  一行摘要（`出发：不限` / `出发晚于 06:03` + `换乘等待 ≤ 14 时` 两颗 chip），点开才铺成
-  「出发晚于」「换乘等待上限」两行，第二行末尾跟「收起」（不多占一行，同筛选 chips）。
+  一行摘要（`出发：不限` / `出发晚于 06:03` + `换乘等待 ≤ 14 时` 两颗 chip，后跟「定制中转」），
+  点开才铺成两行参数 + 独立一行「定制中转」入口（`mobile_params_ui`）：「现在」「收起」用
+  `Sides` 贴同一右缘；中文用 `form_label_cell` 标签列，英 / 日窄屏复用 `custom_form_stacked`
+  把标签放在控件上方；时间窗时 / 分两格按可用宽在标准宽与 `CLOCK_DRAG_WIDTH` 间收紧。
   竖屏结果列与横屏控件列 `fold = true`，桌面左栏 `fold = false`——手机上这两行各 45 点，
   铺开就是屏高的六分之一，卡片只剩一两张。`reset_window` 会把 `params_open` 收回摘要态，
   和 `od_filter_open` 在 `refresh_od` 里收起同一口径；`params_dirty` 的语义不受折叠影响。
+  **触摸端定制中转弹窗**（`custom_sheet_overlay`）：弹窗按内容自适应高度（最高屏高 70%，
+  超出才在 `ScrollArea` 内滚，头尾固定），底部「清除条件 / 完成」等宽两列走
+  `action_button_ui`（文字居中，完成是强调主按钮）；弹窗内表单行距 `GAP_S`，换乘站 / 车次
+  输入用 `Sides::shrink_left` 铺满剩余宽，接续等级 chip 走 `chip_button_ui`，时间窗每节
+  「时 : 分」按固定宽整块交给 `horizontal_wrapped`，窄屏整节换行不拆散。
   `after` 由 `RouteState::reset_window` 在每次 `refresh_od` 里重开：查今天取现在
   的下一分钟（`next_minute`，窗口只精确到分钟），别的日期取 `0`——窗口是钟点不是绝对
   时刻，查明天时不能因为「现在是晚上」把早班车全滤掉；同时把 `today` 记下来，
@@ -455,6 +462,12 @@
   几个站），只在 `refresh_od`（换查询 / 换日期 / 模糊开关）和「清除筛选」时收起。桌面
   （鼠标）不走折叠，保持一行铺开的原样。箭头要用 `▼/▲`：Android 的 NotoSansCJK 没有
   `▾/▴`，会渲染成豆腐块——实际现在按钮不带箭头，别再往摘要里加难找的字形。
+- **触摸端筛选弹窗**（`filter_sheet_overlay`）：字头 / 类型 / 车站 chip 统一走
+  `chip_button_ui`（`theme::chip_min_width()`：鼠标 28 / 触摸 40，单字母 G/T/K 与双字类型
+  按同一列宽对齐、文字居中），弹窗底部「清除筛选」和头部「完成」走 `action_button_ui`
+  （整宽清除是禁用态可变的普通按钮，完成是主按钮）。桌面筛选面板仍用同一份 chip 与标签列
+  宽度，只是 `item_spacing.x` 更紧；`Button::min_size` 在竖排 `Align::Min` 下会把文字贴到
+  左上，不要绕开 `action_button_ui` / `centered_text_atoms` 自己写。
 - **候选下拉的键盘按键在画输入框之前处理**（`suggestion_keys`）：egui 的焦点导航在帧首就会
   因 ↑/↓ 挪走焦点，弹窗随之收起；所以要先 `consume_key`，并在弹窗开着时把 TextEdit 的
   `vertical_arrows` 设成 true（`query_input` 里按 popup 状态动态给）。回车在 `query_input`

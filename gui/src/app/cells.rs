@@ -76,6 +76,61 @@ pub(super) fn cell_layout() -> Layout {
     Layout::left_to_right(Align::Center)
 }
 
+/// 按钮里的文字居中：两侧各挂一颗可伸展的空 atom。
+///
+/// egui 0.38 的 `Button` 用 `Atoms` 排版，`min_size` 撑开后的对齐沿用所在 `Ui` 的布局
+/// （竖排默认 `Align::Min`），只给 `min_size` 的文字会贴在左上。两边各放一颗
+/// `Atom::grow()`，多出来的宽度平均分到两侧，文字在任意父布局里都保持水平居中。
+pub(crate) fn centered_text_atoms(text: impl Into<egui::WidgetText>) -> egui::Atoms<'static> {
+    egui::Atoms::new((egui::Atom::grow(), text.into(), egui::Atom::grow()))
+}
+
+/// 整宽 / 等宽的操作按钮（弹窗底部「清除筛选」「清除条件」「完成」这类）。
+///
+/// 用 `add_sized` 把按钮放进 `centered_and_justified` 的子布局里：egui 0.38 的
+/// `Button` 在该布局下把文字对齐到正中间，不会因外层竖排 `Align::Min` 贴左上。
+/// `primary` 用强调色底 + 反色文字标出主操作；`enabled=false` 保持普通禁用态。
+pub(crate) fn action_button_ui(
+    ui: &mut Ui,
+    text: impl Into<String>,
+    size: egui::Vec2,
+    enabled: bool,
+    primary: bool,
+) -> egui::Response {
+    let mut label = RichText::new(text.into()).size(theme::FONT_BODY);
+    let mut fill = None;
+    if primary {
+        label = label.color(theme::primary_text());
+        fill = Some(theme::primary_fill(ui));
+    }
+    let mut button = egui::Button::new(label).min_size(size);
+    if let Some(fill) = fill {
+        button = button.fill(fill);
+    }
+    ui.add_enabled_ui(enabled, |ui| ui.add_sized(size, button))
+        .inner
+}
+
+/// 可多选的筛选 chip：文字水平居中，并用 `min_width` 保证窄字（G / T / K）的热区。
+///
+/// 高度沿用 `interact_size.y`（调用方按触摸 / 鼠标设 `theme::control_height()` 或
+/// `theme::chip_height()`）；宽度至少 `min_width`，由两侧 grow atom 把文字压在中间。
+pub(crate) fn chip_button_ui(
+    ui: &mut Ui,
+    selected: bool,
+    text: impl Into<egui::WidgetText>,
+    min_width: f32,
+) -> egui::Response {
+    ui.add(
+        egui::Button::selectable(selected, centered_text_atoms(text))
+            .min_size(egui::vec2(min_width, 0.0))
+            // gap 归零：两侧 grow atom 不额外撑宽 chip，尺寸只由文字与最小热区决定。
+            .gap(0.0)
+            // 未选中的筛选 chip 也要像按钮（默认 selectable 会隐藏边框，只剩一行字）。
+            .frame_when_inactive(true),
+    )
+}
+
 /// 单元格内容左右各留 `theme::CELL_PAD_X` 的内边距。
 ///
 /// 各列的自然宽度（`columns::spec`）已经按「文字 + 两份内边距」量过，所以缩进的
@@ -529,6 +584,75 @@ pub(super) mod status_dot_tests {
             }
             _ => {}
         }
+    }
+
+    /// 弹窗底部的整宽按钮在竖排 `Align::Min` 父布局里文字必须水平垂直居中；
+    /// 窄字 chip（G / T / K）按最小宽度撑开后文字也居中，热区达到触摸宽度。
+    #[test]
+    fn action_and_chip_buttons_center_their_text() {
+        fn collect_text(shape: &egui::Shape, out: &mut Vec<egui::epaint::TextShape>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.clone()),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect_text(shape, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        // 全局 POINTER 只写一次：这里用 Mouse，别把同进程后面的桌面树视图测试带成 Touch。
+        theme::install(&ctx, theme::Pointer::Mouse);
+        let mut action_rect = egui::Rect::NOTHING;
+        let mut chip_rect = egui::Rect::NOTHING;
+        let mut output = ctx.run_ui(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.set_width(364.0);
+                let size = egui::vec2(364.0, theme::control_height());
+                action_rect = action_button_ui(ui, "清除筛选", size, true, false).rect;
+                ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+                    ui.spacing_mut().button_padding = theme::chip_padding();
+                    chip_rect = chip_button_ui(
+                        ui,
+                        true,
+                        RichText::new("G").size(theme::FONT_META),
+                        theme::chip_min_width(),
+                    )
+                    .rect;
+                });
+            });
+        });
+        output.textures_delta.clear();
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            collect_text(&clipped.shape, &mut texts);
+        }
+        let action = texts
+            .iter()
+            .find(|text| text.galley.text() == "清除筛选")
+            .expect("应画出「清除筛选」按钮文字");
+        let action_center = action.visual_bounding_rect().center();
+        assert!(
+            (action_center.x - action_rect.center().x).abs() < 2.0
+                && (action_center.y - action_rect.center().y).abs() < 2.0,
+            "整宽按钮文字应在按钮正中：文字中心 {action_center:?}，按钮中心 {:?}",
+            action_rect.center()
+        );
+        let chip = texts
+            .iter()
+            .find(|text| text.galley.text() == "G")
+            .expect("应画出「G」字头 chip");
+        assert!(
+            (chip_rect.width() - theme::chip_min_width()).abs() < 0.6,
+            "单字母 chip 应正好按最小宽度撑开（不因 grow atom 额外变宽）：{chip_rect:?}"
+        );
+        let chip_center = chip.visual_bounding_rect().center();
+        assert!(
+            (chip_center.x - chip_rect.center().x).abs() < 2.0,
+            "放宽后的 chip 文字应水平居中：文字中心 {chip_center:?}，chip 中心 {:?}",
+            chip_rect.center()
+        );
     }
 
     /// 放不下、折成两行时，两个圆点要各跟着自己那一行走（位置取自 galley 的字形）。
