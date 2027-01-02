@@ -52,6 +52,60 @@ const DETAIL_TITLE_ROUTE_OFFSET: f32 = 2.0;
 /// 桌面非紧凑详情标题里车次号与起终点两行之间的视觉间距。
 const DETAIL_TITLE_ROUTE_GAP: f32 = 6.0;
 
+/// 字符是否属于需要 CJK 字体的文种（汉字、假名、谚文、全角形式）。
+///
+/// 只看文种字符，不含 `→`（U+2192）：英文线路里的箭头也会落到 CJK 字体，
+/// 但整行仍是拉丁字形，行高不该被它抬高。
+fn is_cjk_char(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x2E80..=0x9FFF          // CJK 部首 / 标点 / 假名 / 统一表意文字
+            | 0xAC00..=0xD7AF    // 谚文音节
+            | 0xF900..=0xFAFF    // CJK 兼容表意文字
+            | 0xFE30..=0xFE4F    // CJK 兼容形式
+            | 0xFF00..=0xFFEF    // 全角 ASCII / 标点
+            | 0x20000..=0x2FA1F  // CJK 扩展 B–F
+    )
+}
+
+/// 含 CJK 字符的线路文本该用的显式行高（实际字形字体行盒），否则 `None`。
+///
+/// egui 的行高取字族**主字体**的度量：Proportional 链首是随包的 Ubuntu-Light，
+/// 15 点行盒约 17.2 点。汉字来自回退的思源黑体 / Noto CJK / 雅黑，15 点行盒
+/// 约 19–21.7 点、字形又几乎占满 em 盒：按 17.2 点的行距折行时，两行汉字的墨迹
+/// 只剩 2–3 点，贴在一起；英文是拉丁字形，留在自己的行盒里，行距正合适。
+/// 这里取该文本实际字形字体的最大行盒（且不小于主字体行高），只在更高时显式写进
+/// `TextFormat::line_height`，让中文折行拿到字体本来的行距。
+fn cjk_line_height(
+    text: &str,
+    primary: f32,
+    face_heights: impl Iterator<Item = f32>,
+) -> Option<f32> {
+    if !text.chars().any(is_cjk_char) {
+        return None;
+    }
+    let face = face_heights.fold(0.0_f32, f32::max);
+    (face > primary).then_some(face)
+}
+
+/// 按实际排版结果取线路文本的行高：纯拉丁文本返回 `None`（沿用 egui 默认）。
+fn route_line_height(ui: &Ui, text: &str, font: &egui::FontId) -> Option<f32> {
+    if !text.chars().any(is_cjk_char) {
+        return None;
+    }
+    ui.ctx().fonts_mut(|fonts| {
+        let primary = fonts.row_height(font);
+        let galley =
+            fonts.layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::PLACEHOLDER);
+        let faces = galley
+            .rows
+            .iter()
+            .flat_map(|row| row.glyphs.iter())
+            .map(|glyph| glyph.font_face_height);
+        cjk_line_height(text, primary, faces)
+    })
+}
+
 /// 详情标题区：车次号（粗体）+ 线路 + 关闭按钮。
 ///
 /// 不随宽度改变结构：车次号一行、线路一行，窄侧栏与底部面板一致。
@@ -71,8 +125,17 @@ pub(super) fn header_ui(
     // 上下各留一半，让文字与按钮在垂直方向对齐。
     let line_height = |id: egui::FontId| ui.ctx().fonts_mut(|fonts| fonts.row_height(&id));
     let code_h = line_height(egui::FontId::new(theme::FONT_CODE, fonts::bold_family()));
-    let route_h = line_height(egui::FontId::proportional(theme::FONT_BODY));
+    let route_font = egui::FontId::proportional(theme::FONT_BODY);
+    let route_lh = route_line_height(ui, &route, &route_font);
+    let route_h = route_lh.unwrap_or_else(|| line_height(route_font));
     let content_h = code_h + route_h + DETAIL_TITLE_ROUTE_OFFSET;
+    let route_text = || {
+        let text = RichText::new(&route).size(theme::FONT_BODY);
+        match route_lh {
+            Some(height) => text.line_height(Some(height)),
+            None => text,
+        }
+    };
     let single_line_h = code_h.max(route_h);
     // 桌面非紧凑标题只在这行放车次号，起终点在 Sides 外面另起一行；
     // 若这里也按两行高度占位，会白留出整整一行再叠 add_space，桌面两行间距又被撑大。
@@ -122,18 +185,12 @@ pub(super) fn header_ui(
                         ui.spacing_mut().item_spacing.y = 0.0;
                         ui.label(bold(&detail.summary.code).size(theme::FONT_CODE));
                         ui.add_space(DETAIL_TITLE_ROUTE_OFFSET);
-                        ui.add(egui::Label::new(
-                            RichText::new(&route).size(theme::FONT_BODY),
-                        ))
-                        .on_hover_text(&route);
+                        ui.add(egui::Label::new(route_text())).on_hover_text(&route);
                     } else if compact {
                         ui.horizontal(|ui| {
                             ui.label(bold(&detail.summary.code).size(theme::FONT_CODE));
                             ui.add_space(theme::GAP_S);
-                            ui.add(egui::Label::new(
-                                RichText::new(&route).size(theme::FONT_BODY),
-                            ))
-                            .on_hover_text(&route);
+                            ui.add(egui::Label::new(route_text())).on_hover_text(&route);
                         });
                     } else {
                         ui.label(bold(&detail.summary.code).size(theme::FONT_CODE));
@@ -173,7 +230,7 @@ pub(super) fn header_ui(
         // 桌面起终点紧随车次号；父 Ui 的全局 item_spacing.y（表格行距 7 / 8 点）
         // 会在下一个 Label 前自动加上，所以这里只补足到视觉 6 点的差值。
         ui.add_space(DETAIL_TITLE_ROUTE_GAP - ui.spacing().item_spacing.y);
-        ui.label(RichText::new(&route).size(theme::FONT_BODY));
+        ui.label(route_text());
     }
     if let Some(open) = &state.open {
         ui.add_space(2.0);
@@ -882,7 +939,149 @@ pub(super) mod coast_tests {
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_support::*;
     use super::*;
+
+    /// 含 CJK 的线路文本取实际字形字体的行盒；纯拉丁（哪怕箭头落到 CJK 字体）不抬高。
+    #[test]
+    fn cjk_line_height_only_lifts_cjk_text() {
+        let primary = 17.22;
+        // 空格走 Ubuntu、汉字走思源：取最大值。
+        let faces = [17.22_f32, 21.72, 21.72];
+        assert_eq!(
+            cjk_line_height("深圳机场 → 白云机场北", primary, faces.into_iter()),
+            Some(21.72),
+            "中文线路应取 CJK 字体的行盒"
+        );
+        assert_eq!(
+            cjk_line_height(
+                "Beijing South → Shanghai Hongqiao",
+                primary,
+                faces.into_iter()
+            ),
+            None,
+            "英文线路里的箭头不该把行高抬成 CJK 字体的"
+        );
+        assert_eq!(
+            cjk_line_height("東京 → 新大阪", primary, [15.0_f32, 19.95].into_iter()),
+            Some(19.95),
+            "日文线路同样按实际字形字体的行盒"
+        );
+        assert_eq!(
+            cjk_line_height("北京南 → 上海虹桥", primary, [15.0_f32].into_iter()),
+            None,
+            "字形字体行盒不比主字体高时保持默认"
+        );
+    }
+
+    /// 在 `width` 宽的详情栏里画一帧标题栏，返回其中线路文本各行的（y、行高）。
+    fn header_route_rows(ctx: &egui::Context, detail: &TrainDetail, width: f32) -> Vec<(f32, f32)> {
+        let mut rows = Vec::new();
+        let mut picked = None;
+        let mut header = HeaderState {
+            open: None,
+            close_label: "关闭",
+            close: false,
+            back: None,
+            stop_all: columns::StopColumn::ALL,
+        };
+        let mut output = ctx.run_ui(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(width, 120.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        header_ui(
+                            ui,
+                            detail,
+                            true,
+                            None,
+                            &mut header,
+                            ColumnTable {
+                                salt: "header_route_test",
+                                title: "停站表",
+                                picked: &mut picked,
+                                auto: Vec::new(),
+                            },
+                            egui::vec2(width, 120.0),
+                        );
+                    },
+                );
+            });
+        });
+        // 字体纹理增量必须被消费掉，否则 epaint 的 TexturesDelta 在 drop 时 panic。
+        output.textures_delta.clear();
+        fn collect(shape: &egui::Shape, out: &mut Vec<(f32, f32)>) {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text().contains('→') => {
+                    out.extend(text.galley.rows.iter().map(|row| (row.pos.y, row.size.y)));
+                }
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect(shape, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for clipped in &output.shapes {
+            collect(&clipped.shape, &mut rows);
+        }
+        rows
+    }
+
+    /// 中文起终点在窄栏里折成两行时，行距要按实际 CJK 字体的行盒来，不能沿用
+    /// Ubuntu 主字体的 17 点行距（汉字几乎占满 em 盒，两行会贴在一起）；纯英文保持默认。
+    #[test]
+    fn wrapped_cjk_route_uses_cjk_font_row_height() {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx, &[], Locale::ZhCn);
+        i18n::install(&ctx, Locale::ZhCn, Locale::ZhCn);
+        theme::install(&ctx, theme::Pointer::Mouse);
+
+        let mut train = summary(20261228, 20991231);
+        train.code = "C7202".to_owned();
+        train.first = "深圳机场".to_owned();
+        train.last = "白云机场北".to_owned();
+        let detail = TrainDetail {
+            summary: train,
+            stops: Vec::new(),
+        };
+
+        // 测试机没装中文字体时汉字会退化成豆腐块，走不到这条路径
+        // （与 fonts.rs 依赖系统字体的用例同口径）。
+        let mut cjk_face = false;
+        let mut primary = 0.0_f32;
+        let mut probe = ctx.run_ui(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let font = egui::FontId::proportional(theme::FONT_BODY);
+                primary = ui.ctx().fonts_mut(|fonts| fonts.row_height(&font));
+                cjk_face = route_line_height(ui, "深圳机场", &font).is_some();
+            });
+        });
+        probe.textures_delta.clear();
+        if !cjk_face {
+            return;
+        }
+
+        let zh = header_route_rows(&ctx, &detail, 240.0);
+        assert!(zh.len() >= 2, "中文起终点在 240 点栏里应折成两行：{zh:?}");
+        let zh_pitch = zh[1].0 - zh[0].0;
+        assert!(
+            zh_pitch > primary + 1.0,
+            "中文折行行距 {zh_pitch:.2} 应取 CJK 字体的行盒（主字体 Ubuntu 只有 {primary:.2}）：{zh:?}"
+        );
+
+        // 英文界面 / 数据：同样的站名换成拉丁译名，行高保持默认。
+        i18n::install(&ctx, Locale::En, Locale::En);
+        let en = header_route_rows(&ctx, &detail, 240.0);
+        assert!(en.len() >= 2, "英文起终点在同一栏宽下也应折行：{en:?}");
+        let en_pitch = en[1].0 - en[0].0;
+        assert!(
+            (en_pitch - primary).abs() < 1.0,
+            "纯拉丁线路应保持默认行距 {primary:.2}，实际 {en_pitch:.2}：{en:?}"
+        );
+    }
 
     /// 排序切换后的光标：被动默认第一行回到新顺序的开头；用户已接管则保持原行。
     #[test]
