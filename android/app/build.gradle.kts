@@ -26,8 +26,8 @@ android {
         targetSdk = 36
         // 旧的 cargo-apk 包用的是 16777472 这类大数，这里按日期递增，
         // 保证能覆盖安装（`INSTALL_FAILED_VERSION_DOWNGRADE` 的教训）。
-        versionCode = 2027010101
-        versionName = "0.6.0"
+        versionCode = 2027010201
+        versionName = "0.6.1"
     }
 
     // ABI 拆分：每个 APK 只带一个 ABI 的 .so，避免 x86_64 模拟器库把真机包撑大一倍。
